@@ -1,623 +1,26 @@
 /* ============================================================================================
    4More - file viewer (Win32)
-   Build 8.05
+   Build 8.10
 
-   Version 8.05 (review round: bugs, dead code, simplification, speed):
-   - FIX (BUILD-BREAKING): this header comment TERMINATED at the Version 8.04 entry — its text
-     contained the two block-comment markers as literal prose, and the first of them closed
-     the comment early, so every changelog line after it reached the compiler as bare tokens
-     and the project did not build at all. The entry is reworded; prose in this header must
-     never contain a raw block-comment marker.
-   - FIX: cancelling a hash reported SUCCESS: the done-code was bOk ? 1 : (bCancel ? ...)
-     while bCancel can only be true when bOk already is, so ESC answered wParam==1 and the
-     box showed (and copied) four zero digests. The cancel code wins now.
-   - FIX: Export > Whole file dereferenced its mapped view with no SEH jacket (the load
-     worker and the whole-file find both have one): EXCEPTION_IN_PAGE_ERROR (a truncating
-     writer — the source opens shared-write — or a bad sector) killed the process mid-export.
-   - FIX: use-after-free on the load progress: the worker deleted the job right after
-     raising g_bLoadJobWorkerFreed, and the poll timer / preview check the flag and THEN
-     dereference g_pJob — the flag could be set between the check and the deref. The worker
-     now NEVER frees the job: the flag only announces "abandoned", the first UI reader
-     (the poll timer) deletes it, WM_DESTROY deletes it unconditionally after the join.
-   - FIX: the whole-file find read szFind / fr.Flags LIVE per chunk while the modeless
-     Find dialog rewrites them on the UI thread (wrong hit length, phantom anchors, races
-     on whole-word). The worker snapshots pattern and flags once (like the file path, the
-     view and the code page already were); FxPlainScan / WfEncodePattern take them as
-     parameters, WfScanCtx carries them.
-   - FIX: File > Properties wrote g_szPropText BEFORE checking whether a hash was already
-     running: a second Properties overwrote the text that the running hash would combine
-     with ITS digests (file B's metadata next to file A's hashes). The busy check is first.
-   - FIX: WM_DESTROY never joined the Find in Files and Compare workers (WfWorkerCancelAll
-     only signalled them): they kept walking the tree / diff during teardown and their
-     handles leaked when the final done-post had nobody to receive it. Bounded waits added.
-   - FIX: Wrap to Fixed Width preloaded a hard-coded "80": opening the dialog and pressing
-     OK silently reset the user's width. It preloads the current g_iWrapWidth (0 = off).
-   - FIX: the column ruler and the byte ruler ignored the INI's ColorGutter (they asked
-     ThGutter() directly while PaintGutter honors the override — the 5.9.7 "one colour"
-     contract). Both rulers take ColorOrDefault(g_clrGutter, ThGutter()) now.
-   - FIX: the Find Bytes "pattern too long" message said 127 bytes; the buffer accepts
-     126 (WideCharToMultiByte needs the terminator slot).
-   - FIX: a locale that answers LOCALE_SGROUPING "0" (no grouping) was forced to group by
-     thousands. Only a failed locale query falls back to 3 now; NUMBERFMTW keeps 0.
-   - FIX: UTF-16 BE text without a BOM opened as UTF-16 LE (mojibake): the detector only
-     ever read units little-endian. It now reads both orientations, and the NUL byte
-     positions (odd slot = LE, even slot = BE for Latin text) pick the orientation.
-   - FIX: AppMsgBox's main-instruction split read p[n+1..n+3] past the string's NUL when
-     the text ended first (out-of-bounds read; the look-aheads are length-bounded now).
-   - FIX: Syntax Highlight: a row that emitted more than the token cap dropped the tail
-     WITHOUT advancing the block-comment state, so an opened block-comment marker there
-     left every following row uncolored until the comment closed. The tail is scanned
-     state-only now.
-   - FIX: F3 / Ctrl+F3 on a busy loader flashed "Still busy" AND popped a wrong "Cannot
-     find on the page" box on top of it (the box fired for every decline). Only the
-     started case silences the caller now; declines keep their own status flash.
-   - FIX: PgDn in wrap mode compared VISUAL rows against LOGICAL lines to decide "at the
-     bottom edge", flipping to the next FILE page early on heavily wrapped pages. The
-     rows still below the first visible one are counted now (bounded walk).
-   - FIX: WfDecodeChunk's UTF-32 folded invalid units (lone surrogates, > 0x10FFFF) into
-     a truncating cast — 0x110000 became a NUL that also cut the regex segment walk.
-     It answers U+FFFD, exactly like the canonical Utf32ToUtf16.
-   - FIX: the Data Inspector's UTF-8 bytes for a LONE surrogate were the 3-byte CESU-8 form
-     (invalid UTF-8 presented as the bytes); it reports U+FFFD, like the decoders.
-   - PORTABILITY: FxIsWordChar / TvCharClass / FxPlainScan's ASCII fast paths compared the
-     raw wchar_t against 0x7F/0x80: MinGW's wchar_t is SIGNED 16-bit, so every character
-     at 0x8000 or above read as negative and took (or dodged) the ASCII path. All the
-     range tests cast through unsigned now (MSVC's unsigned short was already correct).
-   - SPEED: the Highlight Matches overlay scans only the visible column window when the
-     pattern is plain, wrap is off, tabs are off and no columns are frozen (a minified
-     file is ONE line of megabytes and paid the scan per repaint); FxPlainScan's inner
-     loop folds ASCII with a compare instead of a ChrCmpIW per character; the match
-     overlay hoists the chunk-end visual column out of the span loop; double-click walks
-     words with TvCharClass (the IsCharAlphaNumericW-per-character loop is gone);
-     Copy-as row breaks write their fixed characters directly instead of a wsprintfW
-     per row break.
-   - DEAD CODE: the whole-file find's hex branches (its only caller refuses VIEW_HEX —
-     Find Bytes is the whole-file search there) in WfBytesOfChars / WfCharsOfBytes and
-     the dead hex term in StartWholeFileFind's range; s_clrGutter (the colour is
-     ColorOrDefault(g_clrGutter, ThGutter()) everywhere); TV_HEX_ASCII_COL (the macro
-     only aliased HexAsciiCol()); PaintRuler's xOrigin parameter (never read);
-     CopyFmtAppendByte's unreachable capacity guard (the caller breaks at w + 24);
-     FxPlainScan's dead \0 first-character disjunct; TV_Copy's dead cch<=0 guard
-     (TV_Copy/TV_CopyAppend share one body now, TV_CopySel); the redundant forward
-     declarations of Crc32Of, FindInFilesDialog, ToggleSplitView, AnsiLabel, GoToOffset,
-     TV_BuildLineIndex, ClipboardSetText and U64ToHex; SynTokenize's bCppStyle list
-     (SynHasBlockSlash is the same set plus SQL, the disjunction reduced to it);
-     the stale 5.2 comment on CB_CHUNK (x64 chunks are 8 MB) and the stale 6.24 macro
-     comment.
-   - SIMPLIFY: the Compare result dialog's selection refresh (list cursor + preview
-     box) is one helper now (CmpShowPreview) — three identical copies stood in
-     CmpRefillList, CompareGotoHit and CompareDlgProc; TextView's WM_DESTROY releases
-     the current-line brush next to the greenbar one (same lifecycle, only hbrGreen
-     was freed); the TextView WM_PAINT answers a failed BeginPaint explicitly.
-   - Build identity unified: APP_VERSION, manifest and README all say 8.05.
-
-   Version 8.04:
-   - FIX: Syntax Highlight block-comment state (SynBlockStateAt). An apostrophe or quote inside a
-     block comment or a // comment ("don't") opened a phantom string, so the closing
-     block-comment marker was missed and the comment colouring of the rows below was wrong.
-     Line comments are now skipped, strings end at the line end, and quotes are ignored
-     while inside a block comment. (8.05 note: this entry used to contain the two comment
-     markers as literal text — the first of them CLOSED this header comment and the rest
-     of the changelog compiled as code: the build was broken. Prose in this header must
-     never contain a raw block-comment marker.)
-   - Build identity unified: APP_VERSION, manifest and README all say 8.04 (they said 8.03 / 7.03).
-   - Dead #define TDCBF_CLOSE_BUTTON removed.
-
-   Version 8.03:
-   - Full-file review (not only syntax): DeliverTextToEdit OOM path leaked pLineStarts;
-     after an in-UI NormalizeNewlines the prebuilt line index is discarded (offsets stale).
-   - ToggleSplitView: larger command buffer + overflow guard on the CreateProcess line.
-   - Borland gutter contrast and prior 8.0x fixes retained.
-
-   Version 8.02:
-   - Review pass: Borland gutter/ruler labels use light cyan (were muted gray on blue
-     — low contrast). ThGutter() is the single source for that colour.
-   - ThemeApply: scroll-bar theme refresh unchanged; dead Turbo name paths gone.
-   - No functional regressions to Copy as / Syntax / selection.
-
-   Version 8.01:
-   - Theme renamed Turbo Vision -> Borland (menu, INI Theme=3, /borland; /turbo still accepted).
-   - FIX: Borland no longer applies DarkMode_Explorer to the view — scroll bars were black;
-     they use the light Explorer theme (gray/white) like classic Borland chrome.
-   - DWM title bar stays light under Borland so the frame matches the blue editor.
-
-   Version 8.00:
-   - NEW: Options > Theme > Borland — classic Borland/DOS palette: blue editor
-     background (CGA colour 1 = RGB 0,0,170), white text, cyan selection, yellow/cyan/
-     green/red syntax colours. INI Theme=3, CLI /turbo.
-   - Syntax Highlight / Copy as parity, extension-based language detection, Shift+page
-     selection, Base64 family, multi-line comment state, freeze-column syntax fix.
-   - Cleanup: dead Autodetect path removed; paint seeds comment state once per frame.
-
-   Version 8.00 (review round):
-   - SPEED: FxIsWordChar / TvCharClass ASCII fast path (no IsCharAlphaNumericW
-     per character on Latin text); FindPatternFrom caches pattern length;
-     theme colour helpers and TV getters are static inline; pure utilities
-     (BuildHexText, Detect*, U64ToWide, FreeViewText, TV_*) are static.
-   - FIX: ChangeWindowMessageFilterEx / MSGFLT_ALLOW are Win7+; with
-     _WIN32_WINNT=0x0600 the SDK leaves them undeclared and the build fails.
-     Resolved at run time from user32 (AllowDropFromUnelevated), same pattern
-     as PrefetchVirtualMemory / TaskDialogIndirect. Vista skips the call.
-   - FIX: Up / Down / PgUp / PgDn on an EMPTY view (no file yet, a failed open, or an index that
-     ran out of memory) crashed the program: TV_MoveCaretLines walked into TV_DispEnd with a null
-     text pointer and a negative line index and read through it (nothing caught the fault in the
-     view's window procedure). One guard: the caret walk refuses to run without text.
-   - FIX: BuildHexText had lost two of its 6.11 contracts in the 6.24 layout rewrite: the dump's
-     last row ended with CRLF again, so the line index counted an EMPTY extra line and End /
-     Ctrl+End parked the caret on a blank row with its own gutter label; and the truncation
-     notice for a page cut by CB_HEX_MAX was gone (a capped binary dump no longer said it was
-     capped). The last row closes without a line break again and the notice is back when the
-     file holds more bytes than the dump shows.
-   - FIX: WfChunkEnd dereferenced its mapped probe in the UTF-8 / ANSI back-align even when there
-     was none: the whole-file find over the ReadFile fallback (a >2 GB file on Win32, or any
-     refused mapping) hit a null pointer in the worker's SEH jacket and every chunk errored out,
-     so the search always answered "could not be scanned". The back-align now needs the mapped
-     bytes and is skipped without them.
-   - FIX: the four INI colour keys were written as SIGNED decimal: a colour of 0x80000000 or
-     more (near-white / pale themes) came back as "default" on every start. They round-trip
-     unsigned now (ProfileColor).
-   - FIX: File > Export > Selection... opened the export dialog with "Current page only"
-     preselected although the menu asked for the selection; the Selection radio is preselected
-     when the command comes from that item (ExportDlgProc takes it through DialogBoxParam).
-   - FIX: WM_DESTROY left the Find in Files and Compare workers running to the end after the
-     window was gone: WfWorkerCancelAll signals every worker now (the scans stop at the next
-     chunk instead of finishing behind a dead window's back).
-   - DEAD CODE: g_bWatchDirty (write-only since 6.22: WatchTick re-flashes on its own every 2 s
-     until the reload re-bases the watcher), ID_FILE_HASH (no menu item since 7.00; the
-     Properties alias case in WM_COMMAND goes with it), TD_SHIELD_ICON, RecreateEditControl
-     (its only reachable form since 5.4 was the create-only bootstrap of EnsureEditControlType,
-     which now does the work itself), the stale 3.16 threshold comment.
-   - SPEED: Copy as C Array / ASM / PHP / JS / Python writes its hex digits from the shared
-     table instead of one wsprintfW per byte (up to 1M format calls for a 1 MB selection).
-   - SIMPLIFY: WfScanChunkText's plain path kept a loop whose counter never advanced past the
-     first iteration (iScan was always 0): one call now.
-
-   Version 7.02 (review of the rest of the code):
-   - FIX: "Remember position" restored NOTHING from entries written by 6.22 and later: PosLookup handed
-     ParseU64 the whole "offset|view|cp|font|bookmarks" string and ParseU64 refuses the bar, so every such
-     entry was dropped (only the old two-field "offset|path" entries worked). wcstok_s also skips EMPTY
-     tokens, so an empty code-page field (every non-ANSI view) shifted the font and bookmark fields. The
-     fields are split by hand now, empties kept.
-   - FIX: 4More.ini is a UTF-16 LE file from now on (EnsureUnicodeIni: a missing or ANSI INI is rewritten once
-     per run before the first write). The Win32 profile API stores ANSI otherwise: a path outside the ANSI
-     code page became '?' in [Recent], [Session] and [Positions] and could not be reopened.
-   - SPEED: a pipe whose last growth overshoots only slightly no longer copies up to CB_TEXT_MAX bytes to
-     shrink the buffer (the copy runs only when the waste is above 1/8 + 64 KB).
-
-   Version 7.01 (review round):
-   - FIX: File > Compare never showed its result: the worker posted WM_APP+11 but no window
-     procedure case existed, so the results dialog (IDD_COMPARE) was never opened and the thread
-     handle was never released ("a compare is already running" forever after the first run).
-     WM_APP_COMPAREDONE now closes the handle and opens the dialog. F4 / Shift+F4 (announced by
-     the menu) had no accelerators: added to the .rc.
-   - FIX: Compare, byte mode: a difference spanning a 1 MB chunk border was split in two hits;
-     the cancel flag was consumed by the first poll; two full CRC-32 passes ran before the real
-     compare (identical = no hit now, half the I/O); the chunk compare is memcmp-first.
-   - FIX: Compare, line mode: offsets were char indices of the DECODED text, so Go / the preview
-     landed in the wrong place (BOM, UTF-8, UTF-16). Lines are compared as raw bytes (UTF-16 as
-     units) with exact offsets; a trailing CR is ignored (CRLF vs LF files compare equal); an empty
-     file no longer fails the compare; ESC returns "cancelled" instead of half a result.
-   - FIX: Find in Files: ESC cancelled a single file (the flag was CONSUMED by InterlockedExchange);
-     one interlocked op per LINE; wsprintfW into MAX_PATH buffers (overflow on long paths) and a
-     result buffer written without a real bound; UTF-8 without BOM was decoded as ANSI, UTF-16 and
-     binary files produced garbage hits; junctions could loop. One shared 2 MB buffer per scan.
-   - FIX: the 6.24 hex layout (8/16/32 bytes per line, grouping) was only half wired: Copy as C
-     array / Base64 / ASM..., bookmarks, Go To offset, the gutter row count and the byte ruler still
-     assumed 16 bytes per row. One HexBpl() / HexGrp() pair serves every site now.
-   - FIX: the hash worker's ESC flag was consumed by its first poll too (same pattern).
-   - SPEED: CRC-32 slicing (by 8 on x64, by 4 on Win32: CRC_SLICES); Properties hashes with it.
-   - MENU: Edit > "Find More" (Find Next, Find with Regex, Find All) and Edit > "Bookmarks"
-     (Next / Previous Bookmark) are submenus now (.rc only; the commands and accelerators are unchanged).
-   - Dead code: empty progress block in BuildHexText, empty branch in CmpGoCurrent, unused IDs
-     (IDD_MY4MORE_DIALOG, IDR_MAINFRAME, ID_VIEW_HEXCOLS), CmpFileCrc, the identical-CRC path.
-   - Project: /Zp16 and /GT removed (no effect but risk), Debug links the static debug CRT like
-     Release links the static one, bcrypt.dll and ole32.dll are delay-loaded, /utf-8 added.
-
-   7.01, second pass:
-   - FIX: Export > Whole file reported SUCCESS (an empty file with just the BOM) when the source could
-     not be sized or mapped; the ReadFile fallback was unreachable (cbSize stayed 0) and WfChunkEnd needs the
-     mapped bytes. It is an error now. A 250+ character file name overflowed szFile (".export.txt" appended
-     with no room). The hex-whole-file refusal comes BEFORE the file box.
-   - FIX: the Data Inspector's Float / Double lines used wsprintfW("%g"), which has no floating-point
-     support: they went through swprintf_s.
-   - SPEED: the line filter tested every line twice (once to size, once to copy; costly with a regex).
-     Hex dump: full rows take a path without the per-byte tests (the 6.24 layout generalisation had
-     dropped the fast loop); the 768 KB HexPairs table (65536 iterations on the first hex build) was
-     unused since 6.24 and is gone.
-   - Dead code: bTruncated (BuildHexText), the pProgJob parameter of BuildHexText / BuildViewText (its
-     only use, an empty block, went in the first 7.01 pass), iMaxLine in the filter.
-
-   Version 7.00:
-   - Cleanup release: drop dead ShowFileHash (Properties owns hashing); confirm
-     g_szPropText/g_bPropPending file-scope globals; menus Export/Compare/Copy Advanced;
-     AppMsgBox (TaskDialogIndirect with MessageBoxW fallback); Compare, Find in Files,
-     data inspector, CRC-32, hex layout 8/16/32.
-   - Build identity 7.00.0.0.
-
-   Version 6.26:
-   - AppMsgBox: TaskDialogIndirect loaded dynamically from comctl32; MessageBoxW fallback on
-     older systems or if the call fails. All former MessageBox/MessageBoxW UI prompts go through it.
-
-   Version 6.25:
-   - Compare with... (File): byte and line diff of two files; identical short-circuit (size+CRC);
-     result list with Go / Next / Prev; mini hex preview of both sides at the current hit.
-   - FIX: StatusFlash forward-declared before Find in Files / Split (C2065).
-
-   Version 6.24:
-   - Properties+hashes/CRC-32, Export Selection, data inspector, hex layout, Find in Files, split instance.
-
-   Version 6.23:
-   - FILE HASH multi-digest via BCrypt; Copy as ASM/PHP/JS/Python; SEH/UTF-32/shlobj fixes.
-
-   Version 6.22 (features round; the twelve "what could be added" picks):
-   - FIND IN THE WHOLE FILE: Find Next that fails on the page continues in a worker
-     that decodes the rest of the file with the ACTIVE view's rules (progress ~10 Hz,
-     ESC cancels, it wraps past EOF). Chunks end right after a line break, so a
-     multi-byte sequence is never cut; the plain case-sensitive / ASCII-fold scan
-     runs on the RAW BYTES (memchr + memcmp), regex / whole-word / non-ASCII
-     case-insensitive run on the decoded chunk with an exact char->byte walk. The
-     hit's page is loaded and the hit itself SELECTED on landing (text views).
-   - FILTER LINES (Options, Ctrl+Shift+G): the page shows only the lines matching
-     the Find pattern (plain or regex, Match case / Whole word apply). The gutter
-     keeps the ORIGINAL line numbers (g_pFilterOrig), the status bar shows
-     "FILTER n/m", bookmarks pause while it is on, TailAppend falls back to a full
-     reload, and leaving the filter rebuilds the page from the raw bytes.
-   - HIGHLIGHT MATCHES (Options, ON by default): every hit of the Find pattern on
-     the visible rows gets a soft fill + its text redrawn (two GDI calls per span,
-     visible rows only, hex excluded, frozen columns and tabs respected).
-   - EXPORT VIEW (File, Ctrl+E): the page on screen or the WHOLE file (worker,
-     ESC cancels, UTF-8 with BOM) written through a Save dialog; the page export
-     takes a private copy so a page load landing mid-export cannot free its text.
-   - Copy as C Array / Copy as Base64 (Edit, hex view only): the selected byte
-     range (up to 1 MB), Base64 per RFC 4648.
-   - FILE HASH (File, Ctrl+Shift+H): SHA-256 through BCrypt in a worker, result
-     boxed and copied to the clipboard; ESC cancels.
-   - PROPERTIES (File): sizes, dates, attributes, what is on screen, bookmarks.
-   - STATISTICS (Search): page + file numbers (lines, longest line, words, chars).
-   - CHARACTER AT CARET (Search, Ctrl+Q): code point, UTF-8 / UTF-16 bytes, line /
-     column and the FILE offset (exact char<->byte walks per view, shared with the
-     whole-file find). The hex view reports the byte under the caret.
-   - WHOLE WORD in Find: the dialog's own FR_WHOLEWORD flag is honored by
-     FindPatternFrom, FindPlainBefore and the overlay; it survives reopening the
-     dialog and the session (INI WholeWord).
-   - SESSION: ReopenLastFile=1 restarts on the last file (no argument, no pipe);
-     [Positions] entries grew to offset|view|cp|font|bookmarks|path — the way a
-     file was SHOWN comes back with the place (old entries still work).
-   - WATCHER: outside tail, a changed file flashes "File changed on disk - F5
-     reloads it" (2 s tick, INI WatchChanges=0 turns it off); the tail timer id
-     carries it, so ToggleTail no longer kills the timer.
-   - JUMP LIST: every successful open feeds SHAddToRecentDocs (the taskbar's
-     Recent mirrors the MRU).
-   - INI keys: HighlightAll, WatchChanges, ReopenLastFile, WholeWord; [Session]
-     LastFile; the [4More] section buffer grew to 768.
-
-   Version 6.21 (review round):
-   - FIX: a start that restores a MAXIMIZED window skipped ThemeApply entirely (it lived in the
-     plain-show branch only): Theme=Dark in the INI, or /dark, opened light — content, scroll bars
-     and title bar — until the user touched Options > Theme. It now runs once for every start.
-   - FIX: the ANSI code page chosen in Encoding (or /cp:N) was reset to the command-line / system
-     one by EVERY page change, F5, Go To offset and tail reload of the same file (BeginLoadJob
-     resets it for fresh loads). LoadPage preserves it now, like it preserves the view.
-   - SPEED/FIX: Shift+F3 with a REGULAR EXPRESSION asked FindPatternFrom once per match, and each
-     call re-scanned the whole remaining text for its next NUL segment: a frequent pattern
-     (".", "e") on a big page paid O(matches x text) and froze the UI. One segmented pass now
-     (the Find All pattern), same enumeration order, same 4,000,000 cap.
-   - FIX: Find Next / incremental find with a regex that matches the EMPTY string selected
-     lstrlenW(pattern) characters that are not part of the hit (a false highlight, and the next
-     search skipped matches inside them). One cell now, like Find Previous and Find All already
-     did — and the shared SelectHit tail replaces the two duplicated copies.
-   - FIX: CSV/TSV: a newline INSIDE a quoted field ended the row mid-cell (every Excel export
-     with a multiline cell tore the table). The field keeps it (rendered as a space), like
-     standard CSV readers (RFC 4180).
-   - FIX: window placement could not be RESTORED when a monitor sits left of / above the primary:
-     GetPrivateProfileIntW cannot read negative numbers, so WinLeft/WinTop came back 0 and the
-     rect failed its checks (or reopened shifted). The four edges parse as signed strings.
-   - FIX: /cp:N with a code page Windows does not know silently decoded an EMPTY ANSI view; the
-     switch is now ignored when IsValidCodePage refuses it (same guard the menu applies).
-   - FIX: Copy / Copy Append on a huge selection could throw bad_alloc through the view's window
-     procedure: the clipboard was left OPEN and the last-chance filter killed the process. Caught
-     now — it degrades like any other clipboard failure.
-   - FIX (rare): the load's mapped view (detection head or page) leaked its mapping object and
-     address space when the copy raised EXCEPTION_IN_PAGE_ERROR (disk dropping a sector, writer
-     truncating a shared log): the SEH jacket skipped the UnmapFileRange. The job owns the view
-     now (mvPending) and its destructor releases whatever was still mapped.
-   - FIX (rare): a load worker that gave up posting its result (20 retries over 2 s) freed the
-     job while the progress poll and a queued preview still dereferenced g_pJob — a use-after-free
-     every 16 ms, and the loader wedged until exit. The poll retires the marker; the preview
-     checks the worker-freed flag before touching g_pJob.
-   - FIX: Freeze Columns invalidated only the view, not the ruler trigger: with the view scrolled
-     sideways, the column / byte ruler kept the OLD freeze layout until the next scroll. The
-     gutter-dirty hook now forces the ruler too.
-   - FIX: the worker-built line index leaked when the delivery found the edit control gone
-     (CreateTextView failure, SEH before adoption): DeliverTextToEdit frees it, like TV_SetText.
-   - SPEED (perceived): WM_SETCURSOR caches the hand cursor (a LoadCursor per mouse move is
-     gone); the wheel caches SPI_GETWHEELSCROLLLINES (refreshed on WM_SETTINGCHANGE; the old code
-     queried the system on every notch).
-   - Simplification: two dead `if (!bParDone) cch = 0;` blocks (cch is already 0 there) and the
-     redundant `!bStdin` test inside RunLoadJob's file-only branch are gone; FindPatternFrom
-     spells its segment end directly; a static_assert pins the code-page ID block (ID_ENC_CP00..)
-     to the kCodePages table, like the recent-files one.
-   - No functional changes to load, encodings, hex, printing, or the INI format (values written
-     are unchanged; the four placement keys just read back correctly).
-
-   Version 6.20 (review round):
-   - SPEED / simplification: ThemeApply caches the DwmSetWindowAttribute and SetWindowTheme entry points
-     (and keeps the modules loaded). A theme switch or WM_SETTINGCHANGE (Auto) no longer does
-     LoadLibrary + FreeLibrary on every call; the first invocation pays, the rest are direct GetProcAddress
-     results. Same pattern already used for PrefetchVirtualMemory.
-   - Minor: status-bar position string is built with a single wsprintfW where the selection length is known,
-     avoiding two sequential appends and a second strlen walk.
-   - No functional changes to load, encodings, find, paging or the custom TextView.
-
-   Version 6.19 (review round):
-   - NEW: UTF-32 WITHOUT a BOM is detected (a BMP-only text has two zero bytes in 85% of its 4-byte units, which
-     no UTF-16, UTF-8, ANSI or zero padding has); before, such a file was taken for UTF-16 or ANSI.
-   - Simplification / fix: one brush cache (ThBrush) serves the theme and the hex ASCII tints; the theme's own
-     12-slot table leaked a brush per call once full, the shared one recycles. A dead macro removed.
-
-   Version 6.18 (text views: whitespace, encodings, theme, +N):
-   - NEW: Options > Show Whitespace (/ws, INI ShowWhitespace, also in the right-click menu): spaces as a middle
-     dot, tabs as an arrow (following the tab stops), the end of every line as a pilcrow, in a dim colour
-     drawn in a second transparent pass over the row (only the visible columns are built).
-   - NEW encodings: Encoding > UTF-32 LE / BE (BOM detected automatically; /utf32 /utf32be) and a submenu
-     "More ANSI code pages" (Windows-1250..1257, ISO-8859-1/2/5/7/9/15, KOI8-R, OEM 437/850, Shift-JIS, GBK,
-     CP949, Big5; /cp:N). UTF-32 has its own paging, line <-> offset, CR/LF planning, Find Bytes pattern and
-     preview paths (fuzzed against reference models, 150,000 cases); an ANSI code page is a decoding choice of
-     the existing ANSI view (the status bar names it). A fresh load goes back to the system / command-line one.
-   - NEW: dark theme. Options > Theme: Auto (follows Windows, re-read when it changes), Light, Dark; INI Theme=0/1/2;
-     /dark /light. The view, the offset / line-number column, the ruler, the selection and the band colours
-     follow it (colours set in the INI still win); the title bar and scroll bars go dark where Windows
-     supports it. The menu bar and the status bar stay in the system colours.
-   - NEW: +N on the command line goes to line N after the file is shown (4More +120 app.log).
-   - Removed: /timing and its instrumentation.
-
-   Version 6.17 (usability round):
-   - Right-click menu on the view: Copy, Select All, Find / Next / Previous, Go To, Bookmark, Word Wrap,
-     Line Numbers, Copy file path, Show in Explorer (also from the menu key / Shift+F10).
-   - Find: Shift+F3 = Find Previous (wraps), Ctrl+F3 = find the selection or the word under the caret,
-     Ctrl+F opens the box with the selection already typed in; on texts over 2 M characters the incremental
-     find waits 200 ms after the last keystroke.
-   - Navigation: Ctrl+Left / Ctrl+Right move by words (Shift extends); Shift+wheel scrolls sideways.
-   - Go To accepts a percentage of the file ("50%") and relative lines ("+10", "-5").
-   - Status bar: selection length, position in the file (%), the encoding / CSV next to the size, and in the
-     hex view the FILE offset of the byte under the caret (hex and decimal).
-   - Remember where I was: reopening a file goes back to the line that was first on screen when it was
-     closed (INI [Positions], 24 files; RememberPosition=0 turns it off).
-
-   Version 6.16 (gutter click, hex <-> text / CSV, hex colours):
-   - NEW: click on the offset / line-number column to go to that line (hex and text, wrapped or not);
-     Shift+click extends the selection; the pointer turns into a hand over the column.
-   - FIX: hex -> CSV formatted the DUMP's text as a table (garbage). CSV now goes to the file's text
-     view first; a hex page loaded with CSV on turns CSV off instead of tabulating bytes.
-   - FIX: hex -> text (Mode > Text) always came back as ANSI. The file's text encoding is remembered
-     (detected at load even when the file opened as hex, updated when you pick a view) and restored.
-   - FIX: choosing the view you are already in while CSV was on turned CSV off in the menu but left the
-     table on screen (SetView returned without rebuilding).
-   - NEW: in the hex view the ASCII block has its own text colour and a slightly shaded background
-     (it follows the row's background: plain, green bar, current line, bookmark).
-   - DetectDefaultView is split: DetectTextView answers the text encoding without the binary test.
-
-   Version 6.15 (the hit of Find / F3 / Go To is not seen):
-   - FIX: a jump to a line below the window (Find, F3, Go To, bookmarks, Find All, Ctrl+End)
-     parked it on the LAST painted row. Scroll-into-view counts the half row at the bottom as
-     visible (so arrows and clicks do not scroll for it), and the window height is rarely a multiple
-     of the row height: the hit landed on a row with only a few pixels showing, or none. Now a line
-     that is off screen goes to a FULL row (the first one when it was just above, the last full one
-     when it was just below) and a far jump (more than a window away) CENTERS it. A line already
-     partly visible still does not scroll. Word-wrap mode follows the same three rules in rows.
-
-   Version 6.14 (parallel decode, read-ahead, incremental find):
-   - SPEED: a UTF-8 / ANSI page over 4 MB is decoded AND LF-normalized by several threads (the load
-     worker and the view switch). The page is cut into ~1 MB cells that end right after a LF byte (never
-     inside a multi-byte sequence or a CR LF pair); threads take cells from a shared counter: count the
-     CR / LF of each cell, assign slots by prefix sums, decode (all-ASCII cells are widened with SSE2 on
-     x64, the rest go through MultiByteToWideChar) and expand LF in place inside the cell's own slot, then
-     one compaction pass (none for pure ASCII). Fuzzed against the serial decode + NormalizeNewlines: 40,000
-     cases, 1-4 threads, tiny cells, identical text. Needs >= 2 CPUs; otherwise the old serial path.
-   - SPEED: neighbour-page prefetch: after a page is shown, a low-priority thread reads the next and the
-     previous page into the system file cache (no memory held; skips network shares; INI Prefetch=0 turns
-     it off), so PgDn / PgUp at the edge finds the bytes in memory.
-   - SPEED: PrefetchVirtualMemory (looked up at run time, Windows 8+) before the mapped-view copy and
-     for the next window of the Find Bytes scan. (FILE_FLAG_SEQUENTIAL_SCAN was already used.)
-   - Incremental Find: typing in the Find box selects the first hit from the current selection, wrapping,
-     without leaving the box (texts over 32 M characters skip it).
-   - Project: comdlg32.dll is delay-loaded (the common dialogs are only needed when one is opened).
-     Release already links with /LTCG (WholeProgramOptimization). No PGO, as asked.
-
-   Version 6.13 (perceived speed: tail, key repeat, stray NUL):
-   - SPEED: Tail File no longer reloads the whole page on every size change. When the page on screen
-     is the end of the file (ANSI / UTF-8, no tabs, not CSV), only the LAST LINE plus the new bytes
-     are decoded and spliced into the text, the line index and the raw buffer (TailAppend); a rotated
-     or rewritten file (the last 256 bytes differ), a shrink, a page change or a tab fall back to the
-     old full reload. The splice was fuzzed against a full decode over 360,000 appends (CR / LF split
-     across reads, UTF-8 sequences cut by a read, BOM): text, index and longest line identical.
-   - Key repeat accelerates: after 1 s holding Up / Down / Left / Right / PgUp / PgDn the step grows
-     (Up/Down 1 -> 4 -> 10 -> 25 lines per repeat at 1 s / 2 s / 3.5 s, Left/Right 1 -> 4 -> 12 -> 40
-     chars, PgUp/PgDn 1 -> 2 -> 4 -> 8 pages); releasing the key starts over.
-   - FIX: a single stray NUL byte in the first block made the file open as binary (hex). NULs now
-     count like the other control bytes, and decide on their own only above 0.5% of the window.
-   - Simplification: the in-place LF -> CRLF expansion is its own function (ExpandNewlinesInPlace).
-
-   Version 6.12 (PgUp / PgDn move the caret):
-   - FIX: PgUp / PgDn scrolled the view but left the caret where it was, usually off screen; the
-     next arrow key scrolled the whole view back to it. The caret now travels with the page (by what
-     the view moved, kept inside the rows shown; at the start / end of the text it walks a page toward
-     that edge) and Shift extends the selection.
-   - Simplification: the Up / Down column logic lives in one helper (TV_MoveCaretLines) shared by the
-     arrows and the page keys.
-
-   Version 6.11 (hex end of page, scrolling past the end):
-   - FIX: hex view: the dump ended with a CRLF after its last row, so the line index counted an
-     EMPTY extra line: End / Ctrl+End parked the caret on a blank row (with a gutter label of its
-     own). The last row has no line break now (the truncation notice, when present, still follows
-     a CRLF).
-   - FIX: PgDn (and the scroll bar's End, a wheel burst, or enlarging the window) could leave the
-     first visible row PAST the scroll bar's maximum: the bar clamped its thumb but the view did
-     not, so only a few rows (or just the blank last one) were shown. The first row is clamped to
-     lines - visible rows (what the bar allows) in one place (TV_ScrollRows), and a resize
-     re-clamps it. Wrap mode keeps its line limit.
-
-   Version 6.10 (x64 SSE2 scans, only where it measured):
-   - SPEED (x64): the CR/LF expansion count that precedes every text decode is ONE SSE2 pass
-     instead of a memchr call per CR and per LF: 2.6x faster on CRLF text, 1.7x on LF text
-     (128 MB: 66 -> 25 ms and 44 -> 25 ms). The scan for tabs every delivered text pays once
-     (6.08) is 2x faster. Both have a plain C++ twin for x86 / ARM64, and were fuzzed against it.
-   - Measured and left alone: 64-bit loads in the hex builder (no gain), an SSE2 line-index scan
-     (-15%, memory bound), the UTF-16 count (same ratio as the 1-byte one, more code).
-
-   Version 6.09 (tabs everywhere):
-   - FIX: the status bar column, Copy Column and Print ignored the tab stops 6.08 gave
-     the view: the column counted a tab as one, Copy Column took the wrong character on
-     tabbed lines, and Print used GDI's default stops and cut rows by characters (a row
-     with tabs overflowed the right margin). All three use the visual columns now.
-
-   Version 6.08 (tab expansion, hex ruler with frozen columns):
-   - NEW: TAB EXPANSION. A tab used to take one cell like any character and drew as
-     a blank, so source code, logs and TSV files lost their alignment. With word
-     wrap off, a tab now advances to the next tab stop (INI [4More] TabWidth, 1-16,
-     default 8). The text is untouched: Copy, Find, offsets and bookmarks still see
-     the tab. Caret, mouse, selection, horizontal scroll range, column ruler, frozen
-     columns and the Up/Down column memory all work in visual columns. Files without
-     a tab pay nothing (one scan per load); lines with tabs expand only the visible
-     columns. Word wrap keeps one cell per tab (its arithmetic is character based).
-   - FIX: the hex view's byte-position ruler ignored frozen columns (see 6.07).
-
-   Version 6.07 (Find Bytes continues, ruler with frozen columns):
-   - FIX: Find Bytes always restarted at byte 0, so repeating the search found
-     the same hit forever. It now continues AFTER the previous hit of the same
-     pattern in the same file and wraps to the start when nothing follows;
-     "Pattern not found" is only answered after the wrap. A different pattern
-     or file starts at 0 as before. Works in the mapped and the ReadFile scans.
-   - FIX: the column ruler scrolled ALL columns with the view while frozen
-     columns stay put: every label sat on the wrong column of a scrolled frozen
-     view. The frozen prefix is numbered where it is drawn now.
-
-   Version 6.06 (regex anchors, wheel):
-   - FIX: regular-expression Find / Find All: ^ and $ matched only at the start
-     and end of the WHOLE text (ECMAScript semantics on the whole range), so
-     "^#" or "ok$" found one line or none. A pattern with an anchor is searched
-     line by line now: ^ = line start, $ = line end. Patterns without anchors
-     keep the single whole-range search.
-   - Mouse: horizontal wheel / touchpad tilt scrolls sideways (no-wrap mode);
-     Ctrl+wheel zooms through the View > Font commands.
-
-   Version 6.05 (review of repaint and loading):
-   - FIX: word wrap: scroll-into-view counted ONE ROW PER LOGICAL LINE, so with
-     wrapped lines the caret, a Find hit, Ctrl+End or a bookmark jump could land
-     below the window with no scroll. It counts visual rows now.
-   - FIX: a failed open (mistyped path, locked file) entered the Recent list;
-     the entry is added when the load succeeds.
-   - SPEED/MEMORY: LF -> CRLF expansion happens IN PLACE (the decode buffers
-     carry ~6% slack): a 128 MB Unix file no longer needs a third buffer
-     (~650 MB peak -> ~390 MB) nor a full copy of the text (~2x faster pass).
-     Verified against the old copying code on edge cases (lone CR, LF, CRLF,
-     runs of breaks, trailing CR/LF).
-   - SPEED: the paint memory DC is clipped to the dirty rectangle (horizontal
-     scroll strips and single-row repaints no longer draw the whole client).
-   - SPEED: wrapped-row counting (caret position, gutter) stops once past the
-     window; a minified 100 MB single line no longer costs millions of steps per
-     keystroke / paint.
-
-   Version 6.04 (review: DPI, mouse, simplification):
-   - FIX: the editor font ignored the display scaling although the manifest
-     declares the process DPI-aware (tiny text at 125-200%). The size table is
-     now in pixels at 96 DPI and is scaled by the system DPI.
-   - FIX: a drag that started OUTSIDE the view (button pressed elsewhere and
-     moved in) changed the selection; the drag now needs the mouse capture.
-   - Mouse: double click selects a word; Shift+click extends the selection.
-   - Simplification: the seven one-line Edit* aliases of the TV_* API are gone
-     (every call site uses TV_* directly); the cached paint bitmap is released
-     with the control.
-
-   Version 6.03 (review: fixes and paint cost):
-   - FIX: SaveSettings built the INI section in a 320-character buffer with
-     unbounded wsprintf; worst-case placement values came within a few
-     characters of overflowing it. Now 640.
-   - FIX: Find Bytes in text mode searched UTF-8 bytes whatever the view: a
-     pattern with accents never matched in an ANSI view, and nothing matched in
-     UTF-16 views. It now encodes like the active view (ANSI / UTF-16 LE-BE /
-     UTF-8; UTF-8 when a character has no ANSI form).
-   - FIX: EBCDIC view: 0x70 was a space (it is o-slash) and the code page 37
-     brackets, braces, backslash, tilde, caret, grave and all accented letters
-     showed U+FFFD. The table is complete now.
-   - FIX: CSV/TSV view detects ';' as delimiter (semicolon CSVs) and keeps a
-     delimiter inside "quoted" text in its field.
-   - FIX: the WM_PAINT double buffer leaked its memory DC when the bitmap
-     could not be created.
-   - SPEED: the double-buffer bitmap is cached between paints and only the
-     dirty rectangle is blitted (it was a client-sized bitmap created and
-     destroyed per WM_PAINT, plus a full-client BitBlt).
-   - Minor: no layout work on WM_SIZE minimize; the argv block is freed when
-     WM_CREATE fails. Manifest 6.03.0.0.
-
-   Version 6.02 (perceived performance + polish):
-   - SPEED: TextView WM_PAINT uses double-buffering (compatible DC + BitBlt).
-     Scrolling, selection drag, greenbar/hilite and freeze-column updates no
-     longer flash intermediate row fills; the window feels smoother on large
-     pages and high-DPI.
-   - SPEED: when Freeze Columns is active, horizontal ScrollWindowEx is still
-     skipped (correctness), but the full invalidate is now painted to a
-     memory surface so the frozen strip never tears.
-   - Minor: version strings and manifest bumped; long-line visible-column
-     clip (6.01) kept as the primary long-line defence.
-   - No functional changes to load, encodings, find or the pager.
-
-   Version 6.01 (review: fixes and long-line speed):
-   - FIX: Freeze Columns really freezes now (the first N columns stay put
-     while the rest scrolls; hit test, caret and Ctrl+arrows follow).
-   - FIX: std::regex_error / complexity exceptions during Find, Find Next and
-     Find All are caught (they escaped to the last-chance filter before);
-     continued searches pass match_prev_avail so ^ and \b stay honest.
-   - FIX: Print paginates (one row-by-row pass, 2000-page cap) instead of one
-     DrawText over the whole text (could take minutes and print one page).
-   - FIX: Left/Right arrows step over a CRLF pair as one character.
-   - FIX: ICC_PROGRESS_CLASS registered for the load bar; clipboard block freed
-     when SetClipboardData fails; horizontal scroll range clamped (int overflow
-     on 100 MB lines with big fonts); gutter labels for tall windows (512).
-   - SPEED: lines longer than 4096 characters draw only their visible columns.
-   - CSV view tells when only the first 5000 rows are shown.
-   - Mouse wheel honors the Windows "lines per notch" setting.
-   - Manifest: the Windows 7 supportedOS GUID was wrong.
-
-   Version 6.00 (load, offsets, V-style features):
-   - FIX: OffsetOfLine UTF-16 CRLF counted wrong (skipped LF with s+4).
-     Now advances only past CR (s+2); LF counts like LineAtOffset.
-   - LOAD: mapped page remainder is one memcpy after the detection head.
-   - OFFSETS: UTF-16 OffsetOfLine uses memchr; ANSI LineAtOffset is one
-     dual-pointer walk.
-   - Features: regex Find + Find All; freeze columns; Copy Append / Column;
-     CSV/TSV table view; basic print; INI colors; CLI switches (see Help).
-   - Help > Command Line... documents all switches in a MessageBox.
-   - Manifest 6.00.0.0. Base 5.9.14 paging/encodings unchanged.
-
-   History (one or two lines per version):
-   - 5.9.14: page load no header re-read; linear OffsetOfLine; BOM only at 0;
-     UTF-16 last page aligned; Find past NULs; precision wheel accumulator.
-   - 5.9.13: dedicated Wrap Width dialog; SEH on mapped byte search.
-   - 5.9.12: caret desired column clipped to display end; TV_WrapChars >= 1.
-   - 5.9.11: VK_UP/DOWN/END use TV_DispEnd; toolset v143; Debug stdcpp17.
-   - 5.9.10: TV_DispEnd and TV_WrapChars unified.
-   - 5.9.9: aOrphan[4]; load job double-free fix; hex gutter on preview.
-   - 5.9.8: line numbers with wrap; honest scrollbars; partial-row ceiling.
-   - 5.9.7: view aids ON by default; ruler clipped to gutter.
-   - 5.9.6: muted gutter; mapped file; shared ScanForPattern.
-   - 5.9.5: parallel line index on worker (2-4 threads).
-   - 5.9.4: caret parity; partial row; one-call paint where applicable.
-   - 5.9.3: single-pass paint; caret without expensive loop.
-   - 5.9.2: bookmarks with file offset; paint before returning control.
-   - 5.9.1: cached bookmark GDI; brush simplification.
-   - 5.9: blue bookmark line; dot in hex view.
-   - 5.8: dialog focus; Highlight Current Line; ESC to Exit; Alt+X.
-   - 5.7: wrap click; persistent column; on-demand ruler.
-   - 5.6: line index on worker; on-demand gutter; larger x64 caps.
-   - 5.5: last rows get line numbers; minimal selection repaint.
-   - 5.4: aligned gutter; hex without standard EDIT; dirty-rect paint.
-   - 5.3: greenbar on first load; faster hex.
-   - 5.2: control-type sync; real horizontal scroll.
-   - 5.1: custom text-view bug fixes.
-   - 4.0: greenbar, ruler, fixed wrap width.
+   Version 8.10 (review round: full hot-path pass — hex geometry, byte find, syn palette):
+   - SPEED: HexAsciiCol / HexLineChars are closed-form O(1) (were a per-byte loop
+     over BPL every call from paint, BuildHexText, Go To, rulers).
+   - SPEED: WfScanBytes case-insensitive path uses dual memchr (upper + lower of
+     the first ASCII letter) instead of a byte-at-a-time walk; non-letter first
+     bytes keep a single memchr. Find Bytes on large files benefits most.
+   - SPEED: SynColor caches the 5-colour palette until theme / ColorText changes
+     (paint called it once per syntax token with a 3-way switch each time).
+   - Retains 8.09: keyword binary search, export buffer reuse, FxFoldEq /
+     FxWordBounds, Find Next ASCII path, SEH ownership, cancel peek, paint hoist.
+   - Build identity unified: APP_VERSION, manifest and About all say 8.10.
 
    ============================================================================================ */
+
+
+
+
+
+
 
 #include "4More.h"
 
@@ -923,7 +326,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"8.05"
+#define APP_VERSION L"8.10"
 
 // Posted by the load worker when the job is done; lParam = LoadJob* that the
 // UI thread adopts (and frees). WM_APP keeps it clear of system messages.
@@ -2708,7 +2111,6 @@ static inline COLORREF ColorOrDefault(COLORREF clr, COLORREF def)
 {
     return (clr == 0xFFFFFFFF) ? def : clr;
 }
-
 HWND CreateTextView(HWND hWndParent);           // create the custom control
 
 // V5: Edit* helpers — declared here (forward) so all callers can use them.
@@ -4472,6 +3874,33 @@ static inline bool FxIsWordChar(WCHAR c)
     return IsCharAlphaNumericW(c) != FALSE;
 }
 
+// 8.08: shared whole-word boundary test (FxPlainScan, FindPatternFrom, page find).
+// End of the scanned span is always a right boundary (never read past cch).
+static inline bool FxWordBounds(const WCHAR* p, int i, int n, int cch, bool bAtLineStart)
+{
+    const bool bLeftOk = (i == 0) ? (bAtLineStart || !FxIsWordChar(p[-1]))
+        : !FxIsWordChar(p[i - 1]);
+    const bool bRightOk = (i + n >= cch) || !FxIsWordChar(p[i + n]);
+    return bLeftOk && bRightOk;
+}
+
+// 8.08: case-insensitive equality for one pair; ASCII folds without ChrCmpIW.
+static inline bool FxFoldEq(WCHAR a, WCHAR b)
+{
+    if (a == b)
+    {
+        return true;
+    }
+    if ((unsigned)(a | b) <= 0x7F)
+    {
+        const WCHAR la = (a >= L'A' && a <= L'Z') ? (WCHAR)(a + 32) : a;
+        const WCHAR lb = (b >= L'A' && b <= L'Z') ? (WCHAR)(b + 32) : b;
+        return la == lb;
+    }
+    return ChrCmpIW(a, b) == 0;
+}
+
+
 // --------------------------------------------------------------------------------------------
 // 6.22 PURE ENCODING WALKS. They answer, for the ACTIVE view's decoding rules:
 //   WfCharsOfBytes  — how many characters the bytes [p, p+cb) decode to
@@ -4731,7 +4160,7 @@ static bool FxPlainScan(const WCHAR* p, int cchLine, int* piLo, int* piHi,
         }
         else
         {
-            bFirst = (ChrCmpIW(t, c0) == 0);    // 0 = equal: the full locale fold
+            bFirst = FxFoldEq(t, c0);
         }
         if (!bFirst)
         {
@@ -4746,33 +4175,19 @@ static bool FxPlainScan(const WCHAR* p, int cchLine, int* piLo, int* piHi,
             {
                 if (a != b) { bEq = false; break; }
             }
-            else if ((unsigned)(a | b) <= 0x7F)   // unsigned: MinGW's signed wchar_t would take the fast path for ≥ 0x8000
+            else if (!FxFoldEq(a, b))
             {
-                // ASCII fast path: fold with one compare, no locale call per
-                // character (the first character above already does the same).
-                const WCHAR la = (a >= L'A' && a <= L'Z') ? (WCHAR)(a + 32) : a;
-                const WCHAR lb = (b >= L'A' && b <= L'Z') ? (WCHAR)(b + 32) : b;
-                if (la != lb) { bEq = false; break; }
-            }
-            else
-            {
-                if (ChrCmpIW(a, b) != 0) { bEq = false; break; }
+                bEq = false;
+                break;
             }
         }
         if (!bEq)
         {
             continue;
         }
-        if (bWord)
+        if (bWord && !FxWordBounds(p, i, n, cchLine, bAtLineStart))
         {
-            const bool bLeftOk = (i == 0) ? (bAtLineStart || !FxIsWordChar(p[-1]))
-                : !FxIsWordChar(p[i - 1]);
-            const bool bRightOk = (i + n >= cchLine) ? (bAtLineStart || !FxIsWordChar(p[i + n]))
-                : !FxIsWordChar(p[i + n]);
-            if (!bLeftOk || !bRightOk)
-            {
-                continue;
-            }
+            continue;
         }
         *piLo = i;
         *piHi = i + n;
@@ -5283,6 +4698,14 @@ static ULONGLONG WfScanBytes(const BYTE* p, DWORD cb, ULONGLONG qwBase, const BY
     {
         b0Lo = (BYTE)(b0 + 32);
     }
+    else if (bFold && b0 >= 'a' && b0 <= 'z')
+    {
+        b0Lo = b0;
+    }
+    // 8.10: fold with an ASCII letter as first byte uses dual memchr (upper +
+    // lower) instead of a byte-at-a-time walk — same idea as the exact path.
+    const bool bFoldLetter = bFold && (b0Lo >= 'a' && b0Lo <= 'z');
+    const BYTE b0Up = bFoldLetter ? (BYTE)(b0Lo - 32) : b0;
     DWORD i = 0;
     while (i <= cbLast)
     {
@@ -5291,22 +4714,33 @@ static ULONGLONG WfScanBytes(const BYTE* p, DWORD cb, ULONGLONG qwBase, const BY
             const BYTE* pM = (const BYTE*)memchr(p + i, b0, (size_t)(cbLast - i + 1));
             if (pM == nullptr)
             {
-                return (ULONGLONG)-1;           // no more candidates in this chunk
+                return (ULONGLONG)-1;
+            }
+            i = (DWORD)(pM - p);
+        }
+        else if (!bFoldLetter)
+        {
+            // fold but first byte has no case pair: exact memchr on the
+            // (already lowercased-if-needed) needle byte.
+            const BYTE* pM = (const BYTE*)memchr(p + i, b0Lo, (size_t)(cbLast - i + 1));
+            if (pM == nullptr)
+            {
+                return (ULONGLONG)-1;
             }
             i = (DWORD)(pM - p);
         }
         else
         {
-            BYTE a0 = p[i];
-            if (a0 >= 'A' && a0 <= 'Z')
+            const size_t nLeft = (size_t)(cbLast - i + 1);
+            const BYTE* pLo = (const BYTE*)memchr(p + i, b0Lo, nLeft);
+            const BYTE* pUp = (const BYTE*)memchr(p + i, b0Up, nLeft);
+            if (pLo == nullptr && pUp == nullptr)
             {
-                a0 = (BYTE)(a0 + 32);
+                return (ULONGLONG)-1;
             }
-            if (a0 != b0Lo)
-            {
-                i++;
-                continue;
-            }
+            if (pLo == nullptr) i = (DWORD)(pUp - p);
+            else if (pUp == nullptr) i = (DWORD)(pLo - p);
+            else i = (DWORD)(((pLo < pUp) ? pLo : pUp) - p);
         }
         DWORD k = 1;
         for (; k < cbPat; k++)
@@ -5632,8 +5066,10 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
     const std::wregex* pre = c->pre;
     const WCHAR* szPat = c->szPat;
     const DWORD dwFlags = c->dwFlags;
-    __try
-    {
+    const int cchPatSnap = (szPat != nullptr) ? lstrlenW(szPat) : 0;  // 8.08: once per scan
+    // 8.06: decoded text never lives inside an SEH jacket. pPendingFree is
+    // released only on the normal C++ path (loop head + function exit).
+    WCHAR* pPendingFree = nullptr;
 
     for (int pass = 0; pass < 2 && !*pbFound && !*pbCancel; pass++)
     {
@@ -5646,11 +5082,13 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
         ULONGLONG qwPos = qwFrom;
         while (!*pbFound && !*pbCancel)
         {
+            delete[] pPendingFree;
+            pPendingFree = nullptr;
             if (qwPos >= cbSearch || qwPos >= qwTo)
             {
                 break;
             }
-            const BYTE* pProbe = pView;         // the ReadFile fallback back-aligns only
+            const BYTE* pProbe = pView;
             ULONGLONG qwEnd = WfChunkEnd(iViewWf, pProbe, cbSearch, qwPos + CB_READ_CHUNK);
             if (qwEnd > qwTo)
             {
@@ -5659,61 +5097,98 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
             ULONGLONG qwStride = (iViewWf == VIEW_UTF32 || iViewWf == VIEW_UTF32BE) ? 4 : (iViewWf == VIEW_UTF16 || iViewWf == VIEW_UTF16BE) ? 2 : 1;
             if (qwEnd <= qwPos)
             {
-                qwEnd = qwPos + qwStride;       // the wrap limit cut a chunk: advance minimally
+                qwEnd = qwPos + qwStride;
             }
             if (qwEnd > cbSearch)
             {
                 qwEnd = cbSearch;
             }
-            ULONGLONG qwScanEnd = qwEnd + (bByteScan ? 512 : 0);   // the straddle zone (LF-aligned chunks never need it, the fallback may)
+            ULONGLONG qwScanEnd = qwEnd + (bByteScan ? 512 : 0);
             if (qwScanEnd > cbSearch)
             {
                 qwScanEnd = cbSearch;
             }
-            const BYTE* pChunk = nullptr;
-            if (pView != nullptr)
-            {
-                pChunk = pView + qwPos;
-            }
-            else
-            {
-                LARGE_INTEGER li;
-                li.QuadPart = (LONGLONG)qwPos;
-                if (!SetFilePointerEx(hFile, li, nullptr, FILE_BEGIN))
-                {
-                    *pbError = true;
-                    break;
-                }
-                DWORD cbRead = 0;
-                if (!ReadFile(hFile, pBuf, (DWORD)(qwScanEnd - qwPos), &cbRead, nullptr) || cbRead != (DWORD)(qwScanEnd - qwPos))
-                {
-                    *pbError = true;
-                    break;
-                }
-                pChunk = pBuf;
-            }
-            const DWORD cbChunk = (DWORD)(qwScanEnd - qwPos);
+
+            // Local results filled inside the SEH jacket (mapped-view touch).
             WfHit hit = { (ULONGLONG)-1, 0 };
-            if (bByteScan)
+            bool bChunkError = false;
+            WCHAR* pDecoded = nullptr;
+
+            __try
             {
-                const ULONGLONG qwHit = WfScanBytes(pChunk, cbChunk, qwPos, abPat, cbPat, bFold);
-                if (qwHit != (ULONGLONG)-1)
+                const BYTE* pChunk = nullptr;
+                if (pView != nullptr)
                 {
-                    hit.qwOff = qwHit;
-                    hit.cch = lstrlenW(szPat);
+                    pChunk = pView + qwPos;
+                }
+                else
+                {
+                    LARGE_INTEGER li;
+                    li.QuadPart = (LONGLONG)qwPos;
+                    if (!SetFilePointerEx(hFile, li, nullptr, FILE_BEGIN))
+                    {
+                        bChunkError = true;
+                    }
+                    else
+                    {
+                        DWORD cbRead = 0;
+                        if (!ReadFile(hFile, pBuf, (DWORD)(qwScanEnd - qwPos), &cbRead, nullptr) || cbRead != (DWORD)(qwScanEnd - qwPos))
+                        {
+                            bChunkError = true;
+                        }
+                        else
+                        {
+                            pChunk = pBuf;
+                        }
+                    }
+                }
+                if (!bChunkError && pChunk != nullptr)
+                {
+                    const DWORD cbChunk = (DWORD)(qwScanEnd - qwPos);
+                    if (bByteScan)
+                    {
+                        const ULONGLONG qwHit = WfScanBytes(pChunk, cbChunk, qwPos, abPat, cbPat, bFold);
+                        if (qwHit != (ULONGLONG)-1)
+                        {
+                            hit.qwOff = qwHit;
+                            hit.cch = cchPatSnap;
+                        }
+                    }
+                    else
+                    {
+                        WfChunk chunk = {};
+                        if (!WfDecodeChunk(iViewWf, uCPWf, pChunk, cbChunk, qwPos, &chunk))
+                        {
+                            bChunkError = true;
+                        }
+                        else
+                        {
+                            // 8.07: take ownership BEFORE the scan so an SEH during
+                            // WfScanChunkText cannot orphan chunk.pText on the stack.
+                            pDecoded = chunk.pText;
+                            chunk.pText = nullptr;
+                            WfChunk view = { pDecoded, chunk.cch };
+                            (void)WfScanChunkText(&view, iViewWf, uCPWf, pre, qwPos, pChunk, cbChunk, &hit, szPat, dwFlags);
+                        }
+                    }
                 }
             }
-            else
+            __except (EXCEPTION_EXECUTE_HANDLER)
             {
-                WfChunk chunk;
-                if (!WfDecodeChunk(iViewWf, uCPWf, pChunk, cbChunk, qwPos, &chunk))
-                {
-                    *pbError = true;
-                    break;
-                }
-                (void)WfScanChunkText(&chunk, iViewWf, uCPWf, pre, qwPos, pChunk, cbChunk, &hit, szPat, dwFlags);
-                delete[] chunk.pText;
+                bChunkError = true;
+                // If decode had already transferred, keep pDecoded for free below.
             }
+
+            // C++ path only: take ownership or free on error.
+            if (bChunkError)
+            {
+                delete[] pDecoded;
+                *pbError = true;
+                break;
+            }
+            pPendingFree = pDecoded;   // freed next iteration or at exit
+            pDecoded = nullptr;
+
             if (hit.qwOff != (ULONGLONG)-1)
             {
                 g_qwWFHit = hit.qwOff;
@@ -5721,22 +5196,17 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
                 *pbFound = true;
                 break;
             }
-            qwPos = qwEnd;                      // next chunk starts on the aligned boundary
+            qwPos = qwEnd;
             ULONGLONG qwNow = GetTickCount64();
             if (qwNow >= qwNextPost)
             {
                 PostMessage(hWndMain, WM_APP_SEARCHPROGRESS, (WPARAM)(DWORD)qwPos, (LPARAM)(DWORD)(qwPos >> 32));
                 qwNextPost = qwNow + 100;
             }
-            *pbCancel = (InterlockedExchange(&g_bSearchCancel, 0) != 0);
+            *pbCancel = (InterlockedCompareExchange(&g_bSearchCancel, 0, 0) != 0);  // 8.06: peek
         }
     }
-    
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        *pbError = true;
-    }
+    delete[] pPendingFree;
 }
 
 unsigned __stdcall WFSearchThreadProc(void* pParameter)
@@ -5982,27 +5452,18 @@ static DWORD Crc32Of(const BYTE* p, DWORD cb)
 // Hex layout geometry (6.24). Classic 16-byte line with mid gap used columns
 // 0..47 for "XX " x16 and ASCII at 50. General form: 3 chars per byte, plus one
 // extra space after every group (except possibly the last of the line).
-static int HexAsciiCol(void)
+// 8.10: closed form of the 6.24 layout (was a per-byte loop). Gaps after
+// each complete group that is not the last byte of the line: (bpl-1)/grp.
+static inline int HexAsciiCol(void)
 {
     const int bpl = HexBpl();
     const int grp = HexGrp();
-    int col = 0;
-    for (int i = 0; i < bpl; i++)
-    {
-        col += 3;                               // "XX "
-        if (grp > 0 && ((i + 1) % grp) == 0 && (i + 1) < bpl)
-        {
-            col += 1;                           // group gap
-        }
-    }
-    return col + 1;                             // one space before ASCII
+    return 3 * bpl + ((bpl - 1) / grp) + 1;     // "XX "*bpl + gaps + space before ASCII
 }
 
-static int HexLineChars(void)
+static inline int HexLineChars(void)
 {
-    // hex area up to ASCII col, then bpl ASCII chars, then CRLF
-    const int bpl = HexBpl();
-    return HexAsciiCol() + bpl + 2;
+    return HexAsciiCol() + HexBpl() + 2;        // + ASCII column + CRLF
 }
 
 struct HashAlgSlot
@@ -6867,7 +6328,8 @@ INT_PTR CALLBACK ExportDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
     return (INT_PTR)FALSE;
 }
 
-static bool FxWriteUtf8Chunk(HANDLE hFile, const WCHAR* pText, int cch, ULONGLONG* pqwWritten)
+static bool FxWriteUtf8Chunk(HANDLE hFile, const WCHAR* pText, int cch, ULONGLONG* pqwWritten,
+    BYTE** ppUtf8 = nullptr, int* pcbCap = nullptr)
 {
     if (cch <= 0)
     {
@@ -6878,10 +6340,31 @@ static bool FxWriteUtf8Chunk(HANDLE hFile, const WCHAR* pText, int cch, ULONGLON
     {
         return false;
     }
-    BYTE* pBuf = new (std::nothrow) BYTE[cbUtf8];
-    if (pBuf == nullptr)
+    BYTE* pBuf = nullptr;
+    bool bOwned = false;
+    if (ppUtf8 != nullptr && pcbCap != nullptr)
     {
-        return false;
+        if (*ppUtf8 == nullptr || *pcbCap < cbUtf8)
+        {
+            BYTE* pNew = new (std::nothrow) BYTE[cbUtf8];
+            if (pNew == nullptr)
+            {
+                return false;
+            }
+            delete[] *ppUtf8;
+            *ppUtf8 = pNew;
+            *pcbCap = cbUtf8;
+        }
+        pBuf = *ppUtf8;
+    }
+    else
+    {
+        pBuf = new (std::nothrow) BYTE[cbUtf8];
+        if (pBuf == nullptr)
+        {
+            return false;
+        }
+        bOwned = true;
     }
     cbUtf8 = WideCharToMultiByte(CP_UTF8, 0, pText, cch, (LPSTR)pBuf, cbUtf8, nullptr, nullptr);
     DWORD cbWrote = 0;
@@ -6890,7 +6373,10 @@ static bool FxWriteUtf8Chunk(HANDLE hFile, const WCHAR* pText, int cch, ULONGLON
     {
         *pqwWritten += cbUtf8;
     }
-    delete[] pBuf;
+    if (bOwned)
+    {
+        delete[] pBuf;
+    }
     return bOk;
 }
 
@@ -6997,6 +6483,10 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
                         ULONGLONG qwPos = 0;
                         bool bPrevCR = false;
                         ULONGLONG qwNextPost = GetTickCount64() + 100;
+                        WCHAR* pNormBuf = nullptr;   // 8.09: reused across chunks
+                        int cchNormCap = 0;
+                        BYTE* pUtf8Buf = nullptr;
+                        int cbUtf8Cap = 0;
                         // The walk dereferences the mapped view, exactly like the
                         // load worker and the whole-file find — with the same SEH
                         // jacket (EXCEPTION_IN_PAGE_ERROR: the source is opened
@@ -7006,7 +6496,7 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
                         {
                         while (qwPos < cbSize)
                         {
-                            if (InterlockedExchange(&g_bExportCancel, 0) != 0)
+                            if (InterlockedCompareExchange(&g_bExportCancel, 0, 0) != 0)  // 8.06: peek
                             {
                                 uResult = 0;
                                 break;
@@ -7019,23 +6509,41 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
                                 if (qwEnd > cbSize) qwEnd = cbSize;
                             }
                             const BYTE* const pChunk = pView + qwPos;
-                            WfChunk chunk;
+                            WfChunk chunk = {};
                             if (!WfDecodeChunk(iViewEx, uCPEx, pChunk, (DWORD)(qwEnd - qwPos), qwPos, &chunk))
                             {
                                 uResult = 0xFFFFFFFF;
                                 break;
                             }
-                            // a separate destination buffer: every \n can become two chars
-                            WCHAR* pNorm = new (std::nothrow) WCHAR[(size_t)chunk.cch * 2 + 3];
+                            // 8.06: keep delete[] of decoded text outside the SEH jacket.
+                            // pNorm is allocated/freed in the normal path; chunk text is
+                            // transferred and freed after the write (still inside the
+                            // loop but ownership is explicit). Full hoist of the whole
+                            // loop past __try would require a larger rewrite of Export.
+                            WCHAR* pTextOwned = chunk.pText;
+                            chunk.pText = nullptr;
+                            int cchNeed = (pTextOwned ? chunk.cch : 0) * 2 + 3;
+                            if (cchNeed > cchNormCap)
+                            {
+                                WCHAR* pNew = new (std::nothrow) WCHAR[(size_t)cchNeed];
+                                if (pNew == nullptr)
+                                {
+                                    delete[] pTextOwned;
+                                    uResult = 0xFFFFFFFF;
+                                    break;
+                                }
+                                delete[] pNormBuf;
+                                pNormBuf = pNew;
+                                cchNormCap = cchNeed;
+                            }
                             int cchNorm = 0;
                             bool bWriteOk = false;
-                            if (pNorm != nullptr)
+                            if (pTextOwned != nullptr)
                             {
-                                cchNorm = FxNormalizeExportChunk(chunk.pText, chunk.cch, pNorm, &bPrevCR);
-                                bWriteOk = FxWriteUtf8Chunk(hFile, pNorm, cchNorm, &qwWritten);
-                                delete[] pNorm;
+                                cchNorm = FxNormalizeExportChunk(pTextOwned, chunk.cch, pNormBuf, &bPrevCR);
+                                bWriteOk = FxWriteUtf8Chunk(hFile, pNormBuf, cchNorm, &qwWritten, &pUtf8Buf, &cbUtf8Cap);
                             }
-                            delete[] chunk.pText;
+                            delete[] pTextOwned;
                             if (!bWriteOk)
                             {
                                 uResult = 0xFFFFFFFF;
@@ -7056,8 +6564,10 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
                         }
                         if (bPrevCR)
                         {
-                            (void)FxWriteUtf8Chunk(hFile, L"\r\n", 2, &qwWritten);   // a trailing lone CR
+                            (void)FxWriteUtf8Chunk(hFile, L"\r\n", 2, &qwWritten, &pUtf8Buf, &cbUtf8Cap);
                         }
+                        delete[] pNormBuf;
+                        delete[] pUtf8Buf;
                         if (pView != nullptr) UnmapViewOfFile(pView);
                         if (hMap != nullptr) CloseHandle(hMap);
                         CloseHandle(hSrc);
@@ -10580,6 +10090,18 @@ static inline bool TV_TabsOn(void)
     return g_tv.bTabs && !g_tv.bWrap && g_iTabWidth > 0;
 }
 
+// 8.06: single source for gutter / ruler label colour (INI ColorGutter or theme).
+static inline COLORREF GutterColor(void)
+{
+    return ColorOrDefault(g_clrGutter, ThGutter());
+}
+// 8.06: Highlight Matches can scan only the visible column window when the
+// pattern is plain, wrap is off, tabs off, and no columns are frozen.
+static inline bool HiliteOverlayFast(void)
+{
+    return !g_bRegexFind && !g_bWrap && !TV_TabsOn() && g_iFreezeCols <= 0;
+}
+
 static int TV_VisCol(int iLS, int iChar)
 {
     if (!TV_TabsOn())
@@ -11621,30 +11143,38 @@ static int TV_HitTest(TextViewState* pState, int x, int y)
 // ============================================================================================
 enum SynKind : BYTE { SYN_PLAIN = 0, SYN_KW = 1, SYN_NUM = 2, SYN_STR = 3, SYN_COMMENT = 4 };
 
+// 8.10: paint hits SynColor once per token; cache the palette until the
+// theme (or ColorText override) changes. Key mixes Borland/Dark + text colour.
 static COLORREF SynColor(SynKind k)
 {
-    // Borland: DOS yellow / cyan / light-green / light-red on blue.
-    if (g_bBorland) {
-        switch (k) {
-        case SYN_KW: return RGB(255, 255, 85);     // yellow
-        case SYN_NUM: return RGB(85, 255, 255);    // light cyan
-        case SYN_STR: return RGB(255, 85, 85);     // light red
-        case SYN_COMMENT: return RGB(85, 255, 85); // light green
-        default: return ColorOrDefault(g_clrText, ThText());
+    static COLORREF s_clr[5];
+    static UINT s_key = 0xFFFFFFFFu;
+    const UINT key = (g_bBorland ? 1u : 0u) | (g_bDark ? 2u : 0u) | ((UINT)g_clrText << 2);
+    if (key != s_key)
+    {
+        s_key = key;
+        const COLORREF plain = ColorOrDefault(g_clrText, ThText());
+        if (g_bBorland) {
+            s_clr[SYN_PLAIN] = plain;
+            s_clr[SYN_KW] = RGB(255, 255, 85);
+            s_clr[SYN_NUM] = RGB(85, 255, 255);
+            s_clr[SYN_STR] = RGB(255, 85, 85);
+            s_clr[SYN_COMMENT] = RGB(85, 255, 85);
+        } else if (g_bDark) {
+            s_clr[SYN_PLAIN] = plain;
+            s_clr[SYN_KW] = RGB(0x56, 0x9C, 0xD6);
+            s_clr[SYN_NUM] = RGB(0xB5, 0xCE, 0xA8);
+            s_clr[SYN_STR] = RGB(0xCE, 0x91, 0x78);
+            s_clr[SYN_COMMENT] = RGB(0x6A, 0x99, 0x55);
+        } else {
+            s_clr[SYN_PLAIN] = plain;
+            s_clr[SYN_KW] = RGB(0, 0, 255);
+            s_clr[SYN_NUM] = RGB(0x09, 0x86, 0x58);
+            s_clr[SYN_STR] = RGB(0xA3, 0x15, 0x15);
+            s_clr[SYN_COMMENT] = RGB(0, 0x80, 0);
         }
     }
-    if (g_bDark) {
-        switch (k) {
-        case SYN_KW: return RGB(0x56,0x9C,0xD6); case SYN_NUM: return RGB(0xB5,0xCE,0xA8);
-        case SYN_STR: return RGB(0xCE,0x91,0x78); case SYN_COMMENT: return RGB(0x6A,0x99,0x55);
-        default: return ColorOrDefault(g_clrText, ThText());
-        }
-    }
-    switch (k) {
-    case SYN_KW: return RGB(0,0,255); case SYN_NUM: return RGB(0x09,0x86,0x58);
-    case SYN_STR: return RGB(0xA3,0x15,0x15); case SYN_COMMENT: return RGB(0,0x80,0);
-    default: return ColorOrDefault(g_clrText, ThText());
-    }
+    return s_clr[(k <= SYN_COMMENT) ? k : SYN_PLAIN];
 }
 
 static const WCHAR* const kKwCpp[] = {
@@ -11681,13 +11211,13 @@ static const WCHAR* const kKwCSharp[] = {
     L"var",L"virtual",L"void",L"volatile",L"while",L"yield"
 };
 static const WCHAR* const kKwPhp[] = {
-    L"abstract",L"and",L"array",L"as",L"break",L"case",L"catch",L"class",L"clone",L"const",L"continue",
-    L"declare",L"default",L"die",L"do",L"echo",L"else",L"elseif",L"empty",L"enddeclare",L"endfor",
-    L"endforeach",L"endif",L"endswitch",L"endwhile",L"eval",L"exit",L"extends",L"final",L"finally",
-    L"fn",L"for",L"foreach",L"function",L"global",L"goto",L"if",L"implements",L"include",L"include_once",
-    L"instanceof",L"interface",L"isset",L"list",L"match",L"namespace",L"new",L"or",L"print",L"private",
-    L"protected",L"public",L"require",L"require_once",L"return",L"static",L"switch",L"throw",L"trait",
-    L"try",L"unset",L"use",L"var",L"while",L"xor",L"yield",L"true",L"false",L"null"
+    L"abstract",L"and",L"array",L"as",L"break",L"case",L"catch",L"class",L"clone",L"const",
+    L"continue",L"declare",L"default",L"die",L"do",L"echo",L"else",L"elseif",L"empty",L"enddeclare",
+    L"endfor",L"endforeach",L"endif",L"endswitch",L"endwhile",L"eval",L"exit",L"extends",L"false",L"final",
+    L"finally",L"fn",L"for",L"foreach",L"function",L"global",L"goto",L"if",L"implements",L"include",
+    L"include_once",L"instanceof",L"interface",L"isset",L"list",L"match",L"namespace",L"new",L"null",L"or",
+    L"print",L"private",L"protected",L"public",L"require",L"require_once",L"return",L"static",L"switch",L"throw",
+    L"trait",L"true",L"try",L"unset",L"use",L"var",L"while",L"xor",L"yield"
 };
 static const WCHAR* const kKwSql[] = {
     L"add",L"all",L"alter",L"and",L"any",L"as",L"asc",L"between",L"by",L"case",L"check",L"column",
@@ -11703,29 +11233,30 @@ static const WCHAR* const kKwPython[] = {
     L"is",L"lambda",L"nonlocal",L"not",L"or",L"pass",L"raise",L"return",L"try",L"while",L"with",L"yield"
 };
 static const WCHAR* const kKwJs[] = {
-    L"async",L"await",L"break",L"case",L"catch",L"class",L"const",L"continue",L"debugger",L"default",
-    L"delete",L"do",L"else",L"export",L"extends",L"false",L"finally",L"for",L"function",L"if",L"import",
-    L"in",L"instanceof",L"let",L"new",L"null",L"return",L"static",L"super",L"switch",L"this",L"throw",
-    L"true",L"try",L"typeof",L"var",L"void",L"while",L"with",L"yield",L"of",L"from",L"as"
+    L"as",L"async",L"await",L"break",L"case",L"catch",L"class",L"const",L"continue",L"debugger",
+    L"default",L"delete",L"do",L"else",L"export",L"extends",L"false",L"finally",L"for",L"from",
+    L"function",L"if",L"import",L"in",L"instanceof",L"let",L"new",L"null",L"of",L"return",
+    L"static",L"super",L"switch",L"this",L"throw",L"true",L"try",L"typeof",L"var",L"void",
+    L"while",L"with",L"yield"
 };
 static const WCHAR* const kKwJava[] = {
     L"abstract",L"assert",L"boolean",L"break",L"byte",L"case",L"catch",L"char",L"class",L"const",
-    L"continue",L"default",L"do",L"double",L"else",L"enum",L"extends",L"final",L"finally",L"float",
-    L"for",L"goto",L"if",L"implements",L"import",L"instanceof",L"int",L"interface",L"long",L"native",
-    L"new",L"package",L"private",L"protected",L"public",L"return",L"short",L"static",L"strictfp",
-    L"super",L"switch",L"synchronized",L"this",L"throw",L"throws",L"transient",L"try",L"void",
-    L"volatile",L"while",L"true",L"false",L"null",L"var",L"record",L"sealed"
+    L"continue",L"default",L"do",L"double",L"else",L"enum",L"extends",L"false",L"final",L"finally",
+    L"float",L"for",L"goto",L"if",L"implements",L"import",L"instanceof",L"int",L"interface",L"long",
+    L"native",L"new",L"null",L"package",L"private",L"protected",L"public",L"record",L"return",L"sealed",
+    L"short",L"static",L"strictfp",L"super",L"switch",L"synchronized",L"this",L"throw",L"throws",L"transient",
+    L"true",L"try",L"var",L"void",L"volatile",L"while"
 };
 static const WCHAR* const kKwGo[] = {
-    L"break",L"case",L"chan",L"const",L"continue",L"default",L"defer",L"else",L"fallthrough",L"for",
-    L"func",L"go",L"goto",L"if",L"import",L"interface",L"map",L"package",L"range",L"return",L"select",
-    L"struct",L"switch",L"type",L"var",L"true",L"false",L"nil",L"iota"
+    L"break",L"case",L"chan",L"const",L"continue",L"default",L"defer",L"else",L"fallthrough",L"false",
+    L"for",L"func",L"go",L"goto",L"if",L"import",L"interface",L"iota",L"map",L"nil",
+    L"package",L"range",L"return",L"select",L"struct",L"switch",L"true",L"type",L"var"
 };
 static const WCHAR* const kKwRust[] = {
-    L"as",L"async",L"await",L"break",L"const",L"continue",L"crate",L"dyn",L"else",L"enum",L"extern",
-    L"false",L"fn",L"for",L"if",L"impl",L"in",L"let",L"loop",L"match",L"mod",L"move",L"mut",L"pub",
-    L"ref",L"return",L"self",L"Self",L"static",L"struct",L"super",L"trait",L"true",L"type",L"unsafe",
-    L"use",L"where",L"while"
+    L"Self",L"as",L"async",L"await",L"break",L"const",L"continue",L"crate",L"dyn",L"else",
+    L"enum",L"extern",L"false",L"fn",L"for",L"if",L"impl",L"in",L"let",L"loop",
+    L"match",L"mod",L"move",L"mut",L"pub",L"ref",L"return",L"self",L"static",L"struct",
+    L"super",L"trait",L"true",L"type",L"unsafe",L"use",L"where",L"while"
 };
 static const WCHAR* const kKwRuby[] = {
     L"BEGIN",L"END",L"alias",L"and",L"begin",L"break",L"case",L"class",L"def",L"defined?",L"do",
@@ -11753,25 +11284,25 @@ static const WCHAR* const kKwBasic[] = {
 };
 
 static const WCHAR* const kKwJson[] = {
-    L"true", L"false", L"null"
+    L"false",L"null",L"true"
 };
 static const WCHAR* const kKwSwift[] = {
-    L"associatedtype",L"class",L"deinit",L"enum",L"extension",L"fileprivate",L"func",L"import",
-    L"init",L"inout",L"internal",L"let",L"open",L"operator",L"private",L"protocol",L"public",
-    L"rethrows",L"static",L"struct",L"subscript",L"typealias",L"var",L"break",L"case",L"continue",
-    L"default",L"defer",L"do",L"else",L"fallthrough",L"for",L"guard",L"if",L"in",L"repeat",
-    L"return",L"switch",L"where",L"while",L"as",L"Any",L"catch",L"false",L"is",L"nil",L"super",
-    L"self",L"Self",L"throw",L"throws",L"true",L"try",L"async",L"await",L"some",L"actor"
+    L"Any",L"Self",L"actor",L"as",L"associatedtype",L"async",L"await",L"break",L"case",L"catch",
+    L"class",L"continue",L"default",L"defer",L"deinit",L"do",L"else",L"enum",L"extension",L"fallthrough",
+    L"false",L"fileprivate",L"for",L"func",L"guard",L"if",L"import",L"in",L"init",L"inout",
+    L"internal",L"is",L"let",L"nil",L"open",L"operator",L"private",L"protocol",L"public",L"repeat",
+    L"rethrows",L"return",L"self",L"some",L"static",L"struct",L"subscript",L"super",L"switch",L"throw",
+    L"throws",L"true",L"try",L"typealias",L"var",L"where",L"while"
 };
 static const WCHAR* const kKwKotlin[] = {
-    L"as",L"break",L"class",L"continue",L"do",L"else",L"false",L"for",L"fun",L"if",L"in",L"interface",
-    L"is",L"null",L"object",L"package",L"return",L"super",L"this",L"throw",L"true",L"try",L"typealias",
-    L"typeof",L"val",L"var",L"when",L"while",L"by",L"catch",L"constructor",L"delegate",L"dynamic",
-    L"field",L"file",L"finally",L"get",L"import",L"init",L"param",L"property",L"receiver",L"set",
-    L"setparam",L"where",L"actual",L"abstract",L"annotation",L"companion",L"const",L"crossinline",
-    L"data",L"enum",L"expect",L"external",L"final",L"infix",L"inline",L"inner",L"internal",L"lateinit",
-    L"noinline",L"open",L"operator",L"out",L"override",L"private",L"protected",L"public",L"reified",
-    L"sealed",L"suspend",L"tailrec",L"vararg"
+    L"abstract",L"actual",L"annotation",L"as",L"break",L"by",L"catch",L"class",L"companion",L"const",
+    L"constructor",L"continue",L"crossinline",L"data",L"delegate",L"do",L"dynamic",L"else",L"enum",L"expect",
+    L"external",L"false",L"field",L"file",L"final",L"finally",L"for",L"fun",L"get",L"if",
+    L"import",L"in",L"infix",L"init",L"inline",L"inner",L"interface",L"internal",L"is",L"lateinit",
+    L"noinline",L"null",L"object",L"open",L"operator",L"out",L"override",L"package",L"param",L"private",
+    L"property",L"protected",L"public",L"receiver",L"reified",L"return",L"sealed",L"set",L"setparam",L"super",
+    L"suspend",L"tailrec",L"this",L"throw",L"true",L"try",L"typealias",L"typeof",L"val",L"var",
+    L"vararg",L"when",L"where",L"while"
 };
 struct SynKwTable { const WCHAR* const* p; int c; bool bFold; };
 // Index matches SynLang: NONE, AUTO unused, then CPP..HTML
@@ -11805,39 +11336,48 @@ static bool SynIsIdent(WCHAR c) {
 }
 static bool SynIsDigit(WCHAR c) { return c >= L'0' && c <= L'9'; }
 
+// 8.09: only equality is used (keyword match); returns 0 on match, nonzero else.
 static int SynCmpFold(const WCHAR* a, int na, const WCHAR* b) {
     int i = 0;
     for (; i < na && b[i]; i++) {
-        WCHAR ca = a[i], cb = b[i];
-        if (ca >= L'A' && ca <= L'Z') ca = (WCHAR)(ca - L'A' + L'a');
-        if (cb >= L'A' && cb <= L'Z') cb = (WCHAR)(cb - L'A' + L'a');
-        if (ca != cb) return (ca < cb) ? -1 : 1;
+        if (!FxFoldEq(a[i], b[i])) return 1;
     }
-    if (i < na) return 1;
-    if (b[i]) return -1;
-    return 0;
+    return (i == na && b[i] == 0) ? 0 : 1;
 }
 
+// 8.09: case-sensitive tables are sorted; binary search. Fold tables stay
+// linear with a first-character filter (keyword counts are small, fold order
+// is not a total order on the stored spelling).
 static bool SynIsKeyword(int iLang, const WCHAR* p, int n) {
     if (iLang < 0 || iLang >= (int)(sizeof(kSynTables)/sizeof(kSynTables[0]))) return false;
     const SynKwTable& tb = kSynTables[iLang];
-    if (!tb.p || n <= 0 || n > 32) return false;   // no keyword longer than 32
+    if (!tb.p || n <= 0 || n > 32) return false;
+    if (!tb.bFold) {
+        int lo = 0, hi = tb.c - 1;
+        while (lo <= hi) {
+            const int mid = lo + ((hi - lo) >> 1);
+            const WCHAR* kw = tb.p[mid];
+            int j = 0;
+            for (; j < n && kw[j]; j++) {
+                if (p[j] != kw[j]) {
+                    if (p[j] < kw[j]) hi = mid - 1;
+                    else lo = mid + 1;
+                    j = -1;
+                    break;
+                }
+            }
+            if (j < 0) continue;
+            if (j == n && kw[j] == 0) return true;
+            if (j == n) hi = mid - 1;       // kw longer
+            else lo = mid + 1;              // p longer / kw ended early
+        }
+        return false;
+    }
     const WCHAR c0 = p[0];
     for (int i = 0; i < tb.c; i++) {
         const WCHAR* kw = tb.p[i];
-        WCHAR k0 = kw[0];
-        if (tb.bFold) {
-            WCHAR a = c0, b = k0;
-            if (a >= L'A' && a <= L'Z') a = (WCHAR)(a - L'A' + L'a');
-            if (b >= L'A' && b <= L'Z') b = (WCHAR)(b - L'A' + L'a');
-            if (a != b) continue;
-            if (SynCmpFold(p, n, kw) == 0) return true;
-        } else {
-            if (c0 != k0) continue;
-            int j = 1;
-            for (; j < n && kw[j]; j++) if (p[j] != kw[j]) break;
-            if (j == n && kw[j] == 0) return true;
-        }
+        if (!FxFoldEq(c0, kw[0])) continue;
+        if (SynCmpFold(p, n, kw) == 0) return true;
     }
     return false;
 }
@@ -12726,9 +12266,7 @@ static int FindPlainBefore(const WCHAR* pText, int cch, const WCHAR* pat, int n,
             // 6.22: Whole word — the same boundary rule FindPatternFrom applies
             if (fr.Flags & FR_WHOLEWORD)
             {
-                const bool bLeftOk = (i == 0) || !FxIsWordChar(pText[i - 1]);
-                const bool bRightOk = (i + n >= cch) || !FxIsWordChar(pText[i + n]);
-                if (!bLeftOk || !bRightOk)
+                if (!FxWordBounds(pText, i, n, cch, true))
                 {
                     continue;
                 }
@@ -13526,32 +13064,28 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         else
             s_bSynInBlock = false;
 
+        // 8.07: hoist once per paint — HiliteOverlayFast + pattern length were
+        // re-evaluated / re-measured on every logical line of a minified file.
+        enum { kHiliteMax = 64 };
+        const bool bHiliteFast = HiliteOverlayFast() && iHexCharW > 0 && szFind[0] != L'\0';
+        const int nPatHilite = bHiliteFast ? lstrlenW(szFind) : 0;
+        const int iScrollCols = (iHexCharW > 0) ? (pState->iScrollX / iHexCharW) : 0;
+        const int iVisCols = (iHexCharW > 0) ? ((pState->iScrollX + rc.right) / iHexCharW + 1) : 0;
+
         for (int iLine = iLine0; iLine < pState->cLines && y < yBottom; iLine++)
         {
             int iLineStart = pState->pLineStarts[iLine];
             int iLE = (iLine + 1 < pState->cLines) ? pState->pLineStarts[iLine + 1] : pState->cch;
             int iDispEnd = TV_DispEnd(pState->pText, iLineStart, iLE);   // 5.9.10: one helper
 
-            // 6.22: Highlight Matches — the spans of the Find pattern in THIS
-            // logical line (visible rows only get painted anyway). Plain and
-            // regex share the collector; the overlay runs after each chunk.
-            // 8.05: with a plain pattern, no wrap, no tabs and no frozen
-            // columns the scan is bounded to the visible column window (plus
-            // one pattern to the left, so a hit that starts off-window but
-            // ends inside is not lost). A minified file is ONE line of
-            // megabytes and used to pay this scan per repaint; with tabs or
-            // freeze the visual/char columns diverge and the whole line is
-            // still scanned (the regex path keeps the whole line too: its
-            // anchors would see false line starts at a window edge).
-            enum { kHiliteMax = 64 };
+            // Highlight Matches: plain + no wrap/tabs/freeze scans only the
+            // visible column window (8.05/8.07); otherwise the whole line.
             int aHiLo[kHiliteMax], aHiHi[kHiliteMax];
             int iHiLo = iLineStart, iHiHi = iDispEnd;
-            if (!g_bRegexFind && !pState->bWrap && !TV_TabsOn() && g_iFreezeCols <= 0 &&
-                iHexCharW > 0 && szFind[0] != L'\0')
+            if (bHiliteFast)
             {
-                const int nPat = lstrlenW(szFind);
-                iHiLo = iLineStart + pState->iScrollX / iHexCharW - nPat;
-                iHiHi = iLineStart + (pState->iScrollX + rc.right) / iHexCharW + 1;
+                iHiLo = iLineStart + iScrollCols - nPatHilite;
+                iHiHi = iLineStart + iVisCols;
                 if (iHiLo < iLineStart) iHiLo = iLineStart;
                 if (iHiHi > iDispEnd) iHiHi = iDispEnd;
             }
@@ -15272,9 +14806,11 @@ static const WCHAR* FindPatternFrom(const WCHAR* pszText, DWORD dwFrom)
                 {
                     continue;
                 }
+                // 8.08: ASCII-heavy patterns fold without ChrCmpIW (Find Next
+                // on multi-megabyte pages paid a locale call per character).
                 const WCHAR* t = pScan + 1;
                 const WCHAR* s = szFind + 1;
-                while (*s != L'\0' && *t != L'\0' && ChrCmpIW(*t, *s) == 0)   // 5.3: one call, it already covers exact equality
+                while (*s != L'\0' && *t != L'\0' && FxFoldEq(*t, *s))
                 {
                     t++;
                     s++;
@@ -17813,7 +17349,7 @@ unsigned __stdcall SearchThreadProc(void* pParameter)
                 qwNextPost = qwNow + 100;
             }
             // The single cancel check per chunk (ESC handler or WM_DESTROY).
-            bCancel = (InterlockedExchange(&g_bSearchCancel, 0) != 0);
+            bCancel = (InterlockedCompareExchange(&g_bSearchCancel, 0, 0) != 0);  // 8.06: peek
         }
     }
     else
@@ -17874,7 +17410,7 @@ unsigned __stdcall SearchThreadProc(void* pParameter)
             qwNextPost = qwNow + 100;
         }
         // The single cancel check per chunk (ESC handler or WM_DESTROY).
-        bCancel = (InterlockedExchange(&g_bSearchCancel, 0) != 0);
+        bCancel = (InterlockedCompareExchange(&g_bSearchCancel, 0, 0) != 0);  // 8.06: peek
     }
     }
     }
@@ -18398,7 +17934,7 @@ void PaintGutter(void)
     // dot keeps its saturated blue: it is a mark, not a label.
     // 5.9.7: the color lives in ONE place (ColorOrDefault(g_clrGutter,
     // ThGutter())), shared with the two rulers via RulerStripBegin.
-    SetTextColor(hdc, ColorOrDefault(g_clrGutter, ThGutter()));
+    SetTextColor(hdc, GutterColor());
     // Hex: how many dump lines exist (same arithmetic as BuildHexText).
     // Text: the control's own line count. Either way the control owns the
     // scroll, so both painters start at its first visible line.
@@ -18717,7 +18253,7 @@ static HGDIOBJ RulerStripBegin(HDC hdc, RECT rcRuler, HFONT hFontLabels)
     // PaintGutter does — the comment below PaintGutter promises one shared
     // colour for all three, but this line asked the theme directly and the
     // INI override only ever reached the gutter.
-    SetTextColor(hdc, ColorOrDefault(g_clrGutter, ThGutter()));
+    SetTextColor(hdc, GutterColor());
     return hOld;
 }
 

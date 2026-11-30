@@ -27,11 +27,11 @@ Inspired by the classic V File Viewer, 4More delivers the essential large-file e
 
 ---
 
-## Limits (Build 8.05)
+## Limits (Build 8.12)
 
 4More never tries to load an entire huge file into memory. Everything is paged.
 
-| Resource                        | x86 (32-bit)      | x64 (64-bit)       | Notes |
+| Resource                        | x86 (32-bit)      | x64 / ARM64        | Notes |
 |--------------------------------|-------------------|--------------------|-------|
 | **Text page size**             | 32 MB             | **128 MB**         | Source bytes of the current page (ANSI / UTF-8 / UTF-16 / UTF-32 / EBCDIC / CSV) |
 | **Hex page size**              | 8 MB              | **32 MB**          | Raw bytes shown in the hexadecimal dump |
@@ -57,7 +57,7 @@ Memory usage is essentially the size of the current page (plus a modest line-ind
 
 ### Software
 - **Windows Vista** or later (Windows 7 / 8 / 8.1 / 10 / 11 fully supported)
-- 32-bit (x86) or 64-bit (x64) edition
+- 32-bit (x86), 64-bit (x64) or **ARM64** edition (Windows on ARM)
 - No additional runtimes, Visual C++ redistributables or .NET required
 - Common Controls 6.0 (provided by the embedded manifest)
 - Alternate Data Streams listing requires Windows Vista or later
@@ -171,8 +171,8 @@ Switches also accept a leading `-`.
 Sources: `4More.cpp`, `4More.h`, `resource.h`, `4More.rc`, `4More.manifest` (+ optional icons).
 
 **Visual Studio (MSVC, C++20)**  
-Plain Win32 project. Set *Generate Manifest = No* (`/MANIFEST:NO`) so the embedded manifest from the `.rc` is used. Toolset v143/v145, static CRT, `/utf-8`.  
-Target: `_WIN32_WINNT=0x0600` (Windows Vista).
+Plain Win32 project with Win32 / x64 / ARM64 platforms. Set *Generate Manifest = No* (`/MANIFEST:NO`) so the embedded manifest from the `.rc` is used. Toolset v143/v145, static CRT, `/utf-8`.  
+Target: `_WIN32_WINNT=0x0600` (Windows Vista). ARM64 uses the same page-size limits as x64; SSE2 code is compiled out automatically.
 
 **MinGW-w64**
 
@@ -181,7 +181,7 @@ windres 4More.rc rsrc.o
 g++ -O2 -std=c++20 -municode -mwindows -D_WIN32_WINNT=0x0600 4More.cpp rsrc.o -o 4More.exe
 ```
 
-Both 32-bit and 64-bit builds are fully supported.
+Win32, x64 and **ARM64** builds are fully supported (Visual Studio with the ARM64 toolchain installed for the latter).
 
 ---
 

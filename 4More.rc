@@ -308,6 +308,7 @@ BEGIN
     POPUP "&File"
     BEGIN
         MENUITEM "&Open...\tCtrl+O",                    ID_FILE_OPEN
+        MENUITEM "&Lister...\tCtrl+L",                  ID_FILE_LISTER
         MENUITEM "&View Clipboard as File",             ID_FILE_VIEWCLIP
         MENUITEM "&Alternate Data Streams...",          ID_FILE_ADS
         MENUITEM SEPARATOR
@@ -500,6 +501,8 @@ BEGIN
         END
         MENUITEM "&Highlight Current Line",              ID_VIEW_HILITE
         MENUITEM "ESC to E&xit",                         ID_VIEW_ESCEXIT
+        MENUITEM SEPARATOR
+        MENUITEM "&Context Menu / Send To",              ID_OPTIONS_CTXMENU
     END
     POPUP "&Help"
     BEGIN
@@ -516,6 +519,7 @@ END
 IDC_MY4MORE ACCELERATORS
 BEGIN
     "O",            ID_FILE_OPEN,           VIRTKEY, CONTROL, NOINVERT
+    "L",            ID_FILE_LISTER,         VIRTKEY, CONTROL, NOINVERT
     "P",            ID_FILE_PRINT,          VIRTKEY, CONTROL, NOINVERT
     "X",            ID_EXIT,                VIRTKEY, ALT, NOINVERT
     "C",            ID_COPY,                VIRTKEY, CONTROL, NOINVERT

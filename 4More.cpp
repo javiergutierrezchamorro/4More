@@ -82,6 +82,7 @@
 
 #include <new>                                  // std::bad_alloc, std::nothrow
 #include <string.h>                             // memchr/memcmp: the Find Bytes scan (3.00)
+#include <stdlib.h>                             // 8.13: qsort / realloc / free (Lister)
 #include <wchar.h>                              // wmemchr: clipboard NUL scan (3.04)
 #include <regex>
 #include <string>
@@ -485,6 +486,26 @@ FILETIME g_ftWatch = {};                       // last write time the screen was
 ULONGLONG g_cbWatchSize = 0;                   // size the screen was built from
 bool g_bReopenLast = false;                    // INI ReopenLastFile=1: start on the last file when no argument
 WCHAR g_szLastSession[MAX_PATH] = {};          // INI [Session] LastFile: the file of the previous run
+// 8.13: Explorer context menu + Send To preference (checkbox uses live registry state)
+bool g_bCtxMenuPref = false;
+// 8.13 Phase 2: LIST.COM-style directory browser
+bool g_bListerMode = false;                    // true while the listing is the active view
+bool g_bListerReturn = false;                  // true after opening a file from the Lister (ESC returns)
+WCHAR g_szListerDir[MAX_PATH] = {};
+int g_iListerSel = 0;                          // selected entry index (0-based into g_pLister)
+int g_iListerSort = 0;                         // 0=name, 1=size, 2=date
+bool g_bListerSortDesc = false;                // false=ascending, true=descending
+enum { LISTER_HDR_LINES = 6 };                 // fixed header lines before the first entry
+struct ListerEntry
+{
+    WCHAR name[MAX_PATH];
+    ULONGLONG size;
+    FILETIME ft;
+    bool isDir;
+};
+static ListerEntry* g_pLister = nullptr;
+static int g_cLister = 0;
+static int g_cListerCap = 0;
 
 // 6.22: the per-file position record of [Positions] (defined early: ApplyLoadResult
 // builds one and the prototype of PosLookup references the type).
@@ -1067,6 +1088,19 @@ static const WCHAR* FindPatternFrom(const WCHAR* pszText, DWORD dwFrom);
 WCHAR* NormalizeNewlines(WCHAR* pacText, int cch, int* pcchOut, int cExpandKnown = -1);   // 3.00: answers the length; nullptr = OOM. 3.04: cExpandKnown >= 0 skips the count pass
 HMENU FindSubMenuWithCommand(HWND hWnd, UINT uCommand);   // the bar popup owning a command (3.04: one walker for View and File)
 void UpdateViewMenu(void);
+static bool CtxMenuIsInstalled(void);          // 8.13
+void ToggleContextMenu(void);                  // 8.13
+void EnterListerMode(const WCHAR* pszDir);     // 8.13 Phase 2
+static void ListerRefreshView(void);           // rebuild listing text + focus selection
+static void ListerFocusSel(void);              // move caret/hilite to selected entry (no rebuild)
+static void ListerMoveSel(int delta);          // arrow / page navigation
+static void ListerSort(int iSort);             // 0=name 1=size 2=date
+static void ListerOpenSelected(void);
+static void ListerGoParent(void);
+static void ListerReturnFromFile(void);        // ESC from a file opened via Lister
+static void ListerFree(void);
+static int  ListerCmp(const void* a, const void* b);
+static void ListerJoinPath(WCHAR* pszOut, size_t cchOut, const WCHAR* pszDir, const WCHAR* pszName);
 void UpdateMenuEnable(void);                    // 7.03: grays what does not apply to the content / view on screen
 void SetView(int iNewView);
 void ApplyView(void);
@@ -2559,9 +2593,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             OpenFindDialog(hWnd);
             break;
         case ID_FINDNEXT:
+            // 8.13: F3 is an accelerator — while in Lister it sorts by name
+            if (g_bListerMode) { ListerSort(0); break; }
             SearchNext(hWnd, true);
             break;
         case ID_FIND_PREV:                    // 7.04
+            if (g_bListerMode) { ListerSort(0); break; }
             SearchPrev(true);
             break;
         case ID_FIND_REGEX:
@@ -2621,9 +2658,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             CompareWithFile(hWnd);
             break;
         case ID_COMPARE_NEXT:
+            // 8.13: F4 accelerator — Lister sorts by size
+            if (g_bListerMode) { ListerSort(1); break; }
             CompareGotoHit(+1);
             break;
         case ID_COMPARE_PREV:
+            if (g_bListerMode) { ListerSort(1); break; }
             CompareGotoHit(-1);
             break;
         case ID_SEARCH_STATS:                 // 6.22
@@ -2637,6 +2677,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             break;
         case ID_OPTIONS_HILITEALL:            // 6.22
             ToggleHiliteAll();
+            break;
+        case ID_OPTIONS_CTXMENU:              // 8.13
+            ToggleContextMenu();
+            break;
+        case ID_FILE_LISTER:                  // 8.13 Phase 2
+            EnterListerMode(nullptr);
             break;
         case ID_COPY_CARRAY:                  // 6.22/6.23 (hex view only)
             CopyHexAs(COPYFMT_C);
@@ -2740,6 +2786,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             ChangePage(-1);
             break;
         case ID_VIEW_REFRESH:
+            // 8.13: F5 accelerator — Lister sorts by date
+            if (g_bListerMode) { ListerSort(2); break; }
             RefreshPage(false);
             break;
         case ID_VIEW_TAIL:
@@ -2999,7 +3047,15 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         // AddRecentEntry only refills an existing popup).
         EnsureRecentMenu();
         // The file to open was picked out of the arguments above.
-        LoadFile(pszFileToLoad);   // 3.20: simplified — pszFileToLoad is already "" when no file (stdin)
+        // 8.13: no file argument → Lister as the first screen (LIST.COM style).
+        if (pszFileToLoad[0] == L'\0')
+        {
+            EnterListerMode(nullptr);
+        }
+        else
+        {
+            LoadFile(pszFileToLoad);   // 3.20: simplified — pszFileToLoad is already "" when no file (stdin)
+        }
         if (pArgs != nullptr)
         {
             LocalFree(pArgs);           // after LoadFile: the async job copied the path
@@ -3053,8 +3109,14 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             {
                 PostMessage(hDlgFind, WM_CLOSE, 0, 0);   // 5.8: the dialog first
             }
+            else if (g_bListerReturn && !g_bListerMode)
+            {
+                // 8.13: ESC from a file opened via Lister → back to the directory
+                ListerReturnFromFile();
+            }
             else if (g_bEscExit)
             {
+                // Applies both in Lister mode and in a normal file view
                 PostMessage(hWnd, WM_CLOSE, 0, 0);
             }
             return(0);
@@ -7009,6 +7071,7 @@ void ResetViewer(void)
 {
     SaveFilePosition();          // 6.17: the file about to be replaced: remember where it was left
     FilterClear(false);          // 6.22: the subset dies with the page too
+    if (g_bListerMode) { g_bListerMode = false; ListerFree(); }  // 8.13
     delete[] pFileBytes;
     pFileBytes = nullptr;
     cbFile = 0;
@@ -7038,6 +7101,21 @@ void LoadFile(const WCHAR* pacFilename)
     if (pacFilename == nullptr)
     {
         return;
+    }
+    // 8.13: leave Lister view when a real file is opened.
+    // Keep the entry list if the open came from Lister (g_bListerReturn)
+    // so ESC can restore it; otherwise discard.
+    if (g_bListerMode && pacFilename[0] != L'\0')
+    {
+        g_bListerMode = false;
+        if (!g_bListerReturn)
+            ListerFree();
+    }
+    else if (!g_bListerMode && pacFilename[0] != L'\0' && !g_bListerReturn)
+    {
+        // Open from menu / drop / CLI: cancel any pending Lister return
+        ListerFree();
+        g_szListerDir[0] = L'\0';
     }
     if (g_bInByteSearch)
     {
@@ -13503,16 +13581,44 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         bool bShift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         bool bCtrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         const int iStage = TV_KeyStage(wParam, lParam);   // 6.13: 0..3 by how long this key has been held
+        // 8.13 Phase 2: Lister keyboard navigation takes priority
+        if (g_bListerMode)
+        {
+            switch (wParam)
+            {
+            case VK_UP:     ListerMoveSel(-1);  return 0;
+            case VK_DOWN:   ListerMoveSel(+1);  return 0;
+            case VK_PRIOR:  ListerMoveSel(-20); return 0;
+            case VK_NEXT:   ListerMoveSel(+20); return 0;
+            case VK_HOME:   g_iListerSel = 0; ListerFocusSel(); return 0;
+            case VK_END:
+                g_iListerSel = (g_cLister > 0) ? g_cLister - 1 : 0;
+                ListerFocusSel();
+                return 0;
+            case VK_RETURN: ListerOpenSelected(); return 0;
+            case VK_BACK:   ListerGoParent(); return 0;
+            case VK_F3:     ListerSort(0); return 0;
+            case VK_F4:     ListerSort(1); return 0;
+            case VK_F5:     ListerSort(2); return 0;
+            case VK_ESCAPE:
+                // Lister respects "ESC to Exit". If off, ESC does nothing here.
+                if (g_bEscExit)
+                    PostMessage(hWndMain, WM_CLOSE, 0, 0);
+                return 0;
+            default:
+                break;
+            }
+        }
         // V5: Ctrl+C = copy, Ctrl+A = select all
         if (bCtrl && wParam == L'C') { TV_Copy(); return 0; }
         if (bCtrl && wParam == L'A') { TV_SetSel(0, pState->cch); TV_ScrollCaret(); return 0; }
         switch (wParam)
         {
         case VK_ESCAPE:
-            // 5.8: the same ladder as the main window: byte search cancel,
-            // then the Find dialog, then (only with the option on) the app.
-            if (g_bInByteSearch) { InterlockedExchange(&g_bSearchCancel, 1); ReapSearchThread(); }   // 5.2
+            // 5.8 + 8.13: byte search → Find dlg → return to Lister → ESC to Exit
+            if (g_bInByteSearch) { InterlockedExchange(&g_bSearchCancel, 1); ReapSearchThread(); }
             else if (hDlgFind != nullptr) { PostMessage(hDlgFind, WM_CLOSE, 0, 0); }
+            else if (g_bListerReturn && !g_bListerMode) { ListerReturnFromFile(); }
             else if (g_bEscExit) { PostMessage(hWndMain, WM_CLOSE, 0, 0); }
             return 0;
         case VK_LEFT:
@@ -14056,6 +14162,8 @@ void UpdateViewMenu(void)
         // 6.22: the new toggles
         CheckMenuItem(hBar, ID_OPTIONS_FILTER, MF_BYCOMMAND | (g_bFilter ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(hBar, ID_OPTIONS_HILITEALL, MF_BYCOMMAND | (g_bHiliteAll ? MF_CHECKED : MF_UNCHECKED));
+        // 8.13: Context Menu / Send To — always reflects LIVE registry state
+        CheckMenuItem(hBar, ID_OPTIONS_CTXMENU, MF_BYCOMMAND | (CtxMenuIsInstalled() ? MF_CHECKED : MF_UNCHECKED));
         for (int i = 0; i <= (ID_SYN_LAST - ID_SYN_FIRST); i++)
             CheckMenuItem(hBar, ID_SYN_FIRST + i, MF_BYCOMMAND |
                 ((g_iSyntaxLang == i) ? MF_CHECKED : MF_UNCHECKED));
@@ -18420,6 +18528,513 @@ void ToggleEscExit(void)
     UpdateViewMenu();
 }
 
+/* -------------------------------------------------------------------------------------------- */
+// 8.13: Explorer context menu + Send To (static verb, no DLL).
+/* -------------------------------------------------------------------------------------------- */
+
+static bool CtxMenuGetExePath(WCHAR* pszExe, DWORD cch)
+{
+    if (pszExe == nullptr || cch < 4) return false;
+    DWORD n = GetModuleFileNameW(nullptr, pszExe, cch);
+    return (n > 0 && n < cch);
+}
+
+static bool CtxMenuIsInstalled(void)
+{
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\*\\shell\\4More\\command",
+            0, KEY_READ, &hKey) != ERROR_SUCCESS)
+        return false;
+    RegCloseKey(hKey);
+    return true;
+}
+
+static bool CtxMenuInstall(void)
+{
+    WCHAR szExe[MAX_PATH];
+    if (!CtxMenuGetExePath(szExe, MAX_PATH)) return false;
+
+    WCHAR szCmd[MAX_PATH + 16];
+    wsprintfW(szCmd, L"\"%s\" \"%%1\"", szExe);
+
+    HKEY hShell = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\*\\shell\\4More",
+            0, nullptr, 0, KEY_WRITE, nullptr, &hShell, nullptr) != ERROR_SUCCESS)
+        return false;
+    RegSetValueExW(hShell, nullptr, 0, REG_SZ,
+        (const BYTE*)L"View with 4More", (DWORD)((lstrlenW(L"View with 4More") + 1) * sizeof(WCHAR)));
+    RegSetValueExW(hShell, L"Icon", 0, REG_SZ,
+        (const BYTE*)szExe, (DWORD)((lstrlenW(szExe) + 1) * sizeof(WCHAR)));
+
+    HKEY hCmd = nullptr;
+    LONG rc = RegCreateKeyExW(hShell, L"command", 0, nullptr, 0, KEY_WRITE, nullptr, &hCmd, nullptr);
+    if (rc == ERROR_SUCCESS)
+    {
+        RegSetValueExW(hCmd, nullptr, 0, REG_SZ,
+            (const BYTE*)szCmd, (DWORD)((lstrlenW(szCmd) + 1) * sizeof(WCHAR)));
+        RegCloseKey(hCmd);
+    }
+    RegCloseKey(hShell);
+    if (rc != ERROR_SUCCESS) return false;
+
+    WCHAR szSendTo[MAX_PATH];
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_SENDTO, nullptr, SHGFP_TYPE_CURRENT, szSendTo)))
+    {
+        WCHAR szLnk[MAX_PATH];
+        wsprintfW(szLnk, L"%s\\4More.lnk", szSendTo);
+        IShellLinkW* psl = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                IID_IShellLinkW, (void**)&psl)) && psl != nullptr)
+        {
+            psl->SetPath(szExe);
+            psl->SetDescription(L"View with 4More");
+            IPersistFile* ppf = nullptr;
+            if (SUCCEEDED(psl->QueryInterface(IID_IPersistFile, (void**)&ppf)) && ppf != nullptr)
+            {
+                ppf->Save(szLnk, TRUE);
+                ppf->Release();
+            }
+            psl->Release();
+        }
+    }
+    return true;
+}
+
+static void CtxMenuUninstall(void)
+{
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\*\\shell\\4More");
+    WCHAR szSendTo[MAX_PATH];
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_SENDTO, nullptr, SHGFP_TYPE_CURRENT, szSendTo)))
+    {
+        WCHAR szLnk[MAX_PATH];
+        wsprintfW(szLnk, L"%s\\4More.lnk", szSendTo);
+        DeleteFileW(szLnk);
+    }
+}
+
+void ToggleContextMenu(void)
+{
+    if (CtxMenuIsInstalled())
+    {
+        CtxMenuUninstall();
+        g_bCtxMenuPref = false;
+        StatusFlash(L"Context menu / Send To removed.");
+    }
+    else
+    {
+        if (CtxMenuInstall())
+        {
+            g_bCtxMenuPref = true;
+            StatusFlash(L"Context menu / Send To installed.");
+        }
+        else
+        {
+            AppMsgBox(hWndMain, L"Could not install the Explorer context menu.\r\nCheck permissions and try again.",
+                szTitle, MB_OK | MB_ICONWARNING);
+        }
+    }
+    UpdateViewMenu();
+}
+
+/* -------------------------------------------------------------------------------------------- */
+// 8.13 Phase 2 — Lister (LIST.COM / ZBList style directory browser)
+/* -------------------------------------------------------------------------------------------- */
+
+static void ListerFree(void)
+{
+    free(g_pLister);
+    g_pLister = nullptr;
+    g_cLister = 0;
+    g_cListerCap = 0;
+    g_iListerSel = 0;
+    g_bListerReturn = false;
+}
+
+static void ListerJoinPath(WCHAR* pszOut, size_t cchOut, const WCHAR* pszDir, const WCHAR* pszName)
+{
+    if (pszOut == nullptr || cchOut == 0) return;
+    pszOut[0] = L'\0';
+    if (pszDir == nullptr || pszName == nullptr) return;
+    // Root "C:\" must not gain an extra backslash
+    const size_t nDir = lstrlenW(pszDir);
+    if (nDir >= 3 && pszDir[1] == L':' && pszDir[2] == L'\\' && pszDir[3] == L'\0')
+        wsprintfW(pszOut, L"%s%s", pszDir, pszName);
+    else
+        wsprintfW(pszOut, L"%s\\%s", pszDir, pszName);
+    (void)cchOut;
+}
+
+static int ListerCmp(const void* a, const void* b)
+{
+    const ListerEntry* ea = (const ListerEntry*)a;
+    const ListerEntry* eb = (const ListerEntry*)b;
+    // Directories always stay above files regardless of sort direction
+    if (ea->isDir != eb->isDir) return ea->isDir ? -1 : 1;
+
+    int r = 0;
+    if (g_iListerSort == 1)
+    {
+        if (ea->size < eb->size) r = -1;
+        else if (ea->size > eb->size) r = 1;
+        else r = lstrcmpiW(ea->name, eb->name);
+    }
+    else if (g_iListerSort == 2)
+    {
+        r = (int)CompareFileTime(&ea->ft, &eb->ft);
+        if (r == 0) r = lstrcmpiW(ea->name, eb->name);
+    }
+    else
+    {
+        r = lstrcmpiW(ea->name, eb->name);
+    }
+    return g_bListerSortDesc ? -r : r;
+}
+
+// Pad/truncate a name to exactly `width` characters (space-padded).
+static void ListerPadField(WCHAR* dst, int width, const WCHAR* src)
+{
+    int i = 0;
+    if (src != nullptr)
+    {
+        while (src[i] != L'\0' && i < width)
+        {
+            dst[i] = src[i];
+            i++;
+        }
+    }
+    while (i < width) dst[i++] = L' ';
+    dst[width] = L'\0';
+}
+
+// Right-align a decimal size into exactly `width` characters (no CRT %I64).
+static void ListerPadSize(WCHAR* dst, int width, ULONGLONG size)
+{
+    WCHAR num[32];
+    U64ToWide(num, size);
+    const int n = lstrlenW(num);
+    int pad = width - n;
+    if (pad < 0) pad = 0;
+    int i = 0;
+    while (i < pad) dst[i++] = L' ';
+    int j = 0;
+    while (j < n && i < width) dst[i++] = num[j++];
+    dst[i] = L'\0';
+}
+
+// Place caret + full-line selection so Highlight Current Line and the
+// selection band paint the focused row; then scroll it into view.
+static void ListerFocusSel(void)
+{
+    if (!g_bListerMode || g_tv.pLineStarts == nullptr || g_tv.cLines <= 0)
+        return;
+    if (g_cLister <= 0)
+    {
+        TV_SetSel(0, 0);
+        return;
+    }
+    if (g_iListerSel < 0) g_iListerSel = 0;
+    if (g_iListerSel >= g_cLister) g_iListerSel = g_cLister - 1;
+
+    const int iLine = LISTER_HDR_LINES + g_iListerSel;
+    if (iLine < 0 || iLine >= g_tv.cLines) return;
+
+    int iStart = g_tv.pLineStarts[iLine];
+    int iEnd = (iLine + 1 < g_tv.cLines) ? g_tv.pLineStarts[iLine + 1] : g_tv.cch;
+    while (iEnd > iStart && (g_tv.pText[iEnd - 1] == L'\n' || g_tv.pText[iEnd - 1] == L'\r'))
+        --iEnd;
+
+    // Caret on the entry line first so ScrollCaret brings it into view,
+    // then expand the selection to the whole line for the highlight band.
+    TV_SetSel(iStart, iStart);
+    TV_ScrollCaret();
+    g_tv.iSelStart = iStart;
+    g_tv.iSelEnd = iEnd;
+    if (hEdit != nullptr)
+        InvalidateRect(hEdit, nullptr, FALSE);
+}
+
+static void ListerMoveSel(int delta)
+{
+    if (!g_bListerMode || g_cLister <= 0) return;
+    int n = g_iListerSel + delta;
+    if (n < 0) n = 0;
+    if (n >= g_cLister) n = g_cLister - 1;
+    if (n == g_iListerSel)
+    {
+        // Still force scroll when hammering Down at the bottom / top
+        ListerFocusSel();
+        return;
+    }
+    g_iListerSel = n;
+    ListerFocusSel();
+}
+
+static void ListerSort(int iSort)
+{
+    if (!g_bListerMode) return;
+    if (g_iListerSort == iSort)
+        g_bListerSortDesc = !g_bListerSortDesc;   // same column → toggle direction
+    else
+    {
+        g_iListerSort = iSort;
+        g_bListerSortDesc = false;                // new column → ascending
+    }
+    if (g_cLister > 1)
+        qsort(g_pLister, (size_t)g_cLister, sizeof(ListerEntry), ListerCmp);
+    g_iListerSel = 0;
+    ListerRefreshView();
+}
+
+static void ListerRefreshView(void)
+{
+    // Fixed 6-line header (LISTER_HDR_LINES). Keep in sync with the enum.
+    // Disable wrap so columns stay aligned and Page/Arrow scrolling is 1:1.
+    if (g_bWrap)
+    {
+        g_bWrap = false;
+        TV_SyncState();
+    }
+
+    const WCHAR arrow = g_bListerSortDesc ? L'\x25BC' : L'\x25B2';  // ▼ / ▲
+    WCHAR hdrName[48], hdrSize[20], hdrDate[24];
+    // Mark the active sort column with ▲/▼
+    if (g_iListerSort == 0)
+        wsprintfW(hdrName, L"Name %c", arrow);
+    else
+        lstrcpynW(hdrName, L"Name", 48);
+    if (g_iListerSort == 1)
+        wsprintfW(hdrSize, L"Size %c", arrow);
+    else
+        lstrcpynW(hdrSize, L"Size", 20);
+    if (g_iListerSort == 2)
+        wsprintfW(hdrDate, L"Date %c", arrow);
+    else
+        lstrcpynW(hdrDate, L"Date", 24);
+
+    std::wstring listing;
+    listing.reserve((size_t)g_cLister * 80 + 400);
+
+    listing += L"\x25A0 Directory of ";
+    listing += g_szListerDir;
+    listing += L"\r\n";                                                      // 0
+    listing += L"\r\n";                                                      // 1
+
+    WCHAR sortLine[192];
+    const WCHAR* col = (g_iListerSort == 1) ? L"Size" : (g_iListerSort == 2) ? L"Date" : L"Name";
+    wsprintfW(sortLine,
+        L"  Sort: %s %c   [F3=Name  F4=Size  F5=Date — press again to invert]   Enter=Open  Bksp=Up  ESC=%s\r\n",
+        col, arrow, g_bEscExit ? L"Exit" : L"Stay");
+    listing += sortLine;                                                     // 2
+    listing += L"\r\n";                                                      // 3
+
+    WCHAR colHdr[128];
+    // 2 + 40 name + 1 + 12 size + 1 + 10 date + 1 + 8 time
+    wsprintfW(colHdr, L"  %-40s %12s %10s %8s\r\n", hdrName, hdrSize, hdrDate, L"Time");
+    listing += colHdr;                                                       // 4
+    listing += L"  ---------------------------------------- ------------ ---------- --------\r\n"; // 5
+
+    int nFiles = 0, nDirs = 0;
+    ULONGLONG totalBytes = 0;
+    for (int i = 0; i < g_cLister; i++)
+    {
+        const ListerEntry& e = g_pLister[i];
+        FILETIME ftLocal = {};
+        SYSTEMTIME st = {};
+        FileTimeToLocalFileTime(&e.ft, &ftLocal);
+        FileTimeToSystemTime(&ftLocal, &st);
+
+        WCHAR nameField[44];
+        ListerPadField(nameField, 40, e.name);
+
+        WCHAR line[256];
+        if (e.isDir)
+        {
+            wsprintfW(line, L"  %s %12s %02d/%02d/%04d %02d:%02d:%02d\r\n",
+                nameField, L"<DIR>",
+                st.wMonth, st.wDay, st.wYear, st.wHour, st.wMinute, st.wSecond);
+            nDirs++;
+        }
+        else
+        {
+            WCHAR sizeField[16];
+            ListerPadSize(sizeField, 12, e.size);
+            totalBytes += e.size;
+            wsprintfW(line, L"  %s %s %02d/%02d/%04d %02d:%02d:%02d\r\n",
+                nameField, sizeField,
+                st.wMonth, st.wDay, st.wYear, st.wHour, st.wMinute, st.wSecond);
+            nFiles++;
+        }
+        listing += line;
+    }
+
+    WCHAR szTotal[32];
+    U64ToWide(szTotal, totalBytes);
+    WCHAR footer[160];
+    wsprintfW(footer, L"\r\n  %d file(s)  %s bytes    %d dir(s)\r\n", nFiles, szTotal, nDirs);
+    listing += footer;
+
+    const size_t cch = listing.size();
+    WCHAR* pText = new (std::nothrow) WCHAR[cch + 1];
+    if (pText == nullptr) { StatusFlash(L"Lister: out of memory."); return; }
+    memcpy(pText, listing.c_str(), (cch + 1) * sizeof(WCHAR));
+    TV_SetText(pText, (int)cch);
+
+    ListerFocusSel();
+
+    if (hWndMain != nullptr)
+    {
+        WCHAR title[MAX_PATH + 40];
+        wsprintfW(title, L"4More — Lister: %s", g_szListerDir);
+        SetWindowTextW(hWndMain, title);
+    }
+}
+
+static void ListerOpenSelected(void)
+{
+    if (!g_bListerMode || g_cLister <= 0 || g_iListerSel < 0 || g_iListerSel >= g_cLister)
+        return;
+    const ListerEntry& e = g_pLister[g_iListerSel];
+    WCHAR szPath[MAX_PATH];
+    ListerJoinPath(szPath, MAX_PATH, g_szListerDir, e.name);
+    if (e.isDir)
+    {
+        EnterListerMode(szPath);
+    }
+    else
+    {
+        // Keep the entry list so ESC can return to this directory
+        g_bListerReturn = true;
+        g_bListerMode = false;
+        LoadFile(szPath);
+    }
+}
+
+static void ListerGoParent(void)
+{
+    if (!g_bListerMode || g_szListerDir[0] == L'\0') return;
+    WCHAR szParent[MAX_PATH];
+    lstrcpynW(szParent, g_szListerDir, MAX_PATH);
+    if (!PathRemoveFileSpecW(szParent) || szParent[0] == L'\0')
+    {
+        StatusFlash(L"Lister: already at root.");
+        return;
+    }
+    EnterListerMode(szParent);
+}
+
+static void ListerReturnFromFile(void)
+{
+    if (g_szListerDir[0] == L'\0')
+    {
+        g_bListerReturn = false;
+        return;
+    }
+    // Prefer restoring the cached listing (fast); fall back to a rescan
+    if (g_pLister != nullptr && g_cLister > 0)
+    {
+        g_bListerMode = true;
+        g_bListerReturn = false;
+        if (pFileBytes != nullptr) { delete[] pFileBytes; pFileBytes = nullptr; cbFile = 0; }
+        g_szCurrentFile[0] = L'\0';
+        g_cbFileTotal = 0;
+        iView = VIEW_UTF16;
+        g_iLastTextView = VIEW_UTF16;
+        ListerRefreshView();
+        StatusFlash(L"Back to Lister.");
+        return;
+    }
+    const int iKeep = g_iListerSel;
+    EnterListerMode(g_szListerDir);
+    if (iKeep >= 0 && iKeep < g_cLister)
+    {
+        g_iListerSel = iKeep;
+        ListerFocusSel();
+    }
+}
+
+void EnterListerMode(const WCHAR* pszDir)
+{
+    WCHAR szDir[MAX_PATH] = {};
+    if (pszDir != nullptr && pszDir[0] != L'\0')
+    {
+        lstrcpynW(szDir, pszDir, MAX_PATH);
+    }
+    else if (g_szListerDir[0] != L'\0')
+    {
+        lstrcpynW(szDir, g_szListerDir, MAX_PATH);
+    }
+    else if (g_szCurrentFile[0] != L'\0' && g_szCurrentFile[0] != L'(')
+    {
+        lstrcpynW(szDir, g_szCurrentFile, MAX_PATH);
+        PathRemoveFileSpecW(szDir);
+    }
+    if (szDir[0] == L'\0')
+        GetCurrentDirectoryW(MAX_PATH, szDir);
+
+    size_t n = (size_t)lstrlenW(szDir);
+    while (n > 3 && (szDir[n - 1] == L'\\' || szDir[n - 1] == L'/'))
+        szDir[--n] = L'\0';
+
+    const int iPrevSel = (lstrcmpiW(szDir, g_szListerDir) == 0) ? g_iListerSel : 0;
+    ListerFree();
+    lstrcpynW(g_szListerDir, szDir, MAX_PATH);
+    g_bListerMode = true;
+    g_bListerReturn = false;
+    g_iListerSel = 0;
+
+    if (pFileBytes != nullptr)
+    {
+        delete[] pFileBytes;
+        pFileBytes = nullptr;
+        cbFile = 0;
+    }
+    g_szCurrentFile[0] = L'\0';
+    g_cbFileTotal = 0;
+    iView = VIEW_UTF16;
+    g_iLastTextView = VIEW_UTF16;
+
+    WCHAR szMask[MAX_PATH + 4];
+    ListerJoinPath(szMask, MAX_PATH + 4, szDir, L"*");
+
+    WIN32_FIND_DATAW fd = {};
+    HANDLE hFind = FindFirstFileW(szMask, &fd);
+    if (hFind != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            if (fd.cFileName[0] == L'.' &&
+                (fd.cFileName[1] == L'\0' ||
+                 (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0')))
+                continue;
+
+            if (g_cLister >= g_cListerCap)
+            {
+                const int newCap = (g_cListerCap == 0) ? 256 : g_cListerCap * 2;
+                ListerEntry* p = (ListerEntry*)realloc(g_pLister, (size_t)newCap * sizeof(ListerEntry));
+                if (p == nullptr) break;
+                g_pLister = p;
+                g_cListerCap = newCap;
+            }
+            ListerEntry& e = g_pLister[g_cLister];
+            lstrcpynW(e.name, fd.cFileName, MAX_PATH);
+            e.isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            e.size = e.isDir ? 0ULL : (((ULONGLONG)fd.nFileSizeHigh << 32) | (ULONGLONG)fd.nFileSizeLow);
+            e.ft = fd.ftLastWriteTime;
+            g_cLister++;
+        } while (FindNextFileW(hFind, &fd));
+        FindClose(hFind);
+    }
+
+    if (g_cLister > 1)
+        qsort(g_pLister, (size_t)g_cLister, sizeof(ListerEntry), ListerCmp);
+
+    if (iPrevSel > 0 && iPrevSel < g_cLister)
+        g_iListerSel = iPrevSel;
+
+    ListerRefreshView();
+    StatusFlash(L"Lister — arrows select, Enter opens, Backspace parent, F3/F4/F5 sort.");
+}
+
 
 /* -------------------------------------------------------------------------------------------- */
 // V4: Ruler — toggle a column ruler at the top of the text area.
@@ -18965,6 +19580,7 @@ void LoadSettings(void)
     if (g_iSyntaxLang < 0 || g_iSyntaxLang >= SYN_LANG_COUNT) g_iSyntaxLang = 0;
     g_bWatch = (ProfileLong(L"WatchChanges", 1) != 0);
     g_bReopenLast = (ProfileLong(L"ReopenLastFile", 0) != 0);
+    g_bCtxMenuPref = (ProfileLong(L"ContextMenu", 0) != 0);   // 8.13
     if (ProfileLong(L"WholeWord", 0) != 0)
     {
         fr.Flags |= FR_WHOLEWORD;               // the Find dialog starts checked (it reports its own flags at Find Next)
@@ -19032,7 +19648,7 @@ void SaveSettings(void)
     // NUL. Placement: GetWindowPlacement reports the RESTORED rect even while
     // maximized, which is exactly what the next start should restore.
     EnsureUnicodeIni();                         // 7.02: before the first write of this run
-    WCHAR szSec[768];   // 6.22: was 640; the four new keys joined the worst case (still one section write)
+    WCHAR szSec[800];   // 8.13: +ContextMenu key
     WCHAR* p = szSec;
     p += wsprintfW(p, L"FontSize=%d", 0 - g_iFontSizes[g_iFontIndex]) + 1;     // positive point size
     p += wsprintfW(p, L"LineNumbers=%d", g_bLineNums ? 1 : 0) + 1;
@@ -19058,6 +19674,7 @@ void SaveSettings(void)
     p += wsprintfW(p, L"SyntaxLang=%d", g_iSyntaxLang) + 1;
     p += wsprintfW(p, L"WatchChanges=%d", g_bWatch ? 1 : 0) + 1;
     p += wsprintfW(p, L"ReopenLastFile=%d", g_bReopenLast ? 1 : 0) + 1;
+    p += wsprintfW(p, L"ContextMenu=%d", g_bCtxMenuPref ? 1 : 0) + 1;   // 8.13
     p += wsprintfW(p, L"WholeWord=%d", (fr.Flags & FR_WHOLEWORD) ? 1 : 0) + 1;
     // 7.03: unsigned — see ProfileColor; the signed %d mangled colours above 0x7FFFFFFF.
     if (g_clrWindow != 0xFFFFFFFF) p += wsprintfW(p, L"ColorWindow=%u", (unsigned)g_clrWindow) + 1;

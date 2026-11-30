@@ -115,6 +115,8 @@
 #define ID_INSPECT_CHAR                 32865   // Search > Character at Caret (Ctrl+Q)
 #define ID_OPTIONS_FILTER               32866   // Options > Filter Lines (Ctrl+Shift+G)
 #define ID_OPTIONS_HILITEALL            32867   // Options > Highlight Matches
+#define ID_OPTIONS_CTXMENU              32929   // Options > Context Menu / Send To
+#define ID_FILE_LISTER                  32930   // File > Lister
 #define ID_COPY_CARRAY                  32868   // hex: Copy as C/C++ array
 #define ID_COPY_B64                     32869   // hex: Copy as Base64 (RFC 4648)
 #define IDD_EXPORT                      133
@@ -202,7 +204,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NO_MFC                     1
 #define _APS_NEXT_RESOURCE_VALUE        136
-#define _APS_NEXT_COMMAND_VALUE         32929
+#define _APS_NEXT_COMMAND_VALUE         32931
 #define _APS_NEXT_CONTROL_VALUE         1125
 #define _APS_NEXT_SYMED_VALUE           110
 #endif

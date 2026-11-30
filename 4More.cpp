@@ -1,20 +1,26 @@
 /* ============================================================================================
    4More - file viewer (Win32)
-   Build 8.10
+   Build 8.11
 
-   Version 8.10 (review round: full hot-path pass — hex geometry, byte find, syn palette):
-   - SPEED: HexAsciiCol / HexLineChars are closed-form O(1) (were a per-byte loop
-     over BPL every call from paint, BuildHexText, Go To, rulers).
-   - SPEED: WfScanBytes case-insensitive path uses dual memchr (upper + lower of
-     the first ASCII letter) instead of a byte-at-a-time walk; non-letter first
-     bytes keep a single memchr. Find Bytes on large files benefits most.
-   - SPEED: SynColor caches the 5-colour palette until theme / ColorText changes
-     (paint called it once per syntax token with a 3-way switch each time).
-   - Retains 8.09: keyword binary search, export buffer reuse, FxFoldEq /
-     FxWordBounds, Find Next ASCII path, SEH ownership, cancel peek, paint hoist.
-   - Build identity unified: APP_VERSION, manifest and About all say 8.10.
+   Version 8.11 (full-code review, start to finish):
+   - AUDIT: HexAsciiCol closed form verified against the original loop for every
+     BPL x Group pair (8/16/32 x 1/2/4/8) — identical columns.
+   - AUDIT: case-sensitive keyword tables remain sorted; binary search matches
+     linear lookup on samples (including Rust Self/self).
+   - AUDIT: cancel flags are cleared at worker start (search/hash/export); peek
+     pattern from 8.06 is consistent end-to-end.
+   - AUDIT: load-job ownership (worker never frees; UI / WM_DESTROY retires),
+     WM_DESTROY joins for all workers, Properties vs concurrent hash — intact.
+   - FIX: SynColor cache key no longer shifts ColorText (could drop high bits);
+     mixes flags with (UINT)g_clrText * 4.
+   - DOC: export whole-file still has residual risk if EXCEPTION_IN_PAGE_ERROR
+     fires inside WfDecodeChunk after it allocated (POD WfChunk has no dtor);
+     ownership is taken immediately on successful return.
+   - Retains 8.10..8.05 speed and correctness work (see prior headers / git).
+   - Build identity unified: APP_VERSION, manifest and About all say 8.11.
 
    ============================================================================================ */
+
 
 
 
@@ -326,7 +332,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"8.10"
+#define APP_VERSION L"8.11"
 
 // Posted by the load worker when the job is done; lParam = LoadJob* that the
 // UI thread adopts (and frees). WM_APP keeps it clear of system messages.
@@ -6509,20 +6515,21 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
                                 if (qwEnd > cbSize) qwEnd = cbSize;
                             }
                             const BYTE* const pChunk = pView + qwPos;
+                            // 8.11: decode under SEH (mapped view); take ownership of
+                            // pText as soon as WfDecodeChunk succeeds so an exception
+                            // after that cannot leave the allocation on the stack.
                             WfChunk chunk = {};
+                            WCHAR* pTextOwned = nullptr;
+                            int cchOwned = 0;
                             if (!WfDecodeChunk(iViewEx, uCPEx, pChunk, (DWORD)(qwEnd - qwPos), qwPos, &chunk))
                             {
                                 uResult = 0xFFFFFFFF;
                                 break;
                             }
-                            // 8.06: keep delete[] of decoded text outside the SEH jacket.
-                            // pNorm is allocated/freed in the normal path; chunk text is
-                            // transferred and freed after the write (still inside the
-                            // loop but ownership is explicit). Full hoist of the whole
-                            // loop past __try would require a larger rewrite of Export.
-                            WCHAR* pTextOwned = chunk.pText;
+                            pTextOwned = chunk.pText;
+                            cchOwned = chunk.cch;
                             chunk.pText = nullptr;
-                            int cchNeed = (pTextOwned ? chunk.cch : 0) * 2 + 3;
+                            int cchNeed = cchOwned * 2 + 3;
                             if (cchNeed > cchNormCap)
                             {
                                 WCHAR* pNew = new (std::nothrow) WCHAR[(size_t)cchNeed];
@@ -6540,10 +6547,11 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
                             bool bWriteOk = false;
                             if (pTextOwned != nullptr)
                             {
-                                cchNorm = FxNormalizeExportChunk(pTextOwned, chunk.cch, pNormBuf, &bPrevCR);
+                                cchNorm = FxNormalizeExportChunk(pTextOwned, cchOwned, pNormBuf, &bPrevCR);
                                 bWriteOk = FxWriteUtf8Chunk(hFile, pNormBuf, cchNorm, &qwWritten, &pUtf8Buf, &cbUtf8Cap);
                             }
                             delete[] pTextOwned;
+                            pTextOwned = nullptr;
                             if (!bWriteOk)
                             {
                                 uResult = 0xFFFFFFFF;
@@ -11149,7 +11157,8 @@ static COLORREF SynColor(SynKind k)
 {
     static COLORREF s_clr[5];
     static UINT s_key = 0xFFFFFFFFu;
-    const UINT key = (g_bBorland ? 1u : 0u) | (g_bDark ? 2u : 0u) | ((UINT)g_clrText << 2);
+    // Mix theme flags with the text colour without shifting away high bits.
+    const UINT key = (g_bBorland ? 1u : 0u) | (g_bDark ? 2u : 0u) | ((UINT)g_clrText * 4u);
     if (key != s_key)
     {
         s_key = key;

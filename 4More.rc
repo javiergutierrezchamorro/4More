@@ -1,6 +1,6 @@
-// 4More.rc — recursos del visor (Build 8.10)
+// 4More.rc — recursos del visor (Build 8.11)
 //
-// 8.10: sin cambios de recursos (solo el número de versión en el manifiesto).
+// 8.11: sin cambios de recursos (solo el número de versión en el manifiesto).
 //
 // 8.03: Theme > Borland (ID_THEME_BORLAND). Scrollbars use light Explorer theme
 // (not DarkMode) so they stay gray/white instead of black. APP_VERSION 8.03.

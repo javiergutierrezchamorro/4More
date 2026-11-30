@@ -1,6 +1,17 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
-   Build 8.12
+   Build 9.00
+
+   Version 9.00:
+   - ADD: ZIP browse via miniz (static, read+inflate only; miniz.c untouched).
+     Open .zip/.jar/OOXML/… → list; Enter extracts one member to memory
+     (page-capped, no disk). Display path archive\member.
+   - NAV: Space/Bksp walk non-dir members; past ends → sibling file of the
+     .zip. ESC member → archive list; ESC list → parent Lister (zip selected).
+   - Lister/ZIP list: click selects row; double-click opens (same as Enter).
+   - qsort comparators __cdecl (safe under /Gr). miniz_build.c includes
+     miniz_config.h then miniz.c. OOM paths use nothrow; extract single alloc.
+   - Keeps 8.12 ARM64/NEON/CRC32 and 8.13 Lister fixes.
 
    Version 8.12:
    - ADD: ARM64 platform (Debug|ARM64, Release|ARM64). Same _WIN64 page limits.
@@ -9,6 +20,15 @@
    - ADD: ARMv8 CRC32 hardware (__crc32d/w/h/b) for the file-hash worker.
    - ADD: TV_PREFETCH on hex dump lines and NEON scans (hides L1 latency).
    - About box reports ARM64; README updated.
+   - FIX: Lister F3/F4/F5 sort (intercept before accelerators).
+   - FIX: Home/End jump to file start/end (same as Ctrl+Home/End).
+   - ADD: Space/Backspace = next/prev sibling file; ESC returns to Lister
+     with the last viewed name selected.
+   - FIX: WM_DESTROY frees the Lister entry table (was leaked on exit).
+   - FIX: SaveSettings section buffer 800→1600 (colors + placement).
+   - FIX: ListerJoinPath uses PathCombineW (no unbounded wsprintf).
+   - PERF: sibling directory scan grows + qsort (was fixed 2 MB + insertion).
+   - FIX: Lister column header uses pad helpers (wsprintf %-width is weak).
 
    Version 8.11 (full-code review, start to finish):
    - AUDIT: HexAsciiCol closed form verified against the original loop for every
@@ -37,6 +57,7 @@
 
 
 #include "4More.h"
+#include "4MoreZip.h"
 
 // 6.10: x64 builds scan with SSE2 (part of the x64 baseline: no CPU check, no dispatch). Every use has a
 // plain C++ twin in the #else branch, so x86 / ARM64 builds are unchanged. Measured on 64 M characters /
@@ -363,7 +384,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"8.12"
+#define APP_VERSION L"9.00"
 
 // Posted by the load worker when the job is done; lParam = LoadJob* that the
 // UI thread adopts (and frees). WM_APP keeps it clear of system messages.
@@ -398,6 +419,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 // 6.24 / 6.25: the Find in Files and Compare workers' done messages.
 #define WM_APP_FIFDONE (WM_APP + 10)
 #define WM_APP_COMPAREDONE (WM_APP + 11)
+#define WM_APP_ZIPDONE     (WM_APP + 12)  // 9.00: ZIP member extract worker finished
 
 // 3.12: the load-bar poll timer (the tail watcher keeps timer id 1).
 // 3.13: 16 ms (~60 samples/s) — the worker now publishes EVERY chunk tick
@@ -493,6 +515,39 @@ bool g_bListerMode = false;                    // true while the listing is the 
 bool g_bListerReturn = false;                  // true after opening a file from the Lister (ESC returns)
 WCHAR g_szListerDir[MAX_PATH] = {};
 int g_iListerSel = 0;                          // selected entry index (0-based into g_pLister)
+// 9.00: ZIP archive browser (miniz)
+bool g_bZipMode = false;                       // listing entries of an open ZIP
+bool g_bZipReturn = false;                     // viewing a member; ESC returns to the list
+ZipArc* g_pZip = nullptr;
+WCHAR g_szZipPath[MAX_PATH] = {};
+int g_iZipSel = 0;
+enum { ZIP_HDR_LINES = 5 };
+
+// 9.00: background extract of one ZIP member (mirrors LoadJob, separate so a
+// normal file load and a ZIP extract never share the same job pointer).
+struct ZipExtractJob
+{
+    unsigned iEntry = 0;
+    WCHAR  szDisplay[MAX_PATH] = {};           // archive\member for title / g_szCurrentFile
+    BYTE*  pBytes = nullptr;                   // extracted page (UI adopts or frees)
+    DWORD  cb = 0;
+    ULONGLONG cbUncomp = 0;
+    int    iDetected = VIEW_ANSI;
+    bool   bFail = false;
+    bool   bOOM = false;
+    char   szErr[96] = {};
+    HWND   hWnd = nullptr;
+    unsigned uSeq = 0;
+    ~ZipExtractJob()
+    {
+        delete[] pBytes;
+        pBytes = nullptr;
+    }
+};
+static ZipExtractJob* g_pZipJob = nullptr;     // non-null while extract worker runs
+static volatile LONG g_bZipExtractCancel = 0;  // ESC / close / replace
+static bool g_bZipFreePending = false;         // ZipFree deferred until worker exits
+static unsigned g_uZipExtractSeq = 0;
 int g_iListerSort = 0;                         // 0=name, 1=size, 2=date
 bool g_bListerSortDesc = false;                // false=ascending, true=descending
 enum { LISTER_HDR_LINES = 6 };                 // fixed header lines before the first entry
@@ -502,10 +557,12 @@ struct ListerEntry
     ULONGLONG size;
     FILETIME ft;
     bool isDir;
+    bool tagged;                               // 9.00: Ins / search-tag
 };
 static ListerEntry* g_pLister = nullptr;
 static int g_cLister = 0;
 static int g_cListerCap = 0;
+static WCHAR g_szListerTagPat[128] = {};        // last "tag matching" pattern
 
 // 6.22: the per-file position record of [Positions] (defined early: ApplyLoadResult
 // builds one and the prototype of PosLookup references the type).
@@ -1091,16 +1148,34 @@ void UpdateViewMenu(void);
 static bool CtxMenuIsInstalled(void);          // 8.13
 void ToggleContextMenu(void);                  // 8.13
 void EnterListerMode(const WCHAR* pszDir);     // 8.13 Phase 2
+void EnterZipMode(LPCWSTR pszPath);            // 9.00: list ZIP without extracting
+static void ZipFree(void);
+static void ZipRefreshView(void);
+static void ZipFocusSel(void);
+static void ZipMoveSel(int delta);
+static void ZipOpenSelected(void);
+static void ZipStartExtract(unsigned iEntry);   // UI: launch extract worker
+static void ZipApplyExtractResult(ZipExtractJob* pJob);
+static unsigned __stdcall ZipExtractThreadProc(void* p);
+static void ZipViewSibling(int delta);  // Space/Bksp: next/prev ZIP member; past ends → dir sibling of the .zip
+static void ZipReturnFromEntry(void);
+static void ZipExitToLister(void);  // ESC from ZIP list → parent Lister, select the .zip
 static void ListerRefreshView(void);           // rebuild listing text + focus selection
 static void ListerFocusSel(void);              // move caret/hilite to selected entry (no rebuild)
 static void ListerMoveSel(int delta);          // arrow / page navigation
 static void ListerSort(int iSort);             // 0=name 1=size 2=date
+static void ListerRescan(void);                // 9.00: F5 / * refresh directory
+static void ListerToggleTag(void);             // Ins: tag/untag selection
+static void ListerTagMatching(void);           // / : regex tag by name
+static void ListerClearTags(void);
+static int  ListerTaggedCount(void);
 static void ListerOpenSelected(void);
 static void ListerGoParent(void);
 static void ListerReturnFromFile(void);        // ESC from a file opened via Lister
 static void ListerFree(void);
-static int  ListerCmp(const void* a, const void* b);
+static int  __cdecl ListerCmp(const void* a, const void* b);  // qsort requires cdecl under /Gr
 static void ListerJoinPath(WCHAR* pszOut, size_t cchOut, const WCHAR* pszDir, const WCHAR* pszName);
+static void ViewSiblingFile(int delta);        // Space=+1 / Backspace=-1 next/prev file in dir
 void UpdateMenuEnable(void);                    // 7.03: grays what does not apply to the content / view on screen
 void SetView(int iNewView);
 void ApplyView(void);
@@ -2366,6 +2441,20 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
         // owns the focus — so the translated WM_COMMAND was sent INTO the
         // edit and died there: Ctrl+G, the page keys, Ctrl+O/F/F3... none
         // of them ever fired while the viewer had the focus (always).
+        //
+        // 8.13/9.00: Lister — F3/F4 sort; F5 refreshes (Shift+F5 = sort by date).
+        if (g_bListerMode && msg.message == WM_KEYDOWN &&
+            (msg.wParam == VK_F3 || msg.wParam == VK_F4 || msg.wParam == VK_F5) &&
+            (GetKeyState(VK_CONTROL) & 0x8000) == 0 &&
+            (GetKeyState(VK_MENU) & 0x8000) == 0)
+        {
+            const bool bShift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            if (msg.wParam == VK_F3) ListerSort(0);
+            else if (msg.wParam == VK_F4) ListerSort(1);
+            else if (bShift) ListerSort(2);
+            else ListerRescan();
+            continue;
+        }
         if ((hDlgFind == nullptr || !IsDialogMessage(hDlgFind, &msg)) && !TranslateAccelerator(hWndMain, hAccelTable, &msg))
         {
             TranslateMessage(&msg);
@@ -2786,8 +2875,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             ChangePage(-1);
             break;
         case ID_VIEW_REFRESH:
-            // 8.13: F5 accelerator — Lister sorts by date
-            if (g_bListerMode) { ListerSort(2); break; }
+            // 9.00: F5 — Lister rescans directory; else reload page
+            if (g_bListerMode) { ListerRescan(); break; }
             RefreshPage(false);
             break;
         case ID_VIEW_TAIL:
@@ -3114,6 +3203,21 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 // 8.13: ESC from a file opened via Lister → back to the directory
                 ListerReturnFromFile();
             }
+            else if (g_pZipJob != nullptr)
+            {
+                InterlockedExchange(&g_bZipExtractCancel, 1);
+                StatusFlash(L"Cancelling ZIP extract…");
+            }
+            else if (g_bZipReturn && !g_bZipMode)
+            {
+                // 9.00: ESC from a ZIP member → back to the archive list
+                ZipReturnFromEntry();
+            }
+            else if (g_bZipMode)
+            {
+                // 9.00: ESC from ZIP entry list → parent Lister
+                ZipExitToLister();
+            }
             else if (g_bEscExit)
             {
                 // Applies both in Lister mode and in a normal file view
@@ -3217,6 +3321,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             // "Loading..." with NO bar while the swap landed.
             ApplyLoadResult(pJob);          // adopts results and frees pJob
         }
+        return(0);
+    }
+    case WM_APP_ZIPDONE:
+    {
+        // 9.00: ZIP member extract worker finished (or was cancelled).
+        ZipApplyExtractResult((ZipExtractJob*)lParam);
         return(0);
     }
     // 3.12: WM_APP_LOADPROGRESS is GONE — the progress no longer travels
@@ -3606,6 +3716,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         KillTimer(hWnd, 1);            // tail watcher: never fire into a dying window
         KillTimer(hWnd, IDT_LOADPROG);      // 3.12: the load-bar poll dies with the window
         HideLoadProgress();                 // 3.08: stop the marquee timer; the bar dies with the status bar
+        InterlockedExchange(&g_bZipExtractCancel, 1);  // 9.00: abandon in-flight ZIP extract
         g_hProgress = nullptr;
         ClearBookmarks();
         if (hDlgFind != nullptr)
@@ -3691,6 +3802,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         g_cchExportCopy = 0;
         delete[] pFileBytes;        // raw bytes of the last loaded file
         pFileBytes = nullptr;
+        ListerFree();               // 8.13: directory list (was leaked on exit)
+        ZipFree();                  // 9.00: open archive handle
         // V5: free the custom control's view text buffer (leak fix)
         ReleaseViewContent();   // 5.2: one helper
         DeleteObject(hFont);
@@ -4619,7 +4732,9 @@ void ToggleHiliteAll(void)
 // --------------------------------------------------------------------------------------------
 void WatchTick(void)
 {
-    if (!g_bWatch || g_bTail || g_szCurrentFile[0] == L'\0' || g_pJob != nullptr || g_bInByteSearch || g_cbFileTotal == 0)
+    // ZIP list/member are synthetic paths — not watchable on-disk files.
+    if (!g_bWatch || g_bTail || g_bZipMode || g_bZipReturn
+        || g_szCurrentFile[0] == L'\0' || g_pJob != nullptr || g_bInByteSearch || g_cbFileTotal == 0)
     {
         return;
     }
@@ -7072,6 +7187,7 @@ void ResetViewer(void)
     SaveFilePosition();          // 6.17: the file about to be replaced: remember where it was left
     FilterClear(false);          // 6.22: the subset dies with the page too
     if (g_bListerMode) { g_bListerMode = false; ListerFree(); }  // 8.13
+    if (g_bZipMode || g_pZip != nullptr) { g_bZipMode = false; g_bZipReturn = false; ZipFree(); }  // 9.00
     delete[] pFileBytes;
     pFileBytes = nullptr;
     cbFile = 0;
@@ -7121,14 +7237,14 @@ void LoadFile(const WCHAR* pacFilename)
     {
         return;             // a raw-file scan is using the UI: loads wait
     }
-    if (g_pJob != nullptr)
+    if (g_pJob != nullptr || g_pZipJob != nullptr)
     {
-        // One load at a time. Dropping another file while the first is
+        // One load/extract at a time. Dropping another file while the first is
         // being read is refused with a clear note instead of racing the
         // worker or silently doing nothing.
         if (pacFilename[0] != L'\0')
         {
-            AppMsgBox(hWndMain, L"Still loading the previous file; try again in a moment.", szTitle, MB_OK | MB_ICONINFORMATION);
+            AppMsgBox(hWndMain, L"Still loading or extracting; try again in a moment.", szTitle, MB_OK | MB_ICONINFORMATION);
         }
         return;
     }
@@ -7142,6 +7258,15 @@ void LoadFile(const WCHAR* pacFilename)
         // The job cannot store a longer path (szPath is MAX_PATH): say
         // so instead of silently truncating it.
         AppMsgBox(hWndMain, L"The file path is too long (the limit is 259 characters).", szTitle, MB_OK | MB_ICONWARNING);
+        return;
+    }
+    // 9.00: ZIP → list entries in memory (no extract-to-disk).
+    // Never re-enter ZIP mode for a synthetic member path (g_bZipReturn).
+    if (!g_bZipReturn
+        && wcschr(pacFilename, L'|') == nullptr
+        && ZipLooksLikeZip(pacFilename))
+    {
+        EnterZipMode(pacFilename);
         return;
     }
     StartAsyncLoad(pacFilename);
@@ -7925,6 +8050,8 @@ typedef BOOL (WINAPI* PFN_PREFETCHVM)(HANDLE, ULONG_PTR, TVMemRange*, ULONG);
 
 static void PrefetchRange(const BYTE* p, SIZE_T cb)
 {
+    if (!g_bPrefetch || p == nullptr || cb == 0)
+        return;
     static PFN_PREFETCHVM s_pfn = (PFN_PREFETCHVM)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "PrefetchVirtualMemory");
     if (s_pfn == nullptr || cb < ((SIZE_T)4 << 20))
     {
@@ -8017,7 +8144,12 @@ void RunLoadJob(LoadJob* pJob)
                 cbHead = (DWORD)cbAvail;
             }
         }
-        pJob->pBytes = new BYTE[cbHead];
+        pJob->pBytes = new (std::nothrow) BYTE[cbHead ? cbHead : 1];
+        if (pJob->pBytes == nullptr)
+        {
+            pJob->bOOM = true;
+            return;
+        }
         cbAlloc = cbHead;
         // 5.9.6: the detection window rides a mapped view when the OS grants
         // one: ONE memcpy from the system cache instead of the ReadFile
@@ -8222,11 +8354,18 @@ void RunLoadJob(LoadJob* pJob)
                 DWORD cbFinal = (DWORD)cbPage;
                 if (cbFinal > cbTotal)
                 {
-                    BYTE* pExact = new BYTE[cbFinal];
-                    CopyMemory(pExact, pJob->pBytes, cbTotal);
-                    delete[] pJob->pBytes;
-                    pJob->pBytes = pExact;
-                    cbAlloc = cbFinal;
+                    BYTE* pExact = new (std::nothrow) BYTE[cbFinal];
+                    if (pExact == nullptr)
+                    {
+                        pJob->bOOM = true;
+                    }
+                    else
+                    {
+                        CopyMemory(pExact, pJob->pBytes, cbTotal);
+                        delete[] pJob->pBytes;
+                        pJob->pBytes = pExact;
+                        cbAlloc = cbFinal;
+                    }
                     // 5.9.6: the page copy rides a mapped view when the OS
                     // grants one: the bytes come out of the system cache with
                     // plain memcpys (no ReadFile round trips, no double
@@ -13575,6 +13714,36 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         pState->iPaintedRulerX = pState->iScrollX;
         return 0;
     }
+    case WM_CHAR:
+    {
+        // 9.00: Lister — '*' refresh, '/' tag-by-regex, T toggle, U clear tags.
+        if (g_bListerMode && pState != nullptr)
+        {
+            if (wParam == L'*')
+            {
+                ListerRescan();
+                return 0;
+            }
+            if (wParam == L'/' || wParam == L'?')
+            {
+                ListerTagMatching();
+                return 0;
+            }
+            if (wParam == L't' || wParam == L'T')
+            {
+                ListerToggleTag();
+                return 0;
+            }
+            if (wParam == L'u' || wParam == L'U')
+            {
+                ListerClearTags();
+                ListerRefreshView();
+                StatusFlash(L"Lister: tags cleared.");
+                return 0;
+            }
+        }
+        break;   // not Lister (or unhandled): default character processing
+    }
     case WM_KEYDOWN:
     {
         if (pState == nullptr) return 0;
@@ -13595,15 +13764,44 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                 g_iListerSel = (g_cLister > 0) ? g_cLister - 1 : 0;
                 ListerFocusSel();
                 return 0;
-            case VK_RETURN: ListerOpenSelected(); return 0;
+            case VK_RETURN:
+            case VK_SPACE:  ListerOpenSelected(); return 0;  // Space also opens (LIST.COM style)
             case VK_BACK:   ListerGoParent(); return 0;
+            case VK_INSERT: ListerToggleTag(); return 0;
             case VK_F3:     ListerSort(0); return 0;
             case VK_F4:     ListerSort(1); return 0;
-            case VK_F5:     ListerSort(2); return 0;
+            case VK_F5:
+                if (bShift) ListerSort(2);
+                else ListerRescan();
+                return 0;
             case VK_ESCAPE:
                 // Lister respects "ESC to Exit". If off, ESC does nothing here.
                 if (g_bEscExit)
                     PostMessage(hWndMain, WM_CLOSE, 0, 0);
+                return 0;
+            default:
+                break;
+            }
+        }
+        // 9.00: ZIP archive list (same keys as Lister where they make sense)
+        if (g_bZipMode)
+        {
+            switch (wParam)
+            {
+            case VK_UP:     ZipMoveSel(-1);  return 0;
+            case VK_DOWN:   ZipMoveSel(+1);  return 0;
+            case VK_PRIOR:  ZipMoveSel(-20); return 0;
+            case VK_NEXT:   ZipMoveSel(+20); return 0;
+            case VK_HOME:   g_iZipSel = 0; ZipFocusSel(); return 0;
+            case VK_END:
+                g_iZipSel = (g_pZip && ZipCount(g_pZip) > 0) ? (int)ZipCount(g_pZip) - 1 : 0;
+                ZipFocusSel();
+                return 0;
+            case VK_RETURN:
+            case VK_SPACE:  ZipOpenSelected(); return 0;
+            case VK_ESCAPE:
+                // Leave ZIP list → parent directory Lister (archive selected).
+                ZipExitToLister();
                 return 0;
             default:
                 break;
@@ -13616,9 +13814,16 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         {
         case VK_ESCAPE:
             // 5.8 + 8.13: byte search → Find dlg → return to Lister → ESC to Exit
-            if (g_bInByteSearch) { InterlockedExchange(&g_bSearchCancel, 1); ReapSearchThread(); }
+            if (g_pZipJob != nullptr)
+            {
+                InterlockedExchange(&g_bZipExtractCancel, 1);
+                StatusFlash(L"Cancelling ZIP extract…");
+            }
+            else if (g_bInByteSearch) { InterlockedExchange(&g_bSearchCancel, 1); ReapSearchThread(); }
             else if (hDlgFind != nullptr) { PostMessage(hDlgFind, WM_CLOSE, 0, 0); }
             else if (g_bListerReturn && !g_bListerMode) { ListerReturnFromFile(); }
+            else if (g_bZipReturn && !g_bZipMode) { ZipReturnFromEntry(); }
+            else if (g_bZipMode) { ZipExitToLister(); }
             else if (g_bEscExit) { PostMessage(hWndMain, WM_CLOSE, 0, 0); }
             return 0;
         case VK_LEFT:
@@ -13645,51 +13850,68 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             TV_MoveCaretLines(pState, ((wParam == VK_UP) ? -1 : 1) * kKeyLines[iStage], bShift);
             return 0;
         case VK_HOME:
-            if (bCtrl)
+            // 8.13: plain Home (and Ctrl+Home) jump to the start of the FILE,
+            // matching Lister (first entry) and classic LIST.COM behaviour.
+            // Shift alone still anchors to the start of the current line so
+            // selection can grow without reloading a page.
+            if (bShift && !bCtrl)
             {
-                // Ctrl+Home: first page of the file / start of the text.
-                // Shift+Ctrl+Home: extend selection to the start of the text
-                // (do not reload the page — that would drop the anchor).
-                if (!bShift && g_szCurrentFile[0] != L'\0')
-                    JumpFilePage(false);
-                pState->iSelEnd = 0;
-                if (!bShift) pState->iSelStart = pState->iSelEnd;
+                int iHome = TV_LineIndex(TV_LineFromChar(pState->iSelEnd));
+                pState->iSelEnd = (iHome < 0) ? 0 : iHome;
                 g_iCaretCol = -1;
                 TV_ScrollCaret();
                 return 0;
             }
-            {
-                int iHome = TV_LineIndex(TV_LineFromChar(pState->iSelEnd));
-                pState->iSelEnd = (iHome < 0) ? 0 : iHome;   // 5.9.14: empty view -> never negative caret
-            }
+            if (!bShift && g_szCurrentFile[0] != L'\0')
+                JumpFilePage(false);
+            pState->iSelEnd = 0;
             if (!bShift) pState->iSelStart = pState->iSelEnd;
             g_iCaretCol = -1;
             TV_ScrollCaret();
             return 0;
         case VK_END:
-            if (bCtrl)
-            {
-                // Ctrl+End: last page of the file / end of the text.
-                // Shift+Ctrl+End: extend selection to the end of the text
-                // (do not reload the page — that would drop the anchor).
-                if (!bShift && g_szCurrentFile[0] != L'\0')
-                    JumpFilePage(true);
-                pState->iSelEnd = pState->cch;
-                if (!bShift) pState->iSelStart = pState->iSelEnd;
-                g_iCaretCol = -1;
-                TV_ScrollCaret();
-                return 0;
-            }
+            // 8.13: plain End (and Ctrl+End) jump to the end of the FILE.
+            // Shift alone still anchors to the end of the current line.
+            if (bShift && !bCtrl)
             {
                 int iL = TV_LineFromChar(pState->iSelEnd);
                 int iLS = TV_LineIndex(iL);
                 int iLE = (iL + 1 < pState->cLines) ? TV_LineIndex(iL + 1) : pState->cch;
                 if (iLS < 0) iLS = 0;
                 pState->iSelEnd = TV_DispEnd(pState->pText, iLS, iLE);
+                g_iCaretCol = -1;
+                TV_ScrollCaret();
+                return 0;
             }
+            if (!bShift && g_szCurrentFile[0] != L'\0')
+                JumpFilePage(true);
+            pState->iSelEnd = pState->cch;
             if (!bShift) pState->iSelStart = pState->iSelEnd;
             g_iCaretCol = -1;
             TV_ScrollCaret();
+            return 0;
+        case VK_SPACE:
+            // 9.00: inside a ZIP member → next file entry in the archive.
+            // Otherwise 8.13: next file in the same directory.
+            // Always consumed so a read-only view never beeps.
+            if (!bCtrl && !bShift)
+            {
+                if (g_bZipReturn && g_pZip != nullptr)
+                    ZipViewSibling(+1);
+                else
+                    ViewSiblingFile(+1);
+            }
+            return 0;
+        case VK_BACK:
+            // 9.00: previous ZIP member; else previous directory file.
+            // Lister mode already handled Backspace (parent dir) above.
+            if (!g_bListerMode && !bCtrl && !bShift)
+            {
+                if (g_bZipReturn && g_pZip != nullptr)
+                    ZipViewSibling(-1);
+                else
+                    ViewSiblingFile(-1);
+            }
             return 0;
         case VK_PRIOR:
         case VK_NEXT:
@@ -13860,6 +14082,33 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         pState->iSelEnd = iPos;
         if (!(wParam & MK_SHIFT)) pState->iSelStart = iPos;     // 6.04: Shift+click extends the selection
         g_iCaretCol = -1;               // 5.7: a click is a horizontal move
+        // Lister / ZIP list: a click on an entry row selects that entry (like arrows).
+        if (g_bListerMode || g_bZipMode)
+        {
+            const int iLine = TV_LineFromChar(iPos);
+            if (g_bListerMode)
+            {
+                const int i = iLine - LISTER_HDR_LINES;
+                if (i >= 0 && i < g_cLister)
+                {
+                    g_iListerSel = i;
+                    ListerFocusSel();
+                }
+            }
+            else
+            {
+                const int i = iLine - ZIP_HDR_LINES;
+                const int n = g_pZip ? (int)ZipCount(g_pZip) : 0;
+                if (i >= 0 && i < n)
+                {
+                    g_iZipSel = i;
+                    ZipFocusSel();
+                }
+            }
+            SetFocus(hWnd);
+            UpdateStatusBar();
+            return 0;   // no drag-select in list modes
+        }
         // 5.5: repaint only the rows the highlight or the caret left
         TV_InvalidateSelPainted(hWnd, pState);
         SetCapture(hWnd);   // V5: enable drag-select
@@ -13883,9 +14132,36 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
     }
     case WM_LBUTTONDBLCLK:
     {
-        // 6.04: select the word under the pointer (letters, digits, '_').
         if (pState == nullptr || pState->pText == nullptr) return 0;
         const int iPos = TV_HitTest(pState, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+        // Lister / ZIP list: double-click = Enter / Space (open selection under the pointer).
+        if (g_bListerMode || g_bZipMode)
+        {
+            const int iLine = TV_LineFromChar(iPos);
+            if (g_bListerMode)
+            {
+                const int i = iLine - LISTER_HDR_LINES;
+                if (i >= 0 && i < g_cLister)
+                {
+                    g_iListerSel = i;
+                    ListerFocusSel();
+                    ListerOpenSelected();
+                }
+            }
+            else
+            {
+                const int i = iLine - ZIP_HDR_LINES;
+                const int n = g_pZip ? (int)ZipCount(g_pZip) : 0;
+                if (i >= 0 && i < n)
+                {
+                    g_iZipSel = i;
+                    ZipFocusSel();
+                    ZipOpenSelected();
+                }
+            }
+            return 0;
+        }
+        // 6.04: select the word under the pointer (letters, digits, '_').
         int iL = iPos, iR = iPos;
         // TvCharClass == 1 is exactly "word char" (the '_' OR IsCharAlphaNumericW
         // pair above) with the ASCII fast path: the IsCharAlphaNumericW call per
@@ -15903,7 +16179,7 @@ void OpenFileDlg(void)
     ZeroMemory(&ofn, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = hWndMain;
-    ofn.lpstrFilter = L"All files (*.*)\0*.*\0\0";
+    ofn.lpstrFilter = L"Archives (*.zip;*.jar;*.docx)\0*.zip;*.jar;*.apk;*.docx;*.xlsx;*.pptx;*.odt\0All files (*.*)\0*.*\0\0";
     ofn.lpstrFile = szFile;
     ofn.nMaxFile = _countof(szFile);
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_EXPLORER;
@@ -18637,6 +18913,600 @@ void ToggleContextMenu(void)
 }
 
 /* -------------------------------------------------------------------------------------------- */
+
+/* -------------------------------------------------------------------------------------------- */
+// 9.00: ZIP archive browser (miniz) — list entries, extract one member to RAM
+/* -------------------------------------------------------------------------------------------- */
+
+static void ZipFree(void)
+{
+    // Worker may be inside mz_zip_reader_extract_to_mem on g_pZip — never
+    // close underneath it. Signal cancel and finish the close on ZIPDONE.
+    if (g_pZipJob != nullptr)
+    {
+        InterlockedExchange(&g_bZipExtractCancel, 1);
+        g_bZipFreePending = true;
+        g_bZipMode = false;
+        g_bZipReturn = false;
+        return;
+    }
+    if (g_pZip != nullptr)
+    {
+        ZipClose(g_pZip);
+        g_pZip = nullptr;
+    }
+    g_szZipPath[0] = L'\0';
+    g_iZipSel = 0;
+    g_bZipMode = false;
+    g_bZipReturn = false;
+    g_bZipFreePending = false;
+}
+
+static void ZipUtf8ToWide(const char* utf8, WCHAR* dst, int cchDst)
+{
+    if (dst == nullptr || cchDst <= 0)
+        return;
+    dst[0] = 0;
+    if (utf8 == nullptr || utf8[0] == 0)
+        return;
+    int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, dst, cchDst);
+    if (n <= 0)
+        MultiByteToWideChar(CP_ACP, 0, utf8, -1, dst, cchDst);
+    dst[cchDst - 1] = 0;
+}
+
+static void ZipFocusSel(void)
+{
+    if (!g_bZipMode || g_tv.pLineStarts == nullptr || g_tv.cLines <= 0)
+        return;
+    const unsigned n = g_pZip ? ZipCount(g_pZip) : 0;
+    if (n == 0)
+    {
+        TV_SetSel(0, 0);
+        return;
+    }
+    if (g_iZipSel < 0) g_iZipSel = 0;
+    if (g_iZipSel >= (int)n) g_iZipSel = (int)n - 1;
+    int iLine = ZIP_HDR_LINES + g_iZipSel;
+    if (iLine < 0 || iLine >= g_tv.cLines)
+    {
+        // Selection past the painted list (huge ZIP list cap): last data row.
+        iLine = g_tv.cLines - 2;
+        if (iLine < ZIP_HDR_LINES)
+            return;
+    }
+    int iStart = g_tv.pLineStarts[iLine];
+    int iEnd = (iLine + 1 < g_tv.cLines) ? g_tv.pLineStarts[iLine + 1] : g_tv.cch;
+    while (iEnd > iStart && (g_tv.pText[iEnd - 1] == L'\n' || g_tv.pText[iEnd - 1] == L'\r'))
+        --iEnd;
+    TV_SetSel(iStart, iStart);
+    TV_ScrollCaret();
+    g_tv.iSelStart = iStart;
+    g_tv.iSelEnd = iEnd;
+    if (hEdit != nullptr)
+        InvalidateRect(hEdit, nullptr, FALSE);
+}
+
+static void ZipMoveSel(int delta)
+{
+    if (!g_bZipMode || g_pZip == nullptr) return;
+    const int n = (int)ZipCount(g_pZip);
+    if (n <= 0) return;
+    int i = g_iZipSel + delta;
+    if (i < 0) i = 0;
+    if (i >= n) i = n - 1;
+    g_iZipSel = i;
+    ZipFocusSel();
+}
+
+static void ZipRefreshView(void)
+{
+    if (g_pZip == nullptr)
+        return;
+    if (g_bWrap)
+    {
+        g_bWrap = false;
+        TV_SyncState();
+    }
+    const unsigned nAll = ZipCount(g_pZip);
+    // Cap UI rows: huge ZIPs (e.g. 200k entries) must not freeze the UI thread.
+    const unsigned kZipListMax = 20000;
+    const unsigned n = (nAll > kZipListMax) ? kZipListMax : nAll;
+    std::wstring listing;
+    listing.reserve((size_t)n * 64 + 400);
+    listing += L"\x25A0 ZIP archive\r\n";
+    listing += g_szZipPath;
+    listing += L"\r\n\r\n";
+    listing += L"  Enter/Space opens a member in memory (no extract to disk). ESC closes ZIP to Lister.\r\n";
+    listing += L"  ---------------------------------------- ------------\r\n";
+
+    char nameBuf[512];
+    for (unsigned i = 0; i < n; i++)
+    {
+        ZipEntryName(g_pZip, i, nameBuf, (unsigned)sizeof(nameBuf));
+        WCHAR nameW[512];
+        ZipUtf8ToWide(nameBuf, nameW, 512);
+        const int isDir = ZipEntryIsDir(g_pZip, i);
+        WCHAR line[640];
+        WCHAR shortN[56];
+        lstrcpynW(shortN, nameW, 56);
+        // Pad name field to 52 chars for rough alignment
+        int ln = lstrlenW(shortN);
+        while (ln < 52 && ln < 55) shortN[ln++] = L' ';
+        shortN[ln] = 0;
+        if (isDir)
+            wsprintfW(line, L"  %s %s\r\n", shortN, L"<DIR>");
+        else
+        {
+            WCHAR szSize[32];
+            U64ToWide(szSize, ZipEntrySize(g_pZip, i));
+            wsprintfW(line, L"  %s %s\r\n", shortN, szSize);
+        }
+        listing += line;
+    }
+    WCHAR footer[120];
+    if (nAll > kZipListMax)
+        wsprintfW(footer, L"\r\n  showing %u of %u entries (list capped)\r\n", n, nAll);
+    else
+        wsprintfW(footer, L"\r\n  %u entr%s\r\n", n, (n == 1) ? L"y" : L"ies");
+    listing += footer;
+
+    const size_t cch = listing.size();
+    WCHAR* pText = new (std::nothrow) WCHAR[cch + 1];
+    if (pText == nullptr)
+    {
+        StatusFlash(L"ZIP: out of memory.");
+        return;
+    }
+    memcpy(pText, listing.c_str(), (cch + 1) * sizeof(WCHAR));
+    TV_SetText(pText, (int)cch);
+    ZipFocusSel();
+    if (hWndMain != nullptr)
+    {
+        WCHAR title[MAX_PATH + 48];
+        wsprintfW(title, L"4More — ZIP: %s", g_szZipPath);
+        SetWindowTextW(hWndMain, title);
+    }
+}
+
+void EnterZipMode(LPCWSTR pszPath)
+{
+    if (pszPath == nullptr || pszPath[0] == L'\0')
+        return;
+    const char* err = nullptr;
+    ZipArc* z = ZipOpen(pszPath, &err);
+    if (z == nullptr)
+    {
+        if (err != nullptr)
+        {
+            WCHAR we[128];
+            ZipUtf8ToWide(err, we, 128);
+            WCHAR flash[160];
+            wsprintfW(flash, L"ZIP: %s — opening as raw file.", we);
+            StatusFlash(flash);
+        }
+        else
+            StatusFlash(L"ZIP: cannot open — opening as raw file.");
+        StartAsyncLoad(pszPath);
+        return;
+    }
+    ZipFree();
+    if (g_bListerMode)
+        g_bListerMode = false;   // archive list takes the view; Lister cache kept for later
+    g_pZip = z;
+    lstrcpynW(g_szZipPath, pszPath, MAX_PATH);
+    g_bZipMode = true;
+    g_bZipReturn = false;
+    g_iZipSel = 0;
+    if (pFileBytes != nullptr)
+    {
+        delete[] pFileBytes;
+        pFileBytes = nullptr;
+        cbFile = 0;
+    }
+    g_szCurrentFile[0] = L'\0';
+    g_cbFileTotal = 0;
+    iView = VIEW_UTF16;
+    g_iLastTextView = VIEW_UTF16;
+    ZipRefreshView();
+    AddRecentEntry(pszPath);
+    StatusFlash(L"ZIP — arrows select, Enter opens member, ESC closes ZIP to Lister.");
+}
+
+static unsigned __stdcall ZipExtractThreadProc(void* p)
+{
+    ZipExtractJob* pJob = (ZipExtractJob*)p;
+    if (pJob == nullptr)
+        return 0;
+
+    // Only this worker touches g_pZip for extract while g_pZipJob == pJob.
+    // UI must not ZipClose until we post ZIPDONE (see ZipFree deferral).
+    if (InterlockedCompareExchange(&g_bZipExtractCancel, 0, 0) != 0)
+    {
+        pJob->bFail = true;
+    }
+    else if (g_pZip == nullptr)
+    {
+        pJob->bFail = true;
+        lstrcpynA(pJob->szErr, "archive closed", 96);
+    }
+    else
+    {
+        const size_t maxBytes = (size_t)CB_TEXT_MAX;
+        const char* err = nullptr;
+        size_t got = 0;
+        BYTE* data = ZipExtract(g_pZip, pJob->iEntry, maxBytes, &got, &err);
+        if (InterlockedCompareExchange(&g_bZipExtractCancel, 0, 0) != 0)
+        {
+            delete[] data;
+            pJob->bFail = true;
+        }
+        else if (data == nullptr)
+        {
+            pJob->bFail = true;
+            if (err != nullptr && err[0] != 0)
+                lstrcpynA(pJob->szErr, err, 96);
+            else
+                lstrcpynA(pJob->szErr, "extract failed", 96);
+            // ZipExtract already distinguishes OOM via message text
+            if (err != nullptr && strstr(err, "out of memory") != nullptr)
+                pJob->bOOM = true;
+        }
+        else
+        {
+            pJob->pBytes = data;
+            pJob->cb = (DWORD)((got > 0xFFFFFFFFu) ? 0xFFFFFFFFu : got);
+            pJob->cbUncomp = (ULONGLONG)got;
+            if (InterlockedCompareExchange(&g_bZipExtractCancel, 0, 0) != 0)
+            {
+                // discard before detect
+            }
+            else
+            {
+                pJob->iDetected = DetectDefaultView(pJob->pBytes, pJob->cb);
+            }
+        }
+    }
+
+    HWND hWnd = pJob->hWnd;
+    if (hWnd != nullptr && IsWindow(hWnd)
+        && PostMessageW(hWnd, WM_APP_ZIPDONE, 0, (LPARAM)pJob))
+    {
+        return 0;   // UI thread owns pJob (and clears g_pZipJob)
+    }
+    // Post failed or window gone: drop the job here.
+    if (g_pZipJob == pJob)
+        g_pZipJob = nullptr;
+    InterlockedExchange(&g_bZipExtractCancel, 0);
+    if (g_bZipFreePending)
+    {
+        g_bZipFreePending = false;
+        if (g_pZip != nullptr)
+        {
+            ZipClose(g_pZip);
+            g_pZip = nullptr;
+        }
+        g_szZipPath[0] = L'\0';
+        g_iZipSel = 0;
+        g_bZipMode = false;
+        g_bZipReturn = false;
+    }
+    delete pJob;
+    return 0;
+}
+
+static void ZipStartExtract(unsigned iEntry)
+{
+    if (g_pZip == nullptr)
+        return;
+    if (g_pJob != nullptr)
+    {
+        StatusFlash(L"Busy loading a file — try again when it finishes.");
+        return;
+    }
+    if (g_pZipJob != nullptr)
+    {
+        StatusFlash(L"Busy extracting a ZIP member — try again when it finishes.");
+        return;
+    }
+    const unsigned n = ZipCount(g_pZip);
+    if (n == 0 || iEntry >= n)
+        return;
+    if (ZipEntryIsDir(g_pZip, iEntry))
+    {
+        StatusFlash(L"ZIP: directory entry — pick a file.");
+        return;
+    }
+
+    // Build display path on the UI thread (g_szZipPath + entry name).
+    char nameBuf[512];
+    ZipEntryName(g_pZip, iEntry, nameBuf, (unsigned)sizeof(nameBuf));
+    WCHAR nameW[512];
+    ZipUtf8ToWide(nameBuf, nameW, 512);
+    for (WCHAR* q = nameW; *q; ++q)
+    {
+        if (*q == L'/')
+            *q = L'\\';
+    }
+    WCHAR syn[MAX_PATH];
+    syn[0] = 0;
+    {
+        const int cchArc = lstrlenW(g_szZipPath);
+        const int cchMem = lstrlenW(nameW);
+        if (cchArc > 0 && cchArc + 1 + cchMem < MAX_PATH)
+        {
+            lstrcpynW(syn, g_szZipPath, MAX_PATH);
+            syn[cchArc] = L'\\';
+            syn[cchArc + 1] = 0;
+            lstrcpynW(syn + cchArc + 1, nameW, MAX_PATH - cchArc - 1);
+        }
+        else
+            lstrcpynW(syn, nameW, MAX_PATH);
+    }
+
+    ZipExtractJob* pJob = new (std::nothrow) ZipExtractJob();
+    if (pJob == nullptr)
+    {
+        StatusFlash(L"ZIP: out of memory.");
+        return;
+    }
+    pJob->iEntry = iEntry;
+    lstrcpynW(pJob->szDisplay, syn, MAX_PATH);
+    pJob->hWnd = hWndMain;
+    pJob->uSeq = ++g_uZipExtractSeq;
+
+    InterlockedExchange(&g_bZipExtractCancel, 0);
+    g_pZipJob = pJob;
+    g_iZipSel = (int)iEntry;
+
+    StatusFlash(L"Extracting ZIP member… (ESC cancels)");
+    if (hStatusBar != nullptr)
+        SendMessageW(hStatusBar, SB_SETTEXTW, 0, (LPARAM)L"Extracting ZIP member…");
+
+    uintptr_t th = _beginthreadex(nullptr, 0, ZipExtractThreadProc, pJob, 0, nullptr);
+    if (th == 0)
+    {
+        g_pZipJob = nullptr;
+        delete pJob;
+        StatusFlash(L"ZIP: could not start extract thread.");
+        return;
+    }
+    CloseHandle((HANDLE)th);
+}
+
+static void ZipApplyExtractResult(ZipExtractJob* pJob)
+{
+    if (pJob == nullptr)
+        return;
+
+    // Clear the in-flight marker first so ZipFree can close the archive.
+    if (g_pZipJob == pJob)
+        g_pZipJob = nullptr;
+
+    const bool bCancel = (InterlockedExchange(&g_bZipExtractCancel, 0) != 0);
+    const bool bFreePending = g_bZipFreePending;
+    g_bZipFreePending = false;
+
+    if (bFreePending)
+    {
+        // Someone asked to tear down the archive while we extracted.
+        delete pJob;
+        if (g_pZip != nullptr)
+        {
+            ZipClose(g_pZip);
+            g_pZip = nullptr;
+        }
+        g_szZipPath[0] = L'\0';
+        g_iZipSel = 0;
+        g_bZipMode = false;
+        g_bZipReturn = false;
+        return;
+    }
+
+    if (bCancel || pJob->uSeq != g_uZipExtractSeq)
+    {
+        delete pJob;
+        StatusFlash(L"ZIP extract cancelled.");
+        return;
+    }
+
+    if (pJob->bFail || pJob->pBytes == nullptr)
+    {
+        WCHAR we[128];
+        ZipUtf8ToWide(pJob->szErr[0] ? pJob->szErr : "extract failed", we, 128);
+        WCHAR flash[160];
+        wsprintfW(flash, L"ZIP: %s", we);
+        StatusFlash(flash);
+        delete pJob;
+        return;
+    }
+
+    // Adopt bytes into the viewer (same end state as the old synchronous path).
+    g_bZipMode = false;
+    g_bZipReturn = true;
+    g_iZipSel = (int)pJob->iEntry;
+
+    delete[] pFileBytes;
+    pFileBytes = pJob->pBytes;
+    pJob->pBytes = nullptr;   // ownership transferred
+    cbFile = pJob->cb;
+    g_cbFileTotal = pJob->cbUncomp;
+    g_qwBase = 0;
+    lstrcpynW(g_szCurrentFile, pJob->szDisplay, MAX_PATH);
+
+    iView = pJob->iDetected;
+    if (iView != VIEW_HEX)
+        g_iLastTextView = iView;
+    else if (pFileBytes != nullptr && cbFile > 0)
+        g_iLastTextView = DetectTextView(pFileBytes, cbFile);
+    else
+        g_iLastTextView = VIEW_ANSI;
+
+    ClearBookmarks();
+    FilterClear(false);
+    SynApplyFromPath(g_szCurrentFile);
+    EnsureEditControlType();
+    UpdateViewMenu();
+    if (!ShowViewSafely())
+    {
+        StatusFlash(L"ZIP: could not render the member.");
+        delete pJob;
+        return;
+    }
+    if (g_bCsvMode && iView == VIEW_HEX)
+    {
+        g_bCsvMode = false;
+        UpdateViewMenu();
+    }
+    else if (g_bCsvMode)
+    {
+        ApplyCsvMode(true);
+    }
+    if (g_bFilter && iView != VIEW_HEX)
+        ApplyFilterToPage();
+
+    if (hWndMain != nullptr)
+    {
+        WCHAR title[MAX_PATH + 64];
+        if (g_szCurrentFile[0] != L'\0')
+            wsprintfW(title, L"4More — %s", g_szCurrentFile);
+        else
+            wsprintfW(title, L"4More — ZIP member");
+        SetWindowTextW(hWndMain, title);
+    }
+    UpdateStatusBar(true);
+    StatusFlash(L"ZIP member in memory — ESC returns to the archive list.");
+    delete pJob;
+}
+
+static void ZipOpenSelected(void)
+{
+    // May run from the ZIP *list* (g_bZipMode) or while already viewing a
+    // member (g_bZipReturn) for Space/Bksp sibling navigation inside the archive.
+    if (g_pZip == nullptr)
+        return;
+    if (!g_bZipMode && !g_bZipReturn)
+        return;
+    const unsigned n = ZipCount(g_pZip);
+    if (n == 0 || g_iZipSel < 0 || (unsigned)g_iZipSel >= n)
+        return;
+    ZipStartExtract((unsigned)g_iZipSel);
+}
+
+static void ZipViewSibling(int delta)
+{
+    // Space/Bksp while viewing a member: next/prev non-dir entry (no wrap).
+    // Past the last/first file entry → sibling of the .zip in its directory.
+    // Extract itself runs on a worker (ZipStartExtract); we only pick the index.
+    if (g_pZip == nullptr || delta == 0)
+        return;
+    if (g_pZipJob != nullptr)
+    {
+        StatusFlash(L"Busy extracting a ZIP member…");
+        return;
+    }
+    const int n = (int)ZipCount(g_pZip);
+    if (n <= 0)
+        return;
+
+    const int step = (delta > 0) ? 1 : -1;
+    for (int i = g_iZipSel + step; (step > 0) ? (i < n) : (i >= 0); i += step)
+    {
+        if (ZipEntryIsDir(g_pZip, (unsigned)i))
+            continue;
+        g_iZipSel = i;
+        ZipStartExtract((unsigned)i);
+        return;
+    }
+
+    // No more members this way: open next/prev file beside the archive.
+    WCHAR szArc[MAX_PATH];
+    lstrcpynW(szArc, g_szZipPath, MAX_PATH);
+    if (szArc[0] == L'\0')
+    {
+        StatusFlash(L"ZIP: no more members in this archive.");
+        MessageBeep(MB_ICONASTERISK);
+        return;
+    }
+    g_bZipReturn = false;
+    g_bZipMode = false;
+    ZipFree();
+    lstrcpynW(g_szCurrentFile, szArc, MAX_PATH);
+    ViewSiblingFile(delta);
+}
+
+static void ZipReturnFromEntry(void)
+{
+    if (g_pZip == nullptr || g_szZipPath[0] == L'\0')
+    {
+        g_bZipReturn = false;
+        return;
+    }
+    g_bZipReturn = false;
+    g_bZipMode = true;
+    if (pFileBytes != nullptr)
+    {
+        delete[] pFileBytes;
+        pFileBytes = nullptr;
+        cbFile = 0;
+    }
+    g_szCurrentFile[0] = L'\0';
+    g_cbFileTotal = 0;
+    iView = VIEW_UTF16;
+    g_iLastTextView = VIEW_UTF16;
+    ZipRefreshView();
+    StatusFlash(L"Back to ZIP listing.");
+}
+
+static void ZipExitToLister(void)
+{
+    // ESC from the ZIP archive list: close the archive and open a Lister
+    // on the directory that contains the .zip, with the archive selected.
+    WCHAR szArc[MAX_PATH] = {};
+    WCHAR szDir[MAX_PATH] = {};
+    WCHAR szLeaf[MAX_PATH] = {};
+    if (g_szZipPath[0] != L'\0')
+    {
+        lstrcpynW(szArc, g_szZipPath, MAX_PATH);
+        lstrcpynW(szDir, g_szZipPath, MAX_PATH);
+        PathRemoveFileSpecW(szDir);
+        const WCHAR* leaf = PathFindFileNameW(szArc);
+        if (leaf != nullptr && leaf[0] != L'\0')
+            lstrcpynW(szLeaf, leaf, MAX_PATH);
+    }
+    g_bZipReturn = false;
+    g_bZipMode = false;
+    ZipFree();
+    if (pFileBytes != nullptr)
+    {
+        delete[] pFileBytes;
+        pFileBytes = nullptr;
+        cbFile = 0;
+    }
+    g_szCurrentFile[0] = L'\0';
+    g_cbFileTotal = 0;
+    if (szDir[0] == L'\0')
+    {
+        EnterListerMode(g_szListerDir[0] != L'\0' ? g_szListerDir : nullptr);
+        StatusFlash(L"ZIP closed.");
+        return;
+    }
+    EnterListerMode(szDir);
+    if (szLeaf[0] != L'\0' && g_pLister != nullptr)
+    {
+        for (int i = 0; i < g_cLister; i++)
+        {
+            if (lstrcmpiW(g_pLister[i].name, szLeaf) == 0)
+            {
+                g_iListerSel = i;
+                ListerFocusSel();
+                break;
+            }
+        }
+    }
+    StatusFlash(L"ZIP closed — back to Lister.");
+}
+
 // 8.13 Phase 2 — Lister (LIST.COM / ZBList style directory browser)
 /* -------------------------------------------------------------------------------------------- */
 
@@ -18655,16 +19525,20 @@ static void ListerJoinPath(WCHAR* pszOut, size_t cchOut, const WCHAR* pszDir, co
     if (pszOut == nullptr || cchOut == 0) return;
     pszOut[0] = L'\0';
     if (pszDir == nullptr || pszName == nullptr) return;
-    // Root "C:\" must not gain an extra backslash
-    const size_t nDir = lstrlenW(pszDir);
-    if (nDir >= 3 && pszDir[1] == L':' && pszDir[2] == L'\\' && pszDir[3] == L'\0')
-        wsprintfW(pszOut, L"%s%s", pszDir, pszName);
-    else
-        wsprintfW(pszOut, L"%s\\%s", pszDir, pszName);
-    (void)cchOut;
+    // PathCombineW handles root "C:\\" without a double slash and stays
+    // inside MAX_PATH. Call sites all pass MAX_PATH-sized buffers.
+    WCHAR szTmp[MAX_PATH];
+    if (PathCombineW(szTmp, pszDir, pszName) == nullptr)
+        return;
+    lstrcpynW(pszOut, szTmp, (int)cchOut);
 }
 
-static int ListerCmp(const void* a, const void* b)
+static int __cdecl SiblingNameCmp(const void* a, const void* b)
+{
+    return lstrcmpiW(*(const WCHAR (*)[MAX_PATH])a, *(const WCHAR (*)[MAX_PATH])b);
+}
+
+static int __cdecl ListerCmp(const void* a, const void* b)
 {
     const ListerEntry* ea = (const ListerEntry*)a;
     const ListerEntry* eb = (const ListerEntry*)b;
@@ -18771,7 +19645,7 @@ static void ListerMoveSel(int delta)
 
 static void ListerSort(int iSort)
 {
-    if (!g_bListerMode) return;
+    if (!g_bListerMode || g_pLister == nullptr || g_cLister <= 0) return;
     if (g_iListerSort == iSort)
         g_bListerSortDesc = !g_bListerSortDesc;   // same column → toggle direction
     else
@@ -18822,14 +19696,20 @@ static void ListerRefreshView(void)
     WCHAR sortLine[192];
     const WCHAR* col = (g_iListerSort == 1) ? L"Size" : (g_iListerSort == 2) ? L"Date" : L"Name";
     wsprintfW(sortLine,
-        L"  Sort: %s %c   [F3=Name  F4=Size  F5=Date — press again to invert]   Enter=Open  Bksp=Up  ESC=%s\r\n",
+        L"  Sort: %s %c  [F3=Name F4=Size Shift+F5=Date]  F5/*=Refresh  /=Tag regex  Ins/T=Tag  U=Clear  Enter=Open  ESC=%s\r\n",
         col, arrow, g_bEscExit ? L"Exit" : L"Stay");
     listing += sortLine;                                                     // 2
     listing += L"\r\n";                                                      // 3
 
+    // Column header built with the same pad helpers as the rows so
+    // alignment does not depend on wsprintf field widths (limited on Win32).
+    WCHAR padName[44], padSize[16], padDate[12], padTime[10];
+    ListerPadField(padName, 40, hdrName);
+    ListerPadField(padSize, 12, hdrSize);
+    ListerPadField(padDate, 10, hdrDate);
+    ListerPadField(padTime, 8, L"Time");
     WCHAR colHdr[128];
-    // 2 + 40 name + 1 + 12 size + 1 + 10 date + 1 + 8 time
-    wsprintfW(colHdr, L"  %-40s %12s %10s %8s\r\n", hdrName, hdrSize, hdrDate, L"Time");
+    wsprintfW(colHdr, L"  %s %s %s %s\r\n", padName, padSize, padDate, padTime);
     listing += colHdr;                                                       // 4
     listing += L"  ---------------------------------------- ------------ ---------- --------\r\n"; // 5
 
@@ -18844,7 +19724,12 @@ static void ListerRefreshView(void)
         FileTimeToSystemTime(&ftLocal, &st);
 
         WCHAR nameField[44];
-        ListerPadField(nameField, 40, e.name);
+        WCHAR shown[MAX_PATH];
+        if (e.tagged)
+            wsprintfW(shown, L"*%s", e.name);
+        else
+            lstrcpynW(shown, e.name, MAX_PATH);
+        ListerPadField(nameField, 40, shown);
 
         WCHAR line[256];
         if (e.isDir)
@@ -18869,8 +19754,12 @@ static void ListerRefreshView(void)
 
     WCHAR szTotal[32];
     U64ToWide(szTotal, totalBytes);
-    WCHAR footer[160];
-    wsprintfW(footer, L"\r\n  %d file(s)  %s bytes    %d dir(s)\r\n", nFiles, szTotal, nDirs);
+    WCHAR footer[192];
+    const int nTag = ListerTaggedCount();
+    if (nTag > 0)
+        wsprintfW(footer, L"\r\n  %d file(s)  %s bytes    %d dir(s)    %d tagged\r\n", nFiles, szTotal, nDirs, nTag);
+    else
+        wsprintfW(footer, L"\r\n  %d file(s)  %s bytes    %d dir(s)\r\n", nFiles, szTotal, nDirs);
     listing += footer;
 
     const size_t cch = listing.size();
@@ -18887,6 +19776,166 @@ static void ListerRefreshView(void)
         wsprintfW(title, L"4More — Lister: %s", g_szListerDir);
         SetWindowTextW(hWndMain, title);
     }
+}
+
+
+static int ListerTaggedCount(void)
+{
+    int n = 0;
+    for (int i = 0; i < g_cLister; i++)
+        if (g_pLister[i].tagged) n++;
+    return n;
+}
+
+static void ListerClearTags(void)
+{
+    for (int i = 0; i < g_cLister; i++)
+        g_pLister[i].tagged = false;
+}
+
+static void ListerToggleTag(void)
+{
+    if (!g_bListerMode || g_pLister == nullptr || g_cLister <= 0)
+        return;
+    if (g_iListerSel < 0 || g_iListerSel >= g_cLister)
+        return;
+    g_pLister[g_iListerSel].tagged = !g_pLister[g_iListerSel].tagged;
+    ListerRefreshView();
+    StatusFlash(g_pLister[g_iListerSel].tagged ? L"Lister: tagged." : L"Lister: untagged.");
+}
+
+static INT_PTR CALLBACK ListerTagPromptProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    (void)lParam;
+    switch (message)
+    {
+    case WM_INITDIALOG:
+        SetWindowTextW(hDlg, L"Tag files matching regex");
+        ShowWindow(GetDlgItem(hDlg, IDC_GOTO_LINE), SW_HIDE);
+        ShowWindow(GetDlgItem(hDlg, IDC_GOTO_OFFS), SW_HIDE);
+        SetDlgItemTextW(hDlg, IDC_GOTO_EDIT, g_szListerTagPat);
+        SendDlgItemMessageW(hDlg, IDC_GOTO_EDIT, EM_SETSEL, 0, -1);
+        SetFocus(GetDlgItem(hDlg, IDC_GOTO_EDIT));
+        return FALSE;
+    case WM_COMMAND:
+        switch (LOWORD(wParam))
+        {
+        case IDOK:
+            GetDlgItemTextW(hDlg, IDC_GOTO_EDIT, g_szListerTagPat, (int)_countof(g_szListerTagPat));
+            EndDialog(hDlg, IDOK);
+            return TRUE;
+        case IDCANCEL:
+            EndDialog(hDlg, IDCANCEL);
+            return TRUE;
+        }
+        break;
+    }
+    return FALSE;
+}
+
+static void ListerTagMatching(void)
+{
+    if (!g_bListerMode || g_pLister == nullptr || g_cLister <= 0)
+        return;
+    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_GOTO), hWndMain, ListerTagPromptProc, 0) != IDOK)
+        return;
+    if (g_szListerTagPat[0] == 0)
+    {
+        StatusFlash(L"Lister: empty pattern.");
+        return;
+    }
+    std::wregex re;
+    try
+    {
+        re.assign(g_szListerTagPat, std::regex_constants::ECMAScript | std::regex_constants::icase);
+    }
+    catch (const std::regex_error&)
+    {
+        StatusFlash(L"Lister: invalid regular expression.");
+        MessageBeep(MB_ICONWARNING);
+        return;
+    }
+    int n = 0;
+    for (int i = 0; i < g_cLister; i++)
+    {
+        try
+        {
+            if (std::regex_search(g_pLister[i].name, re))
+            {
+                g_pLister[i].tagged = true;
+                n++;
+            }
+        }
+        catch (...)
+        {
+        }
+    }
+    ListerRefreshView();
+    WCHAR flash[160];
+    wsprintfW(flash, L"Lister: tagged %d matching \"%s\".", n, g_szListerTagPat);
+    StatusFlash(flash);
+}
+
+static void ListerRescan(void)
+{
+    if (!g_bListerMode)
+        return;
+    WCHAR szSel[MAX_PATH] = {};
+    if (g_iListerSel >= 0 && g_iListerSel < g_cLister)
+        lstrcpynW(szSel, g_pLister[g_iListerSel].name, MAX_PATH);
+
+    const int nOld = g_cLister;
+    WCHAR (*tags)[MAX_PATH] = nullptr;
+    int nTags = 0;
+    if (nOld > 0)
+    {
+        tags = (WCHAR (*)[MAX_PATH])malloc((size_t)nOld * sizeof(*tags));
+        if (tags != nullptr)
+        {
+            for (int i = 0; i < nOld; i++)
+            {
+                if (g_pLister[i].tagged)
+                {
+                    lstrcpynW(tags[nTags], g_pLister[i].name, MAX_PATH);
+                    nTags++;
+                }
+            }
+        }
+    }
+    WCHAR szDir[MAX_PATH];
+    lstrcpynW(szDir, g_szListerDir, MAX_PATH);
+    EnterListerMode(szDir);
+    if (tags != nullptr)
+    {
+        for (int i = 0; i < g_cLister; i++)
+        {
+            for (int j = 0; j < nTags; j++)
+            {
+                if (lstrcmpiW(g_pLister[i].name, tags[j]) == 0)
+                {
+                    g_pLister[i].tagged = true;
+                    break;
+                }
+            }
+        }
+        free(tags);
+        ListerRefreshView();
+    }
+    if (szSel[0] != 0)
+    {
+        for (int i = 0; i < g_cLister; i++)
+        {
+            if (lstrcmpiW(g_pLister[i].name, szSel) == 0)
+            {
+                g_iListerSel = i;
+                ListerFocusSel();
+                break;
+            }
+        }
+    }
+    WCHAR flash[96];
+    wsprintfW(flash, L"Lister: refreshed — %d entries.", g_cLister);
+    StatusFlash(flash);
 }
 
 static void ListerOpenSelected(void)
@@ -18929,6 +19978,16 @@ static void ListerReturnFromFile(void)
         g_bListerReturn = false;
         return;
     }
+    // Remember the leaf name of the file we were viewing so the selection
+    // lands on it after the listing is restored (Space/Backspace may have
+    // moved g_iListerSel already; a plain Open may not have).
+    WCHAR szKeep[MAX_PATH] = {};
+    if (g_szCurrentFile[0] != L'\0' && g_szCurrentFile[0] != L'(')
+    {
+        const WCHAR* leaf = PathFindFileNameW(g_szCurrentFile);
+        if (leaf != nullptr && leaf[0] != L'\0')
+            lstrcpynW(szKeep, leaf, MAX_PATH);
+    }
     // Prefer restoring the cached listing (fast); fall back to a rescan
     if (g_pLister != nullptr && g_cLister > 0)
     {
@@ -18939,18 +19998,193 @@ static void ListerReturnFromFile(void)
         g_cbFileTotal = 0;
         iView = VIEW_UTF16;
         g_iLastTextView = VIEW_UTF16;
+        if (szKeep[0] != L'\0')
+        {
+            for (int i = 0; i < g_cLister; i++)
+            {
+                if (lstrcmpiW(g_pLister[i].name, szKeep) == 0)
+                {
+                    g_iListerSel = i;
+                    break;
+                }
+            }
+        }
         ListerRefreshView();
         StatusFlash(L"Back to Lister.");
         return;
     }
-    const int iKeep = g_iListerSel;
     EnterListerMode(g_szListerDir);
-    if (iKeep >= 0 && iKeep < g_cLister)
+    if (szKeep[0] != L'\0')
     {
-        g_iListerSel = iKeep;
+        for (int i = 0; i < g_cLister; i++)
+        {
+            if (lstrcmpiW(g_pLister[i].name, szKeep) == 0)
+            {
+                g_iListerSel = i;
+                ListerFocusSel();
+                break;
+            }
+        }
+    }
+    else if (g_iListerSel >= 0 && g_iListerSel < g_cLister)
+    {
         ListerFocusSel();
     }
 }
+
+// Open the next (delta=+1) or previous (delta=-1) non-directory entry in the
+// same folder as the file on screen. Prefer the live Lister cache (keeps the
+// user's sort and selection); otherwise scan the directory sorted by name.
+static void ViewSiblingFile(int delta)
+{
+    if (delta == 0)
+        return;
+    if (g_bZipReturn || g_bZipMode)
+    {
+        MessageBeep(MB_ICONASTERISK);
+        return;
+    }
+    if (g_szCurrentFile[0] == L'\0' || g_szCurrentFile[0] == L'(')
+    {
+        // Clipboard / stdin / empty — not directory siblings.
+        MessageBeep(MB_ICONASTERISK);
+        return;
+    }
+    if (g_pJob != nullptr || g_bInByteSearch)
+    {
+        StatusFlash(L"Busy — try again when the load finishes.");
+        return;
+    }
+
+    // --- Path A: Lister cache still alive (opened from Lister or siblings) ---
+    if (g_pLister != nullptr && g_cLister > 0 && g_szListerDir[0] != L'\0')
+    {
+        const WCHAR* leaf = PathFindFileNameW(g_szCurrentFile);
+        int iCur = -1;
+        if (leaf != nullptr)
+        {
+            for (int i = 0; i < g_cLister; i++)
+            {
+                if (!g_pLister[i].isDir && lstrcmpiW(g_pLister[i].name, leaf) == 0)
+                {
+                    iCur = i;
+                    break;
+                }
+            }
+        }
+        if (iCur < 0)
+            iCur = g_iListerSel;
+
+        int i = iCur;
+        for (int step = 0; step < g_cLister; step++)
+        {
+            i += delta;
+            if (i < 0) i = g_cLister - 1;
+            else if (i >= g_cLister) i = 0;
+            if (i == iCur)
+                break;
+            if (!g_pLister[i].isDir)
+            {
+                g_iListerSel = i;
+                g_bListerReturn = true;
+                WCHAR szPath[MAX_PATH];
+                ListerJoinPath(szPath, MAX_PATH, g_szListerDir, g_pLister[i].name);
+                LoadFile(szPath);
+                return;
+            }
+        }
+        MessageBeep(MB_ICONASTERISK);
+        StatusFlash(L"No more files in this directory.");
+        return;
+    }
+
+    // --- Path B: no Lister cache — one-shot directory scan, name order ---
+    WCHAR szDir[MAX_PATH];
+    lstrcpynW(szDir, g_szCurrentFile, MAX_PATH);
+    if (!PathRemoveFileSpecW(szDir) || szDir[0] == L'\0')
+    {
+        MessageBeep(MB_ICONASTERISK);
+        return;
+    }
+    const WCHAR* leaf = PathFindFileNameW(g_szCurrentFile);
+    if (leaf == nullptr || leaf[0] == L'\0')
+    {
+        MessageBeep(MB_ICONASTERISK);
+        return;
+    }
+
+    WCHAR szMask[MAX_PATH + 4];
+    ListerJoinPath(szMask, MAX_PATH + 4, szDir, L"*");
+
+    // Growable name table (starts small; typical folders are tiny).
+    int cNames = 0, cCap = 0;
+    WCHAR (*names)[MAX_PATH] = nullptr;
+    WIN32_FIND_DATAW fd = {};
+    HANDLE hFind = FindFirstFileW(szMask, &fd);
+    if (hFind != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                continue;
+            if (fd.cFileName[0] == L'.' &&
+                (fd.cFileName[1] == L'\0' ||
+                 (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0')))
+                continue;
+            if (cNames >= cCap)
+            {
+                const int nCap = (cCap == 0) ? 64 : cCap * 2;
+                WCHAR (*p)[MAX_PATH] = (WCHAR (*)[MAX_PATH])realloc(names, (size_t)nCap * sizeof(*names));
+                if (p == nullptr)
+                    break;
+                names = p;
+                cCap = nCap;
+            }
+            lstrcpynW(names[cNames], fd.cFileName, MAX_PATH);
+            cNames++;
+        } while (FindNextFileW(hFind, &fd));
+        FindClose(hFind);
+    }
+    if (cNames <= 1)
+    {
+        free(names);
+        MessageBeep(MB_ICONASTERISK);
+        StatusFlash(L"No sibling files in this directory.");
+        return;
+    }
+    // Case-insensitive name sort (__cdecl required by qsort under /Gr).
+    qsort(names, (size_t)cNames, sizeof(*names), SiblingNameCmp);
+
+    int iCur = -1;
+    for (int i = 0; i < cNames; i++)
+    {
+        if (lstrcmpiW(names[i], leaf) == 0)
+        {
+            iCur = i;
+            break;
+        }
+    }
+    if (iCur < 0)
+        iCur = 0;
+    int iNext = iCur + delta;
+    if (iNext < 0) iNext = cNames - 1;
+    else if (iNext >= cNames) iNext = 0;
+    if (iNext == iCur)
+    {
+        free(names);
+        MessageBeep(MB_ICONASTERISK);
+        return;
+    }
+    WCHAR szPath[MAX_PATH];
+    ListerJoinPath(szPath, MAX_PATH, szDir, names[iNext]);
+    free(names);
+
+    // Remember the directory so ESC can open a Lister on it with this file selected.
+    lstrcpynW(g_szListerDir, szDir, MAX_PATH);
+    g_bListerReturn = true;
+    LoadFile(szPath);
+}
+
 
 void EnterListerMode(const WCHAR* pszDir)
 {
@@ -19020,6 +20254,7 @@ void EnterListerMode(const WCHAR* pszDir)
             e.isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
             e.size = e.isDir ? 0ULL : (((ULONGLONG)fd.nFileSizeHigh << 32) | (ULONGLONG)fd.nFileSizeLow);
             e.ft = fd.ftLastWriteTime;
+            e.tagged = false;
             g_cLister++;
         } while (FindNextFileW(hFind, &fd));
         FindClose(hFind);
@@ -19032,7 +20267,7 @@ void EnterListerMode(const WCHAR* pszDir)
         g_iListerSel = iPrevSel;
 
     ListerRefreshView();
-    StatusFlash(L"Lister — arrows select, Enter opens, Backspace parent, F3/F4/F5 sort.");
+    StatusFlash(L"Lister — Enter opens, F5/* refresh, /=tag regex, Ins tag, F3/F4 sort. Viewer: Space/Bksp=next file.");
 }
 
 
@@ -19648,7 +20883,7 @@ void SaveSettings(void)
     // NUL. Placement: GetWindowPlacement reports the RESTORED rect even while
     // maximized, which is exactly what the next start should restore.
     EnsureUnicodeIni();                         // 7.02: before the first write of this run
-    WCHAR szSec[800];   // 8.13: +ContextMenu key
+    WCHAR szSec[1600];  // room for toggles + optional colors + window placement
     WCHAR* p = szSec;
     p += wsprintfW(p, L"FontSize=%d", 0 - g_iFontSizes[g_iFontIndex]) + 1;     // positive point size
     p += wsprintfW(p, L"LineNumbers=%d", g_bLineNums ? 1 : 0) + 1;

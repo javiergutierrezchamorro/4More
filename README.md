@@ -30,7 +30,7 @@ Inspired by the classic V File Viewer, 4More delivers the essential large-file e
 
 ---
 
-## Limits (Build 8.12)
+## Limits (Build 9.00)
 
 4More never tries to load an entire huge file into memory. Everything is paged.
 
@@ -102,6 +102,7 @@ The program is fully DPI-aware and works correctly on multi-monitor setups, incl
 - Highlight all matches on the visible page
 
 ### File tools
+- **ZIP browse** (9.00; Space/Bksp walk members — past ends open next/prev sibling of the `.zip`; ESC from a member returns to the archive list, ESC from the list closes the ZIP and returns to the parent Lister with the archive selected; miniz via `miniz_build.c` + `miniz_config.h`, `miniz.c` untouched): open `.zip` / `.jar` / Office Open XML / …, list entries, view a member in memory (no extract to disk, no DLL)
 - Tail File (follow growing logs)
 - Export current page, selection or whole file (UTF-8)
 - File Compare (byte or line mode) with navigable difference list
@@ -165,13 +166,15 @@ Switches also accept a leading `-`.
 | `Ctrl+Shift+H`         | Properties |
 | `F4` / `Shift+F4`      | Next / previous Compare difference |
 | `Ctrl++` / `Ctrl+-`    | Font size |
-| `Esc`                  | Cancel long operation or exit |
+| `Home` / `End`         | Start / end of the file (same as Ctrl+Home / Ctrl+End) |
+| `Space` / `Backspace`  | Next / previous sibling file; inside a ZIP member: next/prev member (past ends → sibling of `.zip`) |
+| `Esc`                  | Cancel long op; ZIP member → archive list; ZIP list → parent Lister; else Lister/exit |
 
 ---
 
 ## Building
 
-Sources: `4More.cpp`, `4More.h`, `resource.h`, `4More.rc`, `4More.manifest` (+ optional icons).
+Sources: `4More.cpp`, `4More.h`, `4MoreZip.cpp` / `4MoreZip.h`, `miniz_build.c` (pulls `miniz_config.h` then `miniz.c` — do not compile `miniz.c` alone), `resource.h`, `4More.rc`, `4More.manifest` (+ optional icons).
 
 **Visual Studio (MSVC, C++20)**  
 Plain Win32 project with Win32 / x64 / ARM64 platforms. Set *Generate Manifest = No* (`/MANIFEST:NO`) so the embedded manifest from the `.rc` is used. Toolset v143/v145, static CRT, `/utf-8`.  

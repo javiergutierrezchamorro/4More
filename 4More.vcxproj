@@ -358,10 +358,16 @@
 
   <ItemGroup>
     <ClInclude Include="4More.h" />
+    <ClInclude Include="4MoreZip.h" />
+    <ClInclude Include="miniz.h" />
+    <ClInclude Include="miniz_config.h" />
     <ClInclude Include="Resource.h" />
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="4More.cpp" />
+    <ClCompile Include="4MoreZip.cpp" />
+    <ClCompile Include="miniz_build.c" />
+    <!-- miniz.c is pulled only via miniz_build.c (after miniz_config.h); do not compile it twice -->
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="4More.rc" />

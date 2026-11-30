@@ -13,6 +13,9 @@ dir | 4More               view a command’s output (stdin)
 4More app.log +120        start at line 120
 ```
 
+<img width="1426" height="746" alt="image" src="https://github.com/user-attachments/assets/a8d290d1-072f-49a1-8d6e-3f16f7e9197c" />
+
+
 ---
 
 ## Why 4More?

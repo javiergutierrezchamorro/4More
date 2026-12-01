@@ -1,5 +1,8 @@
-// 4MoreZip.cpp — miniz wrapper for 4More 9.00 (static link, no DLL)
+// 4MoreZip.cpp — miniz wrapper for 4More (static link, no DLL)
 // Unicode paths: CreateFileW + custom mz_file_read_func (MINIZ_NO_STDIO).
+// 9.02: ZipEntryStat (one parse per list row), file-position cache in the IO
+// callback (skip the seek when miniz reads sequentially), ZipExtIsArchive owns
+// the extension table (ExtIsZip only adds the Office/ODF/EPUB set).
 #include "miniz_config.h"
 #include "miniz.h"
 
@@ -13,24 +16,50 @@
 struct ZipArc {
     mz_zip_archive za;
     HANDLE hFile;
+    LONGLONG llPos;                    // 9.02: cached file position (sequential reads skip the seek)
     /* path lives in the caller (g_szZipPath); not stored here */
 };
 
 static size_t ZipIoRead(void* opaque, mz_uint64 file_ofs, void* buf, size_t n)
 {
-    HANDLE h = (HANDLE)opaque;
-    if (h == INVALID_HANDLE_VALUE || buf == NULL || n == 0)
-        return 0;
-    LARGE_INTEGER li;
-    li.QuadPart = (LONGLONG)file_ofs;
-    if (!SetFilePointerEx(h, li, NULL, FILE_BEGIN))
+    ZipArc* z = (ZipArc*)opaque;
+    if (z == NULL || z->hFile == INVALID_HANDLE_VALUE || buf == NULL || n == 0)
         return 0;
     if (n > 0xFFFFFFFFu)
         n = 0xFFFFFFFFu;
+    const LONGLONG ofs = (LONGLONG)file_ofs;
+    if (z->llPos != ofs)               // miniz walks the archive: usually already there
+    {
+        LARGE_INTEGER li;
+        li.QuadPart = ofs;
+        if (!SetFilePointerEx(z->hFile, li, NULL, FILE_BEGIN))
+            return 0;
+        z->llPos = ofs;
+    }
     DWORD got = 0;
-    if (!ReadFile(h, buf, (DWORD)n, &got, NULL))
+    if (!ReadFile(z->hFile, buf, (DWORD)n, &got, NULL))
         return 0;
+    z->llPos += got;                   // ReadFile advanced the position by the bytes read
     return (size_t)got;
+}
+
+// 9.02: the "real archive" table lives here (ZipExtIsArchive); the ZIP *open*
+// path adds only the document containers that also browse (Office / ODF / EPUB).
+int ZipExtIsArchive(LPCWSTR psz)
+{
+    if (psz == NULL || psz[0] == L'\0')
+        return 0;
+    const WCHAR* dot = PathFindExtensionW(psz);
+    if (dot == NULL || *dot == 0)
+        return 0;
+    static const WCHAR* kExts[] = {
+        L".zip", L".zipx", L".jar", L".apk", L".wsz", L".cbz", L".nupkg", L".whl",
+        NULL
+    };
+    for (int i = 0; kExts[i]; i++)
+        if (lstrcmpiW(dot, kExts[i]) == 0)
+            return 1;
+    return 0;
 }
 
 static int ExtIsZip(LPCWSTR psz)
@@ -40,16 +69,14 @@ static int ExtIsZip(LPCWSTR psz)
     const WCHAR* dot = PathFindExtensionW(psz);
     if (dot == NULL || *dot == 0)
         return 0;
-    static const WCHAR* kExts[] = {
-        L".zip", L".zipx", L".jar", L".apk", L".wsz",
-        L".docx", L".xlsx", L".pptx", L".odt", L".ods", L".odp",
-        L".epub", L".cbz", L".nupkg", L".whl",
+    static const WCHAR* kDocExts[] = {
+        L".docx", L".xlsx", L".pptx", L".odt", L".ods", L".odp", L".epub",
         NULL
     };
-    for (int i = 0; kExts[i]; i++)
-        if (lstrcmpiW(dot, kExts[i]) == 0)
+    for (int i = 0; kDocExts[i]; i++)
+        if (lstrcmpiW(dot, kDocExts[i]) == 0)
             return 1;
-    return 0;
+    return ZipExtIsArchive(psz);
 }
 
 int ZipLooksLikeZip(LPCWSTR pszPath)
@@ -108,7 +135,7 @@ ZipArc* ZipOpen(LPCWSTR pszPath, const char** pErr)
     }
     mz_zip_zero_struct(&z->za);
     z->za.m_pRead = ZipIoRead;
-    z->za.m_pIO_opaque = z->hFile;
+    z->za.m_pIO_opaque = z;            // 9.02: the wrapper (position cache), not the bare HANDLE
     if (!mz_zip_reader_init(&z->za, (mz_uint64)sz.QuadPart, 0))
     {
         if (pErr)
@@ -146,17 +173,28 @@ unsigned ZipEntryName(ZipArc* z, unsigned i, char* buf, unsigned cchBuf)
     if (z == NULL)
         return 0;
     mz_zip_archive_file_stat st;
-    memset(&st, 0, sizeof(st));
     if (!mz_zip_reader_file_stat(&z->za, i, &st))
         return 0;
-    unsigned n = 0;
-    while (st.m_filename[n] && n + 1 < cchBuf)
-    {
-        buf[n] = st.m_filename[n];
-        n++;
-    }
-    buf[n] = 0;
-    return n;
+    lstrcpynA(buf, st.m_filename, (int)cchBuf);
+    return (unsigned)lstrlenA(buf);
+}
+
+// 9.02: everything a list row needs, one central-directory parse.
+void ZipEntryStat(ZipArc* z, unsigned i, char* buf, unsigned cchBuf, int* pIsDir, ULONGLONG* pSize)
+{
+    if (buf != NULL && cchBuf != 0)
+        buf[0] = 0;
+    if (pIsDir) *pIsDir = 0;
+    if (pSize) *pSize = 0;
+    if (z == NULL)
+        return;
+    mz_zip_archive_file_stat st;
+    if (!mz_zip_reader_file_stat(&z->za, i, &st))
+        return;
+    if (buf != NULL && cchBuf != 0)
+        lstrcpynA(buf, st.m_filename, (int)cchBuf);
+    if (pIsDir) *pIsDir = st.m_is_directory ? 1 : 0;
+    if (pSize) *pSize = (ULONGLONG)st.m_uncomp_size;
 }
 
 int ZipEntryIsDir(ZipArc* z, unsigned i)
@@ -169,7 +207,6 @@ ULONGLONG ZipEntrySize(ZipArc* z, unsigned i)
     if (z == NULL)
         return 0;
     mz_zip_archive_file_stat st;
-    memset(&st, 0, sizeof(st));
     if (!mz_zip_reader_file_stat(&z->za, i, &st))
         return 0;
     return (ULONGLONG)st.m_uncomp_size;
@@ -200,7 +237,6 @@ BYTE* ZipExtract(ZipArc* z, unsigned i, size_t maxBytes, size_t* pOutSize, const
         return NULL;
     }
     mz_zip_archive_file_stat st;
-    memset(&st, 0, sizeof(st));
     if (!mz_zip_reader_file_stat(&z->za, i, &st))
     {
         if (pErr) *pErr = "cannot read entry metadata";
@@ -219,12 +255,7 @@ BYTE* ZipExtract(ZipArc* z, unsigned i, size_t maxBytes, size_t* pOutSize, const
         if (pErr) *pErr = "out of memory";
         return NULL;
     }
-    if (need == 0)
-    {
-        if (pOutSize) *pOutSize = 0;
-        return out;
-    }
-    if (!mz_zip_reader_extract_to_mem(&z->za, i, out, need, 0))
+    if (need > 0 && !mz_zip_reader_extract_to_mem(&z->za, i, out, need, 0))
     {
         if (pErr)
         {

@@ -30,7 +30,7 @@ Inspired by the classic V File Viewer, 4More delivers the essential large-file e
 
 ---
 
-## Limits (Build 9.00)
+## Limits (Build 9.01)
 
 4More never tries to load an entire huge file into memory. Everything is paged.
 
@@ -44,7 +44,7 @@ Inspired by the classic V File Viewer, 4More delivers the essential large-file e
 | **Find-in-Files buffer**       | 2 MB per file     | 2 MB per file      | Soft cap per scanned file |
 | **Compare differences**        | 10 000 hits       | 10 000 hits        | Maximum reported differences |
 | **Find All / regex matches**   | 4 000 000         | 4 000 000          | Safety cap on the visible page |
-| **Copy-as (C/ASM/PHP/…)**      | 1 MB selection    | 1 MB selection     | Maximum range that can be exported as source code |
+| **Copy-as (C/ASM/PHP/…)**      | 8 MB selection    | **32 MB** selection | Maximum range that can be exported as source code (same as the hex page) |
 | **Recent files**               | 10                | 10                 | MRU list |
 | **Freeze columns**             | 0–200             | 0–200              | Columns kept fixed while scrolling horizontally |
 | **Fixed wrap width**           | 10–10 000 cols    | 10–10 000 cols     | 0 = wrap to window |
@@ -85,7 +85,7 @@ The program is fully DPI-aware and works correctly on multi-monitor setups, incl
 - Optional read-ahead / prefetch of neighbouring pages
 
 ### Views & encodings
-- Text, Hexadecimal, CSV/TSV table
+- Text, Hexadecimal, CSV/TSV table (`.csv` / `.tsv` files open as a table automatically)
 - ANSI (system or any of 21 extra code pages), UTF-8, UTF-16 LE/BE, UTF-32 LE/BE, EBCDIC
 - Automatic BOM + statistical detection; manual override at any time
 - Configurable hex layout (bytes/line + grouping)
@@ -103,6 +103,8 @@ The program is fully DPI-aware and works correctly on multi-monitor setups, incl
 
 ### File tools
 - **ZIP browse** (9.00; Space/Bksp walk members — past ends open next/prev sibling of the `.zip`; ESC from a member returns to the archive list, ESC from the list closes the ZIP and returns to the parent Lister with the archive selected; miniz via `miniz_build.c` + `miniz_config.h`, `miniz.c` untouched): open `.zip` / `.jar` / Office Open XML / …, list entries, view a member in memory (no extract to disk, no DLL)
+- **Lister** (directory browser, `Ctrl+L`): coloured title, key hints, sortable column header (▲/▼), folder / archive / tag markers, ISO dates, thousands separators, footer summary. `F6` / `F7` / `F8` sort by Name / Size / Date (same key again reverses), `F5` refreshes, `F` filters the files by mask (`*.cpp;*.h`, or plain text to match anywhere; folders always show), the key hints are drawn in bold, the Lister never shows a line-number column, `Enter` / `Space` open, `Ins` tags (and steps down), `/` tags by regex, `Bksp` or the `..` row goes to the parent folder (which stays selected), `PgUp`/`PgDn` move one screen. Names are kept in one pool, so a folder with 100 000 entries needs a few MB, not 50 Archives (`.zip`, `.jar`, `.apk`, `.cbz`, `.nupkg`, `.whl`, `.wsz`, `.zipx`) are marked and grouped like folders (`<ZIP>`)
+- **CSV / TSV table**: real field parser (quotes, `""`, line breaks inside quotes), coloured header row, rule line, column separators, numeric columns right-aligned. The column under the caret drives the commands: `F6` sorts (ascending, descending, off; numeric-aware), `F7` filters (case-insensitive substring, `!text` excludes), `F8` clears both. *View > CSV Columns* also has *First Row is Header*
 - Tail File (follow growing logs)
 - Export current page, selection or whole file (UTF-8)
 - File Compare (byte or line mode) with navigable difference list
@@ -157,7 +159,8 @@ Switches also accept a leading `-`.
 | `Ctrl+G`               | Go To |
 | `Ctrl+PgDn` / `PgUp`   | Next / previous page |
 | `Ctrl+Home` / `End`    | First / last page of the file |
-| `F5`                   | Refresh |
+| `F5`                   | Refresh (Lister: rescan the folder) |
+| `F6` / `F7` / `F8`     | Lister: sort by Name / Size / Date. CSV table: sort / filter / clear on the caret column |
 | `Ctrl+T`               | Toggle Tail |
 | `F2` / `Shift+F2` / `Ctrl+F2` | Toggle / next / previous bookmark |
 | `Ctrl+E`               | Export |

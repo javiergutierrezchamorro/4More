@@ -1,4 +1,6 @@
-// 4More.rc — recursos del visor (Build 9.00)
+// 4More.rc — recursos del visor (Build 9.01)
+// 9.01: View > CSV Columns (F6 ordenar / F7 filtrar / F8 limpiar; en el Lister F6/F7/F8 ordenan
+// por Nombre/Tamaño/Fecha). Aceleradores nuevos VK_F6, VK_F7, VK_F8.
 //
 // 8.11: sin cambios de recursos (solo el número de versión en el manifiesto).
 //
@@ -400,6 +402,14 @@ BEGIN
             MENUITEM "&Hexadecimal",                        ID_VIEW_HEX
             MENUITEM "&CSV / TSV Table",                     ID_VIEW_CSV
         END
+        POPUP "CS&V Columns"
+        BEGIN
+            MENUITEM "&Sort by Column\tF6",                  ID_CSV_SORT
+            MENUITEM "&Filter by Column...\tF7",             ID_CSV_FILTER
+            MENUITEM "&Clear Sort and Filter\tF8",           ID_CSV_CLEAR
+            MENUITEM SEPARATOR
+            MENUITEM "First Row is &Header",                 ID_CSV_HEADER
+        END
         POPUP "&Encoding"
         BEGIN
             MENUITEM "&ANSI",                               ID_VIEW_ANSI
@@ -542,6 +552,9 @@ BEGIN
     VK_F2,          ID_EDIT_PREVBOOKMARK,   VIRTKEY, CONTROL, NOINVERT
     VK_F3,          ID_FINDNEXT,             VIRTKEY, NOINVERT
     VK_F5,          ID_VIEW_REFRESH,        VIRTKEY, NOINVERT
+    VK_F6,          ID_CSV_SORT,            VIRTKEY, NOINVERT
+    VK_F7,          ID_CSV_FILTER,          VIRTKEY, NOINVERT
+    VK_F8,          ID_CSV_CLEAR,           VIRTKEY, NOINVERT
     VK_F4,          ID_COMPARE_NEXT,        VIRTKEY, NOINVERT
     VK_F4,          ID_COMPARE_PREV,        VIRTKEY, SHIFT, NOINVERT
     // 3.03: VK_NEXT / VK_PRIOR (con o sin CONTROL) ya NO están aquí: un

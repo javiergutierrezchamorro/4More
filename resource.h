@@ -198,13 +198,19 @@
 #define IDC_FIF_BROWSE                  1116
 #define IDC_EXPORT_SEL                  1117
 
+// 9.01: CSV table columns (F6/F7/F8; in the Lister the same keys sort Name/Size/Date)
+#define ID_CSV_SORT                     32931   // sort by the column under the caret (asc > desc > off)
+#define ID_CSV_FILTER                   32932   // filter rows by the column under the caret
+#define ID_CSV_CLEAR                    32933   // clear sort + filter
+#define ID_CSV_HEADER                   32934   // first row is the header (toggle)
+
 // Next default values for new objects
 // 
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NO_MFC                     1
 #define _APS_NEXT_RESOURCE_VALUE        136
-#define _APS_NEXT_COMMAND_VALUE         32931
+#define _APS_NEXT_COMMAND_VALUE         32935
 #define _APS_NEXT_CONTROL_VALUE         1125
 #define _APS_NEXT_SYMED_VALUE           110
 #endif

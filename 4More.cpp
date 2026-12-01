@@ -1,6 +1,76 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
-   Build 9.00
+   Build 9.03
+
+   Version 9.03 (full-project review: every subsystem read line by line):
+   - PERF: the INI is read ONE section per file instead of key by key. Every
+     GetPrivateProfileIntW / GetPrivateProfileStringW re-opens and re-reads the
+     whole INI; the startup read paid ~40 such calls and PosLookup — which runs
+     on EVERY file open with RememberPosition on — paid up to 24 more. The
+     [4More], [Recent] and [Positions] sections now arrive in three
+     GetPrivateProfileSectionW calls and are split once; the value semantics
+     (defaults, garbage degrades, signed coordinates, unsigned colors) are the
+     old ones. This completes on the read side what 3.06 did on the write side.
+   - CHG: the four copies of the hex "caret column -> file offset" arithmetic
+     (UpdateStatusBar, CaretFileOffset, the data inspector) share
+     HexCaretOffset(); one formula instead of three that could drift.
+
+   Version 9.02 (full review of the 9.00/9.01 ZIP + Lister code):
+   - FIX: ZipUtf8ToWide asks for STRICT UTF-8 (MB_ERR_INVALID_CHARS). The loose
+     conversion "succeeded" on every byte string, so the ANSI fallback never ran
+     and legacy (ANSI/OEM-named) ZIP members showed one U+FFFD per accented
+     letter. Genuinely invalid UTF-8 now falls back to the ANSI code page.
+   - FIX: the ZIP list drops the line-number / offset column the previous view
+     may have left (LayoutEdit — the Lister did this since 9.01, the ZIP list
+     did not), long member names cut with an ellipsis at the column edge
+     instead of pushing the size column sideways, and sizes right-align in a
+     fixed field with the rule drawn to match the real columns.
+   - FIX: EnterZipMode refuses while a member extract is still in flight.
+     LoadFile happens to guard it today, but the entry point opened the new
+     archive and then assigned g_pZip over the one the worker may still be
+     reading (ZipFree defers while a job runs).
+   - FIX: dead ZIP job machinery removed: uSeq/g_uZipExtractSeq could never
+     differ (only one job may run; the sequence only moves when it starts) and
+     ZipExtractJob::bOOM was assigned but never read.
+   - PERF: one central-directory parse per ZIP row (ZipEntryStat replaces the
+     three per-row re-reads in ZipEntryName/ZipEntryIsDir/ZipEntrySize); the
+     Lister summary reuses FormatU64Locale (locale data cached once per
+     session) instead of ListerFmtNum's GetLocaleInfoW on every row; the ZIP
+     IO callback skips SetFilePointerEx when the read is already at the offset;
+     the ZIP listing reserve matches the real row width (no realloc churn).
+   - CHG: PgUp/PgDn in the ZIP list page by the real page height (ListerPageRows),
+     like the Lister, not by a fixed 20 rows.
+   - CHG: Lister/ZIP row focus share TvFocusRow; ZipStartExtract builds the
+     member path with ListerJoinPath; the ZIP extension tables are de-duplicated
+     (4MoreZip: ZipExtIsArchive owns the archive set, ExtIsZip adds the
+     document containers).
+
+   Version 9.01:
+   - CHG: Lister sort keys are now F6 = Name, F7 = Size, F8 = Date (F3/F4/F5 no
+     longer collide with Find Next / Compare / Refresh). F5 only refreshes.
+   - ADD: Lister redesign: title bar line, key hints, boxed column header with
+     sort arrow, tag/folder marker columns, ISO dates, thousands separators,
+     truncated names end in an ellipsis, footer summary; theme-aware colours
+     (folders/archives, tagged rows, header band, muted separators).
+   - ADD: Copy-as (C/ASM/PHP/...) limit 1 MB -> hex page size (8 MB x86 / 32 MB x64); the selection is read in place (no copy)
+     and the output buffer is sized per format (was a flat 18 chars per byte).
+   - CHG: Lister: names in one pool (entry 560 -> 40 bytes), ".." row, selection kept through sort / rescan,
+     PgUp/PgDn = one screen, Ins steps down, parent folder stays selected, one shared text prompt.
+   - ADD: Lister: F = file mask (DOS masks separated by ';', plain text matches anywhere; folders always
+     show; the mask survives folder changes and refreshes), two key-hint lines with bold keys and
+     Enter/Space Open, bold numbers in the summary line, a title glyph that really draws (U+25BA),
+     and no line-number / offset column at all (it showed hex offsets after a hex view).
+   - ADD: archives (.zip .jar .apk .cbz .nupkg .whl .wsz .zipx) are marked and
+     grouped like folders (<ZIP>), directories first, then archives, then files.
+   - ADD: .csv / .tsv files open directly in the CSV table view (turned off again
+     by opening a non-CSV file, unless the user chose CSV by hand).
+   - ADD: CSV table redesign: real field parser (quotes removed, "" unescaped),
+     coloured header row, rule line under it, vertical column separators, numeric
+     columns right-aligned, sort arrow / filter dot in the header.
+   - ADD: CSV columns act on the column under the caret: F6 sorts (asc > desc >
+     off, numeric-aware), F7 filters (case-insensitive substring, !text excludes),
+     F8 clears both. View > CSV Columns has the same commands plus
+     "First Row is Header".
 
    Version 9.00:
    - ADD: ZIP browse via miniz (static, read+inflate only; miniz.c untouched).
@@ -104,6 +174,7 @@
 #include <new>                                  // std::bad_alloc, std::nothrow
 #include <string.h>                             // memchr/memcmp: the Find Bytes scan (3.00)
 #include <stdlib.h>                             // 8.13: qsort / realloc / free (Lister)
+#include <algorithm>                            // 9.01: std::stable_sort (CSV column sort)
 #include <wchar.h>                              // wmemchr: clipboard NUL scan (3.04)
 #include <regex>
 #include <string>
@@ -384,7 +455,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"9.00"
+#define APP_VERSION L"9.03"
 
 // Posted by the load worker when the job is done; lParam = LoadJob* that the
 // UI thread adopts (and frees). WM_APP keeps it clear of system messages.
@@ -532,12 +603,10 @@ struct ZipExtractJob
     BYTE*  pBytes = nullptr;                   // extracted page (UI adopts or frees)
     DWORD  cb = 0;
     ULONGLONG cbUncomp = 0;
-    int    iDetected = VIEW_ANSI;
+    int    iDetected = 0;                      // VIEW_ANSI (the VIEW_* enum is declared further down)
     bool   bFail = false;
-    bool   bOOM = false;
     char   szErr[96] = {};
     HWND   hWnd = nullptr;
-    unsigned uSeq = 0;
     ~ZipExtractJob()
     {
         delete[] pBytes;
@@ -547,22 +616,27 @@ struct ZipExtractJob
 static ZipExtractJob* g_pZipJob = nullptr;     // non-null while extract worker runs
 static volatile LONG g_bZipExtractCancel = 0;  // ESC / close / replace
 static bool g_bZipFreePending = false;         // ZipFree deferred until worker exits
-static unsigned g_uZipExtractSeq = 0;
 int g_iListerSort = 0;                         // 0=name, 1=size, 2=date
 bool g_bListerSortDesc = false;                // false=ascending, true=descending
-enum { LISTER_HDR_LINES = 6 };                 // fixed header lines before the first entry
-struct ListerEntry
+enum { LISTER_HDR_LINES = 5 };                 // fixed header lines before the first entry (title, 2 key lines, column header, rule)
+struct ListerEntry                             // 9.01: 40 bytes (was 560): the names live in one pool
 {
-    WCHAR name[MAX_PATH];
-    ULONGLONG size;
-    FILETIME ft;
+    DWORD nameOff;                             // offset of the NUL-terminated name in g_listerPool
     bool isDir;
     bool tagged;                               // 9.00: Ins / search-tag
+    bool isZip;                                // 9.01: archive by extension, marked like a folder
+    bool isUp;                                 // 9.01: the ".." row (parent folder), always first
+    ULONGLONG size;
+    FILETIME ft;
 };
+static std::vector<WCHAR> g_listerPool;        // every entry name, back to back
+static inline const WCHAR* LName(const ListerEntry& e) { return g_listerPool.data() + e.nameOff; }
 static ListerEntry* g_pLister = nullptr;
 static int g_cLister = 0;
 static int g_cListerCap = 0;
 static WCHAR g_szListerTagPat[128] = {};        // last "tag matching" pattern
+static WCHAR g_szListerMask[96] = {};           // 9.01: F = file mask ("*.cpp;*.h"); empty = every file. Folders always show
+static int   g_cListerHidden = 0;               // files the mask hid in the current folder
 
 // 6.22: the per-file position record of [Positions] (defined early: ApplyLoadResult
 // builds one and the prototype of PosLookup references the type).
@@ -596,6 +670,30 @@ static WCHAR g_szRxCached[128];
 static bool g_bRxCachedCase = false;
 static bool g_bRxCachedValid = false;
 bool g_bCsvMode = false;                        // 6.00: reformat current page as aligned CSV/TSV table
+// 9.01: the parsed table behind the CSV view (sort / filter act on it and re-render)
+static std::vector<std::vector<std::wstring>> g_csvRows;   // every record; row 0 is the header when g_bCsvHeader
+static std::vector<int>  g_csvW;                           // widest cell per column (capped)
+static std::vector<char> g_csvNum;                         // column holds only numbers: right-aligned, numeric sort
+static int   g_csvNCols = 0;
+static bool  g_csvValid = false;                           // the model matches the text on screen
+static bool  g_csvCut = false;                             // the row cap stopped the table early
+static bool  g_bCsvAuto = false;                           // CSV came from the .csv/.tsv extension, not from the user
+static bool  g_bCsvHeader = true;                          // first record is the header
+static WCHAR g_csvDelim = L',';
+static int   g_csvSortCol = -1;
+static bool  g_csvSortDesc = false;
+static int   g_csvFilCol = -1;
+static WCHAR g_csvFilPat[128] = {};
+static int CsvExtKind(const WCHAR* pszPath)            // 1 = .csv, 2 = .tsv, 0 = neither
+{
+    if (pszPath == nullptr || pszPath[0] == L'\0' || pszPath[0] == L'(')
+        return 0;
+    const WCHAR* ext = PathFindExtensionW(pszPath);
+    if (ext == nullptr) return 0;
+    if (lstrcmpiW(ext, L".csv") == 0) return 1;
+    if (lstrcmpiW(ext, L".tsv") == 0) return 2;
+    return 0;
+}
 // 6.00: optional custom colors (0xFFFFFFFF = use system / built-in defaults)
 COLORREF g_clrWindow = 0xFFFFFFFF;
 COLORREF g_clrText = 0xFFFFFFFF;
@@ -856,6 +954,11 @@ static inline HBRUSH ThBrushFace(void)
 {
     if (g_bBorland) return ThBrush(RGB(0, 0, 128));
     return g_bDark ? ThBrush(RGB(45, 45, 48)) : GetSysColorBrush(COLOR_3DFACE);
+}
+static inline COLORREF ThFaceClr(void)          // 9.01: same colour as ThBrushFace (header bands)
+{
+    if (g_bBorland) return RGB(0, 0, 128);
+    return g_bDark ? RGB(45, 45, 48) : GetSysColor(COLOR_3DFACE);
 }
 static inline HBRUSH ThBrushShadow(void)
 {
@@ -1148,6 +1251,10 @@ void UpdateViewMenu(void);
 static bool CtxMenuIsInstalled(void);          // 8.13
 void ToggleContextMenu(void);                  // 8.13
 void EnterListerMode(const WCHAR* pszDir);     // 8.13 Phase 2
+static void CsvSortCmd(void);                  // 9.01: F6 in CSV mode
+static void CsvFilterCmd(void);                // 9.01: F7
+static void CsvClearCmd(void);                 // 9.01: F8
+static void CsvHeaderCmd(void);                // 9.01: View > CSV Columns > First Row is Header
 void EnterZipMode(LPCWSTR pszPath);            // 9.00: list ZIP without extracting
 static void ZipFree(void);
 static void ZipRefreshView(void);
@@ -1165,6 +1272,11 @@ static void ListerFocusSel(void);              // move caret/hilite to selected 
 static void ListerMoveSel(int delta);          // arrow / page navigation
 static void ListerSort(int iSort);             // 0=name 1=size 2=date
 static void ListerRescan(void);                // 9.00: F5 / * refresh directory
+static void ListerLoadDir(const WCHAR* pszDir);  // 9.01: scan + sort, no repaint
+static void ListerMaskCmd(void);                 // 9.01: F
+static int  ListerFindName(const WCHAR* pszName);
+static void ListerSelectByName(const WCHAR* pszName);
+static int  ListerPageRows(void);                // 9.01: visible rows - 1 (PgUp / PgDn)
 static void ListerToggleTag(void);             // Ins: tag/untag selection
 static void ListerTagMatching(void);           // / : regex tag by name
 static void ListerClearTags(void);
@@ -1175,6 +1287,8 @@ static void ListerReturnFromFile(void);        // ESC from a file opened via Lis
 static void ListerFree(void);
 static int  __cdecl ListerCmp(const void* a, const void* b);  // qsort requires cdecl under /Gr
 static void ListerJoinPath(WCHAR* pszOut, size_t cchOut, const WCHAR* pszDir, const WCHAR* pszName);
+static void ListerFitField(WCHAR* dst, int width, const WCHAR* src);  // 9.02: shared with the ZIP list
+static void ListerPadLeft(WCHAR* dst, int width, const WCHAR* src);   // 9.02: shared with the ZIP list
 static void ViewSiblingFile(int delta);        // Space=+1 / Backspace=-1 next/prev file in dir
 void UpdateMenuEnable(void);                    // 7.03: grays what does not apply to the content / view on screen
 void SetView(int iNewView);
@@ -2442,19 +2556,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
         // edit and died there: Ctrl+G, the page keys, Ctrl+O/F/F3... none
         // of them ever fired while the viewer had the focus (always).
         //
-        // 8.13/9.00: Lister — F3/F4 sort; F5 refreshes (Shift+F5 = sort by date).
-        if (g_bListerMode && msg.message == WM_KEYDOWN &&
-            (msg.wParam == VK_F3 || msg.wParam == VK_F4 || msg.wParam == VK_F5) &&
-            (GetKeyState(VK_CONTROL) & 0x8000) == 0 &&
-            (GetKeyState(VK_MENU) & 0x8000) == 0)
-        {
-            const bool bShift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-            if (msg.wParam == VK_F3) ListerSort(0);
-            else if (msg.wParam == VK_F4) ListerSort(1);
-            else if (bShift) ListerSort(2);
-            else ListerRescan();
-            continue;
-        }
+        // 9.01: the Lister's F3/F4/F5 interception is gone: sorting moved to F6/F7/F8, which are
+        // ordinary accelerators (ID_CSV_SORT/FILTER/CLEAR) routed by WM_COMMAND; F5 refreshes via
+        // ID_VIEW_REFRESH.
         if ((hDlgFind == nullptr || !IsDialogMessage(hDlgFind, &msg)) && !TranslateAccelerator(hWndMain, hAccelTable, &msg))
         {
             TranslateMessage(&msg);
@@ -2682,12 +2786,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             OpenFindDialog(hWnd);
             break;
         case ID_FINDNEXT:
-            // 8.13: F3 is an accelerator — while in Lister it sorts by name
-            if (g_bListerMode) { ListerSort(0); break; }
             SearchNext(hWnd, true);
             break;
         case ID_FIND_PREV:                    // 7.04
-            if (g_bListerMode) { ListerSort(0); break; }
             SearchPrev(true);
             break;
         case ID_FIND_REGEX:
@@ -2747,12 +2848,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             CompareWithFile(hWnd);
             break;
         case ID_COMPARE_NEXT:
-            // 8.13: F4 accelerator — Lister sorts by size
-            if (g_bListerMode) { ListerSort(1); break; }
             CompareGotoHit(+1);
             break;
         case ID_COMPARE_PREV:
-            if (g_bListerMode) { ListerSort(1); break; }
             CompareGotoHit(-1);
             break;
         case ID_SEARCH_STATS:                 // 6.22
@@ -2837,7 +2935,20 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         case ID_VIEW_FREEZECOLS:
             OpenFreezeColsDialog(hWnd);
             break;
+        case ID_CSV_SORT:                     // 9.01: F6 — Lister: sort by Name; CSV table: sort by caret column
+            if (g_bListerMode) ListerSort(0); else CsvSortCmd();
+            break;
+        case ID_CSV_FILTER:                   // F7 — Lister: Size; CSV: filter by caret column
+            if (g_bListerMode) ListerSort(1); else CsvFilterCmd();
+            break;
+        case ID_CSV_CLEAR:                    // F8 — Lister: Date; CSV: clear sort + filter
+            if (g_bListerMode) ListerSort(2); else CsvClearCmd();
+            break;
+        case ID_CSV_HEADER:
+            CsvHeaderCmd();
+            break;
         case ID_VIEW_CSV:
+            g_bCsvAuto = false;                // a hand-made choice outlives the next file
             ApplyCsvMode(!g_bCsvMode);
             {
                 HMENU hBar = GetMenu(hWnd);
@@ -4777,20 +4888,30 @@ static void WatchResetBaseline(void)
 // search stopped). Hex: the dump's fixed row arithmetic. Text: the line's first
 // byte plus the byte walk of the caret's chars within the line.
 // --------------------------------------------------------------------------------------------
+// 9.03: one formula for the three "which FILE byte is the dump caret on" call
+// sites (the status bar, the whole-file find anchor, the data inspector) —
+// three copies of the same arithmetic that could only drift apart.
+static ULONGLONG HexCaretOffset(DWORD dwChar)
+{
+    const int iLine = TV_LineFromChar((int)dwChar);
+    int iLS = TV_LineIndex((iLine < 0) ? 0 : iLine);
+    if (iLS < 0) iLS = 0;
+    ULONGLONG qwOff = g_qwBase + (ULONGLONG)((iLine < 0) ? 0 : iLine) * (ULONGLONG)HexBpl() +
+        (ULONGLONG)HexByteOfCol((int)(dwChar - (DWORD)iLS));
+    if (g_cbFileTotal > 0 && qwOff >= g_cbFileTotal)
+    {
+        qwOff = g_cbFileTotal - 1;
+    }
+    return qwOff;
+}
+
 static ULONGLONG CaretFileOffset(void)
 {
     DWORD dwS = 0, dwE = 0;
     EditGetSel(dwS, dwE);
     if (iView == VIEW_HEX)
     {
-        const int iLine = TV_LineFromChar((int)dwE);
-        ULONGLONG qwOff = g_qwBase + (ULONGLONG)((iLine < 0) ? 0 : iLine) * (ULONGLONG)(HexBpl()) +
-            (ULONGLONG)HexByteOfCol((int)(dwE - (DWORD)TV_LineIndex((iLine < 0) ? 0 : iLine)));
-        if (g_cbFileTotal > 0 && qwOff >= g_cbFileTotal)
-        {
-            qwOff = g_cbFileTotal - 1;
-        }
-        return qwOff;
+        return HexCaretOffset(dwE);
     }
     ULONGLONG qwOff = 0;
     if (CharToFileOffset((int)dwE, &qwOff))
@@ -6041,14 +6162,8 @@ void ShowCharInspector(void)
     {
         // 6.24: data inspector (LE/BE integers + floats) at the caret byte;
         // CRC-32 covers the selected byte range when a multi-byte selection exists.
-        const int iLine = TV_LineFromChar((int)dwE);
         const int bpl = HexBpl();
-        ULONGLONG qwOff = g_qwBase + (ULONGLONG)((iLine < 0) ? 0 : iLine) * (ULONGLONG)bpl +
-            (ULONGLONG)HexByteOfCol((int)(dwE - (DWORD)TV_LineIndex((iLine < 0) ? 0 : iLine)));
-        if (g_cbFileTotal > 0 && qwOff >= g_cbFileTotal)
-        {
-            qwOff = g_cbFileTotal - 1;
-        }
+        const ULONGLONG qwOff = HexCaretOffset(dwE);   // 9.03: shared formula
         const DWORD cbRel = (DWORD)(qwOff - g_qwBase);
         WCHAR szHex[24], szDec[40];
         U64ToHex(szHex, qwOff);
@@ -6199,9 +6314,10 @@ void ShowCharInspector(void)
 
 // --------------------------------------------------------------------------------------------
 // 6.22: hex view > Copy as C Array / Copy as Base64 — the bytes the selection
-// covers (the first to the last selected byte), capped at 1 MB.
+// covers (the first to the last selected byte), capped at CB_HEX_MAX (the hex page size:
+// 8 MB x86 / 32 MB x64). 9.01: the bytes are read in place from the page (no copy).
 // --------------------------------------------------------------------------------------------
-static bool FxHexSelBytes(BYTE* pOut, DWORD cbOut, DWORD* pcbOut)
+static bool FxHexSelBytes(const BYTE** ppBytes, DWORD cbMax, DWORD* pcbOut)
 {
     DWORD dwS = 0, dwE = 0;
     EditGetSel(dwS, dwE);
@@ -6230,11 +6346,11 @@ static bool FxHexSelBytes(BYTE* pOut, DWORD cbOut, DWORD* pcbOut)
         return false;
     }
     const DWORD cb = (DWORD)(qwLast - qwFirst + 1);
-    if (cb > cbOut)
+    if (cb > cbMax)
     {
         return false;
     }
-    CopyMemory(pOut, pFileBytes + (DWORD)(qwFirst - g_qwBase), cb);
+    *ppBytes = pFileBytes + (DWORD)(qwFirst - g_qwBase);   // the page stays put for the whole (UI-thread) copy
     *pcbOut = cb;
     return true;
 }
@@ -6371,16 +6487,13 @@ void CopyHexAs(int iFmt)
         StatusFlash(L"Copy as array / Base64 works in the hex view.");
         return;
     }
-    BYTE* pBytes = new (std::nothrow) BYTE[1 << 20];
-    if (pBytes == nullptr)
-    {
-        return;
-    }
+    const BYTE* pBytes = nullptr;
     DWORD cb = 0;
-    if (!FxHexSelBytes(pBytes, 1 << 20, &cb) || cb == 0)
+    if (!FxHexSelBytes(&pBytes, (DWORD)CB_HEX_MAX, &cb) || cb == 0)
     {
-        delete[] pBytes;
-        StatusFlash(L"Select the bytes to copy (up to 1 MB).");
+        WCHAR szMsg[64];
+        wsprintfW(szMsg, L"Select the bytes to copy (up to %u MB).", (unsigned)((DWORD)CB_HEX_MAX >> 20));
+        StatusFlash(szMsg);
         return;
     }
     bool bOk = false;
@@ -6415,7 +6528,6 @@ void CopyHexAs(int iFmt)
             if (n > 0) bOk = ClipboardSetText(hWndMain, psz, n, false);
             delete[] psz;
         }
-        delete[] pBytes;
         static const WCHAR* kEnc[] = {
             L"Base64 copied.", L"Base64 URL-safe copied.", L"Base64 MIME copied.",
             L"Data URI copied.", L"Base32 copied.", L"Hex string copied."
@@ -6430,9 +6542,15 @@ void CopyHexAs(int iFmt)
         return;
     }
 
-    const int cchCap = (int)cb * 18 + 192;
-    WCHAR* psz = new (std::nothrow) WCHAR[(size_t)cchCap];
-    if (psz == nullptr) { delete[] pBytes; return; }
+    // worst case per byte (separator included): Kotlin "0xFF.toByte()" 15, Java "(byte)0xFF" 12, the rest <= 6;
+    // plus a row break every 16 bytes and the header / footer. Sized per format: a flat 18 chars per byte
+    // would ask 1 GB of memory for a 32 MB selection.
+    const int cchPerByte = (iFmt == COPYFMT_KOTLIN) ? 15 : (iFmt == COPYFMT_JAVA) ? 12 : 6;
+    const size_t cchCapSz = (size_t)cb * (size_t)cchPerByte + (size_t)(cb / 16 + 1) * 5 + 256;
+    if (cchCapSz > 0x7FFFFFF0u) { StatusFlash(L"The selection is too large for this format."); return; }
+    const int cchCap = (int)cchCapSz;
+    WCHAR* psz = new (std::nothrow) WCHAR[cchCapSz];
+    if (psz == nullptr) { StatusFlash(L"Not enough memory for the copy."); return; }
     int w = 0;
     if (iFmt == COPYFMT_C)
         w += wsprintfW(psz + w, L"unsigned char data[] = {\r\n");
@@ -6527,7 +6645,6 @@ void CopyHexAs(int iFmt)
     psz[w] = L'\0';
     bOk = ClipboardSetText(hWndMain, psz, w, false);
     delete[] psz;
-    delete[] pBytes;
 
     static const WCHAR* kDone[] = {
         L"C/C++ array copied.", L"ASM array copied.", L"PHP array copied.",
@@ -8611,6 +8728,21 @@ void ApplyLoadResult(LoadJob* pJob)
         else if (pFileBytes != nullptr && cbFile > 0)
         {
             g_iLastTextView = DetectTextView(pFileBytes, cbFile);
+        }
+        // 9.01: a fresh file starts with a clean table state; .csv / .tsv open as a table right away,
+        // and the table goes away again with the next non-CSV file unless the user chose it by hand.
+        g_csvValid = false;
+        g_csvSortCol = -1; g_csvSortDesc = false;
+        g_csvFilCol = -1;  g_csvFilPat[0] = L'\0';
+        if (!pJob->bStdin && !pJob->bOpenFailed && iView != VIEW_HEX && CsvExtKind(pJob->szPath) != 0)
+        {
+            g_bCsvMode = true;
+            g_bCsvAuto = true;
+        }
+        else if (g_bCsvAuto)
+        {
+            g_bCsvMode = false;
+            g_bCsvAuto = false;
         }
     }
     // The loaded file becomes "the current file": pages, refresh, tail and the
@@ -12173,10 +12305,143 @@ static void TV_DrawRun(HDC hdc, int x, int y, UINT uOptions, const RECT* prc, co
     ExtTextOutW(hdc, x, y, uOptions, prc, p, (UINT)n, nullptr);
 }
 
+// 9.01: Lister / CSV table decoration. The Lister listing and the CSV table are plain text built by
+// 4More itself, so their look is chosen by LINE NUMBER (the paint loop publishes it in s_iPaintLine) and
+// by the box-drawing separators inside the row. No per-file syntax state is involved.
+static const int SYN_LANG_DECO = 0x7F00;                // sentinel "language": never a real SynLang value
+static int s_iPaintLine = -1;                           // logical line being painted (set by TV_Paint's row loop)
+
+static inline bool TvDecoOn(void)
+{
+    return s_iPaintLine >= 0 && iView != VIEW_HEX && (g_bListerMode || (g_bCsvMode && g_csvValid));
+}
+
+static inline bool TvIsDecoSep(WCHAR c)
+{
+    return c == 0x2502 || c == 0x2500 || c == 0x253C || c == 0x2534;
+}
+
+// Text colour of a whole line; *pBand = paint the row on the "face" background (header rows).
+static COLORREF TvDecoLineColor(int iLine, COLORREF clrText, bool* pBand)
+{
+    *pBand = false;
+    if (g_bListerMode)
+    {
+        if (iLine < LISTER_HDR_LINES)
+        {
+            if (iLine == 0) return SynColor(SYN_KW);                    // title
+            if (iLine <= 2) return GutterColor();                       // key hints (the keys themselves are bold)
+            if (iLine == 3) { *pBand = true; return SynColor(SYN_KW); } // column header
+            return GutterColor();                                       // rule
+        }
+        const int i = iLine - LISTER_HDR_LINES;
+        if (g_pLister == nullptr || i >= g_cLister) return GutterColor();   // footer
+        const ListerEntry& e = g_pLister[i];
+        if (e.tagged) return SynColor(SYN_STR);
+        if (e.isDir || e.isZip) return SynColor(SYN_KW);
+        return clrText;
+    }
+    if (iLine == 0) { *pBand = true; return SynColor(SYN_KW); }         // CSV header row
+    if (iLine == 1) return GutterColor();                               // CSV rule
+    return clrText;
+}
+
+static void TV_PaintDecoRuns(HDC hdc, const WCHAR* pText, int xBase, int y, int iA, int iB,
+    COLORREF clrText, int cxClient)
+{
+    bool bBand = false;
+    const int iLine = s_iPaintLine;
+    const COLORREF clrLine = TvDecoLineColor(iLine, clrText, &bBand);
+    const COLORREF clrSep = GutterColor();
+
+    // Which characters are bold (hFontHexBold: same family and size, so the cell grid does not move):
+    //  BOLD_ALL  whole line (Lister column header, CSV header row)
+    //  BOLD_KEYS the key words of the Lister's hint lines: the first word of every segment, segments
+    //            being separated by two or more blanks ("F6 Name   F7 Size" -> F6, F7)
+    //  BOLD_NUMS the numbers of the Lister's summary line (counts, bytes, with their thousands separators)
+    enum { BOLD_NONE, BOLD_ALL, BOLD_KEYS, BOLD_NUMS } bm = BOLD_NONE;
+    if (g_bListerMode)
+    {
+        if (iLine == 3) bm = BOLD_ALL;
+        else if (iLine == 1 || iLine == 2) bm = BOLD_KEYS;
+        else if (iLine == LISTER_HDR_LINES + g_cLister + 2) bm = BOLD_NUMS;
+    }
+    else if (iLine == 0)
+        bm = BOLD_ALL;
+    int iLS = iA;                                       // line start: the key state machine needs it
+    if (bm == BOLD_KEYS || bm == BOLD_NUMS)
+    {
+        if (pText == g_tv.pText && g_tv.pLineStarts != nullptr && iLine < g_tv.cLines)
+            iLS = g_tv.pLineStarts[iLine];
+        else
+            bm = BOLD_NONE;                             // tab-expanded scratch row: no mapping to the line
+    }
+    if (hFontHexBold == nullptr) bm = BOLD_NONE;
+
+    SetBkMode(hdc, TRANSPARENT);
+    HGDIOBJ hRegular = nullptr;                         // set while the bold font is selected
+    int runStart = iA, runCls = -1;
+    int spaces = 2;                                     // BOLD_KEYS state: blanks seen since the last word
+    bool inKey = false;
+    const int iFrom = (bm == BOLD_KEYS) ? iLS : iA;
+    auto flush = [&](int from, int to, int cls)
+    {
+        const bool bBold = (cls & 2) != 0;
+        if (bBold && hRegular == nullptr)
+            hRegular = SelectObject(hdc, hFontHexBold);
+        else if (!bBold && hRegular != nullptr)
+        {
+            SelectObject(hdc, hRegular);
+            hRegular = nullptr;
+        }
+        SetTextColor(hdc, (cls & 1) ? clrSep : clrLine);
+        TV_DrawRun(hdc, xBase + (from - iA) * iHexCharW, y, 0, nullptr, pText + from, to - from, cxClient);
+    };
+    for (int i = iFrom; i < iB; i++)
+    {
+        const WCHAR c = pText[i];
+        bool bBold = false;
+        if (bm == BOLD_ALL) bBold = true;
+        else if (bm == BOLD_KEYS)
+        {
+            if (c == L' ') { inKey = false; spaces++; }
+            else
+            {
+                if (spaces >= 2) inKey = true;          // a new segment starts: its first word is the key
+                spaces = 0;
+                bBold = inKey;
+            }
+        }
+        else if (bm == BOLD_NUMS)
+        {
+            if (c >= L'0' && c <= L'9') bBold = true;
+            else if (i > iLS && i + 1 < g_tv.cch && pText[i - 1] >= L'0' && pText[i - 1] <= L'9' &&
+                     pText[i + 1] >= L'0' && pText[i + 1] <= L'9' && !IsCharAlphaW(c))
+                bBold = true;                           // the thousands separator between two digits
+        }
+        if (i < iA) continue;
+        const int cls = (TvIsDecoSep(c) ? 1 : 0) | (bBold ? 2 : 0);
+        if (cls != runCls)
+        {
+            if (runCls >= 0) flush(runStart, i, runCls);
+            runStart = i;
+            runCls = cls;
+        }
+    }
+    if (runCls >= 0) flush(runStart, iB, runCls);
+    if (hRegular != nullptr) SelectObject(hdc, hRegular);
+    SetTextColor(hdc, clrText);
+}
+
 static void TV_PaintSynRuns(HDC hdc, const WCHAR* pText, int xBase, int y, int iA, int iB,
     COLORREF clrText, int cxClient, int iLang)
 {
     if (iB <= iA) return;
+    if (iLang == SYN_LANG_DECO)
+    {
+        TV_PaintDecoRuns(hdc, pText, xBase, y, iA, iB, clrText, cxClient);
+        return;
+    }
     if (iLang <= SYN_LANG_NONE || iView == VIEW_HEX)
     {
         SetTextColor(hdc, clrText);
@@ -12215,7 +12480,15 @@ static void TV_PaintSynRuns(HDC hdc, const WCHAR* pText, int xBase, int y, int i
 static void TV_PaintChunkText(HDC hdc, const WCHAR* pText, int xBase, int y, int iPos, int iChunkEnd,
     int iSelLo, int iSelHi, HBRUSH hbrBg, COLORREF clrBg, COLORREF clrText, COLORREF clrSelBg, COLORREF clrSelTx, int cxClient)
 {
-    const int iLang = (iView != VIEW_HEX && g_iSyntaxLang > SYN_LANG_NONE && g_iSyntaxLang < SYN_LANG_COUNT) ? g_iSyntaxLang : SYN_LANG_NONE;
+    const bool bDeco = TvDecoOn();
+    const int iLang = bDeco ? SYN_LANG_DECO
+        : ((iView != VIEW_HEX && g_iSyntaxLang > SYN_LANG_NONE && g_iSyntaxLang < SYN_LANG_COUNT) ? g_iSyntaxLang : SYN_LANG_NONE);
+    if (bDeco)
+    {
+        bool bBand = false;
+        (void)TvDecoLineColor(s_iPaintLine, clrText, &bBand);
+        if (bBand) { hbrBg = ThBrushFace(); clrBg = ThFaceClr(); }   // header rows sit on a tinted band
+    }
     int x = xBase;
     if (iSelLo < iSelHi && iChunkEnd > iSelLo && iPos < iSelHi)
     {
@@ -13007,19 +13280,93 @@ static void EnsureUnicodeIni(void)
 
 // ---- remember where I was (INI [Positions]: P1 = "offset|view|cp|font|bms|path", most recent first) ----
 
+// 9.03: section-read plumbing. Every GetPrivateProfileIntW /
+// GetPrivateProfileStringW re-opens and re-reads the whole INI file; the
+// readers below paid ~40 such calls per start (LoadSettings) and up to 24 per
+// file open (PosLookup). ONE GetPrivateProfileSectionW per section, split
+// once, feeds every key; the value semantics of the per-key reads are kept.
+// (Same idea 3.06 applied to the write side.)
+struct IniLine
+{
+    const WCHAR* pszKey;
+    const WCHAR* pszVal;
+};
+
+// Splits a GetPrivateProfileSectionW buffer ("key=value\0key=value\0\0") into
+// key/value pairs. Spaces around the '=' and leading spaces of the value are
+// trimmed (what the per-key APIs did). Both pointers stay inside pSec, which
+// must outlive the returned lines.
+static int IniSplitSection(WCHAR* pSec, IniLine* aLn, int cMax)
+{
+    int n = 0;
+    for (WCHAR* p = pSec; p[0] != L'\0' && n < cMax; )
+    {
+        const size_t cchLine = lstrlenW(p);
+        // The search stays INSIDE the line: a line without '=' (a hand-edited
+        // INI can hold one) must never reach into the next line's '='.
+        WCHAR* pEq = (WCHAR*)wmemchr(p, L'=', cchLine);
+        if (pEq != nullptr)
+        {
+            while (p < pEq && p[0] == L' ') p++;              // leading spaces of the key
+            WCHAR* pKeyEnd = pEq;
+            while (pKeyEnd > p && pKeyEnd[-1] == L' ') pKeyEnd--;
+            *pKeyEnd = L'\0';
+            WCHAR* v = pEq + 1;
+            while (v[0] == L' ' || v[0] == L'\t') v++;        // leading spaces of the value
+            aLn[n].pszKey = p;
+            aLn[n].pszVal = v;
+            n++;
+        }
+        p += cchLine + 1;
+    }
+    return n;
+}
+
+static bool IniFind(const IniLine* aLn, int n, LPCWSTR pszKey, const WCHAR** ppVal)
+{
+    for (int i = 0; i < n; i++)
+    {
+        if (lstrcmpiW(aLn[i].pszKey, pszKey) == 0)
+        {
+            *ppVal = aLn[i].pszVal;
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool PosLookup(const WCHAR* pszPath, PosEntry* pE)
 {
     if (!g_bRememberPos || g_szIniPath[0] == L'\0')
     {
         return false;
     }
+    // 9.03: ONE section read instead of up to 24 per-key reads. Same order,
+    // same "first missing / empty key ends it" rule, same value cap.
+    WCHAR* pSec = new (std::nothrow) WCHAR[40000];
+    if (pSec == nullptr)
+    {
+        return false;                       // OOM: no position restore this time
+    }
+    pSec[0] = L'\0';
+    GetPrivateProfileSectionW(L"Positions", pSec, 40000, g_szIniPath);
+    IniLine aLn[32];
+    const int cLn = IniSplitSection(pSec, aLn, (int)_countof(aLn));
+    bool bOk = false;
     for (int i = 1; i <= POS_MAX; i++)
     {
-        WCHAR szKey[8], szVal[MAX_PATH + 800];
+        WCHAR szKey[8];
         wsprintfW(szKey, L"P%d", i);
-        if (GetPrivateProfileStringW(L"Positions", szKey, L"", szVal, _countof(szVal), g_szIniPath) == 0)
+        const WCHAR* pszRaw = nullptr;
+        if (!IniFind(aLn, cLn, szKey, &pszRaw))
         {
             break;                                   // the list is contiguous: the first empty key ends it
+        }
+        WCHAR szVal[MAX_PATH + 800];
+        (void)lstrcpynW(szVal, pszRaw, (int)_countof(szVal));
+        if (szVal[0] == L'\0')
+        {
+            break;                                   // an empty value ended the list before, too
         }
         // the path is the LAST field; 6.22 entries carry extras between the first bar and it
         WCHAR* pLast = wcsrchr(szVal, L'|');
@@ -13043,7 +13390,7 @@ static bool PosLookup(const WCHAR* pszPath, PosEntry* pE)
             }
             if (!ParseU64(f[0], pE->qwOff))
             {
-                return false;
+                break;                               // the entry matched but its offset is garbage: stop
             }
             // the extras (tolerant: an old entry or a hand-edited one degrades to offsets only)
             ULONGLONG q = 0;
@@ -13070,27 +13417,47 @@ static bool PosLookup(const WCHAR* pszPath, PosEntry* pE)
                     }
                 }
             }
-            return true;
+            bOk = true;
+            break;
         }
     }
-    return false;
+    delete[] pSec;
+    return bOk;
 }
 
 static void PosStore(const WCHAR* pszPath, const PosEntry* pE)
 {
     try
     {
+        // 9.03: the existing entries arrive in ONE section read (the old loop
+        // re-opened the INI up to 24 times on every save). OOM: read nothing,
+        // write nothing — the old catch kept the INI untouched too.
+        WCHAR* pSec = new (std::nothrow) WCHAR[40000];
+        if (pSec == nullptr)
+        {
+            return;
+        }
+        pSec[0] = L'\0';
+        GetPrivateProfileSectionW(L"Positions", pSec, 40000, g_szIniPath);
+        IniLine aLn[32];
+        const int cLn = IniSplitSection(pSec, aLn, (int)_countof(aLn));
         std::vector<std::wstring> v;
         for (int i = 1; i <= POS_MAX; i++)
         {
-            WCHAR szKey[8], szVal[MAX_PATH + 800];
+            WCHAR szKey[8];
             wsprintfW(szKey, L"P%d", i);
-            if (GetPrivateProfileStringW(L"Positions", szKey, L"", szVal, _countof(szVal), g_szIniPath) == 0)
+            const WCHAR* pszRaw = nullptr;
+            if (!IniFind(aLn, cLn, szKey, &pszRaw))
             {
                 break;
             }
-            v.push_back(szVal);
+            if (pszRaw[0] == L'\0')
+            {
+                break;
+            }
+            v.push_back(pszRaw);
         }
+        delete[] pSec;
         WCHAR szOff[32];
         U64ToWide(szOff, pE->qwOff);
         // the 6.22 entry: offset|view|cp|font|bm,bm,...|path
@@ -13504,6 +13871,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
 
         for (int iLine = iLine0; iLine < pState->cLines && y < yBottom; iLine++)
         {
+            s_iPaintLine = iLine;                // 9.01: Lister / CSV decoration is chosen by line
             int iLineStart = pState->pLineStarts[iLine];
             int iLE = (iLine + 1 < pState->cLines) ? pState->pLineStarts[iLine + 1] : pState->cch;
             int iDispEnd = TV_DispEnd(pState->pText, iLineStart, iLE);   // 5.9.10: one helper
@@ -13734,6 +14102,11 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                 ListerToggleTag();
                 return 0;
             }
+            if (wParam == L'f' || wParam == L'F')
+            {
+                ListerMaskCmd();
+                return 0;
+            }
             if (wParam == L'u' || wParam == L'U')
             {
                 ListerClearTags();
@@ -13757,8 +14130,8 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             {
             case VK_UP:     ListerMoveSel(-1);  return 0;
             case VK_DOWN:   ListerMoveSel(+1);  return 0;
-            case VK_PRIOR:  ListerMoveSel(-20); return 0;
-            case VK_NEXT:   ListerMoveSel(+20); return 0;
+            case VK_PRIOR:  ListerMoveSel(-ListerPageRows()); return 0;
+            case VK_NEXT:   ListerMoveSel(+ListerPageRows()); return 0;
             case VK_HOME:   g_iListerSel = 0; ListerFocusSel(); return 0;
             case VK_END:
                 g_iListerSel = (g_cLister > 0) ? g_cLister - 1 : 0;
@@ -13768,12 +14141,10 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             case VK_SPACE:  ListerOpenSelected(); return 0;  // Space also opens (LIST.COM style)
             case VK_BACK:   ListerGoParent(); return 0;
             case VK_INSERT: ListerToggleTag(); return 0;
-            case VK_F3:     ListerSort(0); return 0;
-            case VK_F4:     ListerSort(1); return 0;
-            case VK_F5:
-                if (bShift) ListerSort(2);
-                else ListerRescan();
-                return 0;
+            case VK_F5:     ListerRescan(); return 0;
+            case VK_F6:     ListerSort(0); return 0;   // normally eaten by the accelerator table
+            case VK_F7:     ListerSort(1); return 0;
+            case VK_F8:     ListerSort(2); return 0;
             case VK_ESCAPE:
                 // Lister respects "ESC to Exit". If off, ESC does nothing here.
                 if (g_bEscExit)
@@ -13790,8 +14161,8 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             {
             case VK_UP:     ZipMoveSel(-1);  return 0;
             case VK_DOWN:   ZipMoveSel(+1);  return 0;
-            case VK_PRIOR:  ZipMoveSel(-20); return 0;
-            case VK_NEXT:   ZipMoveSel(+20); return 0;
+            case VK_PRIOR:  ZipMoveSel(-ListerPageRows()); return 0;   // 9.02: real page height (was a fixed 20)
+            case VK_NEXT:   ZipMoveSel(+ListerPageRows()); return 0;
             case VK_HOME:   g_iZipSel = 0; ZipFocusSel(); return 0;
             case VK_END:
                 g_iZipSel = (g_pZip && ZipCount(g_pZip) > 0) ? (int)ZipCount(g_pZip) - 1 : 0;
@@ -14577,6 +14948,11 @@ void UpdateMenuEnable(void)
     MenuEnableCmd(hBar, ID_VIEW_MODE_TEXT, bBytes);
     MenuEnableCmd(hBar, ID_VIEW_HEX, bBytes);
     MenuEnableCmd(hBar, ID_VIEW_CSV, bBytes);
+    MenuEnableCmd(hBar, ID_CSV_SORT, g_bCsvMode && g_csvValid);          // 9.01
+    MenuEnableCmd(hBar, ID_CSV_FILTER, g_bCsvMode && g_csvValid);
+    MenuEnableCmd(hBar, ID_CSV_CLEAR, g_bCsvMode && g_csvValid);
+    MenuEnableCmd(hBar, ID_CSV_HEADER, g_bCsvMode);
+    CheckMenuItem(hBar, ID_CSV_HEADER, MF_BYCOMMAND | (g_bCsvHeader ? MF_CHECKED : MF_UNCHECKED));
     MenuEnablePopupHolding(hBar, ID_VIEW_ANSI, bBytes && !bHex);                        // Encoding: meaningless on the hex dump
     MenuEnablePopupHolding(hBar, ID_HEX_BPL8, bContent && bHex);                        // Hex Layout: hex only
     MenuEnableCmd(hBar, ID_VIEW_NEXTPAGE, bFile && ((ULONGLONG)g_qwBase + ((cbFile < PageCapBytes()) ? cbFile : PageCapBytes())) < g_cbFileTotal);
@@ -15182,11 +15558,7 @@ void UpdateStatusBar(bool bForce)
     if (iView == VIEW_HEX)
     {
         // 6.17: the FILE offset of the byte under the caret (the dump's own line / column say nothing about the file)
-        ULONGLONG qwOff = g_qwBase + (ULONGLONG)iLine * (ULONGLONG)(HexBpl()) + (ULONGLONG)HexByteOfCol((int)(dwSelEnd - dwLineStart));
-        if (g_cbFileTotal > 0 && qwOff >= g_cbFileTotal)
-        {
-            qwOff = g_cbFileTotal - 1;
-        }
+        const ULONGLONG qwOff = HexCaretOffset(dwSelEnd);   // 9.03: shared formula
         WCHAR szHex[24], szDec[40];
         U64ToHex(szHex, qwOff);
         FormatU64Locale(szDec, _countof(szDec), qwOff);
@@ -16010,6 +16382,431 @@ void OpenFreezeColsDialog(HWND hWnd)
     }
 }
 
+// ============================================================================================
+// 9.01: CSV / TSV table. The page text is parsed ONCE into g_csvRows; sorting and filtering re-render
+// that model, so they never touch the file and never lose the original text (View > Mode > Text
+// still shows the raw page). Layout:
+//     Name      | Qty | Price        <- header row (coloured, on a band)
+//     ----------+-----+------        <- rule
+//     Apple     |   3 |  1.20        <- numeric columns are right-aligned
+// ============================================================================================
+static const int kCsvMaxRows = 5000;
+static const int kCsvMaxCols = 64;
+static const int kCsvMaxW = 64;
+
+static void CsvAddChar(std::wstring& cell, WCHAR ch)
+{
+    if (ch < 0x20) ch = L' ';                                   // tabs / newlines inside a cell become a blank
+    else if (ch == 0x2502 || ch == 0x2500 || ch == 0x253C || ch == 0x2534) ch = L'|';   // never fake a separator
+    cell += ch;
+}
+
+// RFC 4180-ish: "..." quotes protect the delimiter and line breaks, "" is a literal quote.
+static void CsvParse(const WCHAR* p, int cch, WCHAR delim)
+{
+    g_csvRows.clear();
+    g_csvCut = false;
+    int i = 0;
+    while (i < cch)
+    {
+        if ((int)g_csvRows.size() >= kCsvMaxRows) { g_csvCut = true; break; }
+        std::vector<std::wstring> row;
+        std::wstring cell;
+        bool bQuote = false;
+        for (; i < cch; i++)
+        {
+            const WCHAR ch = p[i];
+            if (ch == L'\r') continue;
+            if (bQuote)
+            {
+                if (ch == L'"')
+                {
+                    if (i + 1 < cch && p[i + 1] == L'"') { cell += L'"'; i++; }
+                    else bQuote = false;
+                }
+                else CsvAddChar(cell, ch);
+                continue;
+            }
+            if (ch == L'"') { bQuote = true; continue; }
+            if (ch == L'\n') { i++; break; }
+            if (ch == delim)
+            {
+                row.push_back(std::move(cell));
+                cell.clear();
+                continue;
+            }
+            CsvAddChar(cell, ch);
+        }
+        row.push_back(std::move(cell));
+        if (row.size() == 1 && row[0].empty()) continue;         // blank line
+        if ((int)row.size() > kCsvMaxCols) row.resize((size_t)kCsvMaxCols);
+        g_csvRows.push_back(std::move(row));
+    }
+}
+
+static bool CsvNum(const std::wstring& s, double* pv)
+{
+    const size_t n = s.size();
+    if (n == 0 || n > 40) return false;
+    WCHAR buf[48];
+    size_t k = 0;
+    for (size_t i = 0; i < n; i++)
+    {
+        WCHAR c = s[i];
+        if (c == L' ') { if (k == 0) continue; }
+        else if (c == L',' && g_csvDelim != L',') c = L'.';      // decimal comma in ';' files
+        else if (!((c >= L'0' && c <= L'9') || c == L'+' || c == L'-' || c == L'.' || c == L'e' || c == L'E'))
+            return false;                                         // also keeps wcstod from reading inf / nan / 0x..
+        buf[k++] = c;
+    }
+    while (k > 0 && buf[k - 1] == L' ') k--;
+    if (k == 0) return false;
+    buf[k] = L'\0';
+    WCHAR* pEnd = nullptr;
+    const double v = wcstod(buf, &pEnd);
+    if (pEnd == buf || *pEnd != L'\0') return false;
+    if (pv) *pv = v;
+    return true;
+}
+
+static void CsvStats(void)
+{
+    g_csvNCols = 0;
+    for (size_t r = 0; r < g_csvRows.size(); r++)
+        if ((int)g_csvRows[r].size() > g_csvNCols) g_csvNCols = (int)g_csvRows[r].size();
+    const size_t nc = (size_t)g_csvNCols;
+    g_csvW.assign(nc, 1);
+    g_csvNum.assign(nc, 0);
+    std::vector<char> any(nc, 0), notNum(nc, 0);
+    const size_t d0 = g_bCsvHeader ? 1 : 0;
+    for (size_t r = 0; r < g_csvRows.size(); r++)
+    {
+        const std::vector<std::wstring>& row = g_csvRows[r];
+        for (size_t c = 0; c < row.size(); c++)
+        {
+            int w = (int)row[c].size();
+            if (w > kCsvMaxW) w = kCsvMaxW;
+            if (w > g_csvW[c]) g_csvW[c] = w;
+            if (r >= d0 && !row[c].empty())
+            {
+                any[c] = 1;
+                if (!notNum[c] && !CsvNum(row[c], nullptr)) notNum[c] = 1;
+            }
+        }
+    }
+    for (size_t c = 0; c < nc; c++)
+        g_csvNum[c] = (any[c] && !notNum[c]) ? 1 : 0;
+}
+
+static std::wstring CsvFit(const std::wstring& s, int w)
+{
+    if ((int)s.size() <= w) return s;
+    if (w <= 1) return s.substr(0, (size_t)(w > 0 ? w : 0));
+    return s.substr(0, (size_t)(w - 1)) + L"\x2026";
+}
+
+static bool CsvContainsI(const std::wstring& hay, const WCHAR* needleLower, size_t nn)
+{
+    if (nn == 0) return true;
+    if (hay.size() < nn) return false;
+    std::wstring h = hay;
+    CharLowerBuffW(&h[0], (DWORD)h.size());
+    return h.find(needleLower, 0, nn) != std::wstring::npos;
+}
+
+// Re-render the model with the current sort / filter. iKeepLine / iKeepCol: put the caret back there
+// (line index of the new text, column index of the table); -1 = leave the caret at the top.
+static void CsvRender(int iKeepLine, int iKeepCol)
+{
+    const int nc = g_csvNCols;
+    if (nc <= 0 || g_csvRows.empty()) return;
+    const size_t d0 = g_bCsvHeader ? 1 : 0;
+
+    // filter pattern: "!text" excludes, otherwise a case-insensitive substring of the caret column's cell
+    bool bFilter = (g_csvFilCol >= 0 && g_csvFilCol < nc && g_csvFilPat[0] != L'\0');
+    bool bNeg = false;
+    WCHAR needle[128] = {};
+    size_t nn = 0;
+    if (bFilter)
+    {
+        const WCHAR* pp = g_csvFilPat;
+        if (pp[0] == L'!') { bNeg = true; pp++; }
+        lstrcpynW(needle, pp, (int)_countof(needle));
+        nn = (size_t)lstrlenW(needle);
+        if (nn == 0) bFilter = false;                           // a lone "!" filters nothing
+        else CharLowerBuffW(needle, (DWORD)nn);
+    }
+
+    std::vector<int> ord;
+    ord.reserve(g_csvRows.size());
+    static const std::wstring kEmpty;
+    for (size_t r = d0; r < g_csvRows.size(); r++)
+    {
+        if (bFilter)
+        {
+            const std::vector<std::wstring>& row = g_csvRows[r];
+            const std::wstring& cell = ((size_t)g_csvFilCol < row.size()) ? row[(size_t)g_csvFilCol] : kEmpty;
+            const bool bHit = CsvContainsI(cell, needle, nn);
+            if (bHit == bNeg) continue;
+        }
+        ord.push_back((int)r);
+    }
+
+    if (g_csvSortCol >= 0 && g_csvSortCol < nc)
+    {
+        const size_t sc = (size_t)g_csvSortCol;
+        const bool bNumCol = g_csvNum[sc] != 0;
+        const bool bDesc = g_csvSortDesc;
+        std::vector<double> key;
+        if (bNumCol)
+        {
+            key.assign(g_csvRows.size(), 0.0);
+            for (size_t k = 0; k < ord.size(); k++)
+            {
+                const std::vector<std::wstring>& row = g_csvRows[(size_t)ord[k]];
+                double v = 0;
+                if (sc < row.size()) CsvNum(row[sc], &v);
+                key[(size_t)ord[k]] = v;
+            }
+        }
+        std::stable_sort(ord.begin(), ord.end(), [&](int a, int b)
+        {
+            const std::wstring& ca = (sc < g_csvRows[(size_t)a].size()) ? g_csvRows[(size_t)a][sc] : kEmpty;
+            const std::wstring& cb = (sc < g_csvRows[(size_t)b].size()) ? g_csvRows[(size_t)b][sc] : kEmpty;
+            if (ca.empty() || cb.empty())
+                return !ca.empty() && cb.empty();               // empty cells go last in both directions
+            int r;
+            if (bNumCol)
+            {
+                const double da = key[(size_t)a], db = key[(size_t)b];
+                r = (da < db) ? -1 : (da > db) ? 1 : 0;
+            }
+            else
+                r = lstrcmpiW(ca.c_str(), cb.c_str());
+            return bDesc ? (r > 0) : (r < 0);
+        });
+    }
+
+    // header cells: name + sort arrow + filter dot
+    std::vector<std::wstring> head((size_t)nc);
+    std::vector<int> w((size_t)nc);
+    for (int c = 0; c < nc; c++)
+    {
+        std::wstring name;
+        if (g_bCsvHeader && (size_t)c < g_csvRows[0].size()) name = g_csvRows[0][(size_t)c];
+        if (name.empty())
+        {
+            WCHAR t[24];
+            wsprintfW(t, L"Col %d", c + 1);
+            name = t;
+        }
+        std::wstring suffix;
+        if (c == g_csvSortCol) suffix += g_csvSortDesc ? L" \x25BC" : L" \x25B2";
+        if (c == g_csvFilCol && bFilter) suffix += L" \x25CF";
+        head[(size_t)c] = CsvFit(name, kCsvMaxW - (int)suffix.size()) + suffix;
+        int ww = g_csvW[(size_t)c];
+        if ((int)head[(size_t)c].size() > ww) ww = (int)head[(size_t)c].size();
+        if (ww > kCsvMaxW) ww = kCsvMaxW;
+        w[(size_t)c] = ww;
+    }
+
+    std::wstring out;
+    out.reserve((ord.size() + 2) * 80);
+    auto emit = [&](const std::vector<std::wstring>& cells)
+    {
+        for (int c = 0; c < nc; c++)
+        {
+            const std::wstring s = CsvFit(((size_t)c < cells.size()) ? cells[(size_t)c] : kEmpty, w[(size_t)c]);
+            const int pad = w[(size_t)c] - (int)s.size();
+            if (g_csvNum[(size_t)c]) { out.append((size_t)pad, L' '); out += s; }
+            else { out += s; out.append((size_t)pad, L' '); }
+            if (c + 1 < nc) out += L" \x2502 ";
+        }
+        out += L"\r\n";
+    };
+    emit(head);
+    for (int c = 0; c < nc; c++)
+    {
+        out.append((size_t)w[(size_t)c], L'\x2500');
+        if (c + 1 < nc) out += L"\x2500\x253C\x2500";
+    }
+    out += L"\r\n";
+    for (size_t k = 0; k < ord.size(); k++)
+        emit(g_csvRows[(size_t)ord[k]]);
+
+    WCHAR* pNew = AllocViewText((DWORD)out.size());
+    if (pNew == nullptr)
+    {
+        StatusFlash(L"Not enough memory for CSV view.");
+        return;
+    }
+    memcpy(pNew, out.c_str(), out.size() * sizeof(WCHAR));
+    pNew[out.size()] = L'\0';
+    DeliverTextSafely(pNew, (int)out.size(), true, 0, nullptr, 0, 0);
+
+    if (iKeepLine >= 0 && g_tv.pLineStarts != nullptr && g_tv.cLines > 0)
+    {
+        int ln = iKeepLine;
+        if (ln > g_tv.cLines - 1) ln = g_tv.cLines - 1;
+        int off = 0;
+        for (int c = 0; c < iKeepCol && c < nc; c++) off += w[(size_t)c] + 3;
+        int pos = g_tv.pLineStarts[ln] + off;
+        if (pos > g_tv.cch) pos = g_tv.cch;
+        TV_SetSel(pos, pos);
+        TV_ScrollCaret();
+    }
+
+    WCHAR msg[300];
+    const bool bDelim = (g_csvDelim == L'\t');
+    int k = wsprintfW(msg, L"%s table: %d", bDelim ? L"TSV" : L"CSV", (int)ord.size());
+    if (bFilter || (int)ord.size() != (int)(g_csvRows.size() - d0))
+        k += wsprintfW(msg + k, L" of %d", (int)(g_csvRows.size() - d0));
+    k += wsprintfW(msg + k, L" rows");
+    if (g_csvCut) k += wsprintfW(msg + k, L" (first %d only)", kCsvMaxRows);
+    if (bFilter) k += wsprintfW(msg + k, L" | filter col %d %s \"%s\"", g_csvFilCol + 1, bNeg ? L"excludes" : L"contains", needle);
+    if (g_csvSortCol >= 0) k += wsprintfW(msg + k, L" | sorted col %d %s", g_csvSortCol + 1, g_csvSortDesc ? L"desc" : L"asc");
+    lstrcpynW(msg + k, L" | F6 sort  F7 filter  F8 clear", (int)_countof(msg) - k);
+    StatusFlash(msg);
+}
+
+// The table column under the caret (counts the column separators left of it); *pLine = the caret line.
+static int CsvCaretCol(int* pLine)
+{
+    if (g_tv.pText == nullptr || g_tv.pLineStarts == nullptr || g_tv.cLines <= 0 || g_csvNCols <= 0)
+        return -1;
+    const int iL = TV_LineFromChar(g_tv.iSelEnd);
+    if (pLine) *pLine = iL;
+    int c = 0;
+    for (int i = g_tv.pLineStarts[iL]; i < g_tv.iSelEnd && i < g_tv.cch; i++)
+        if (g_tv.pText[i] == 0x2502 || g_tv.pText[i] == 0x253C) c++;
+    if (c >= g_csvNCols) c = g_csvNCols - 1;
+    return c;
+}
+
+static bool CsvReady(void)
+{
+    if (g_bCsvMode && g_csvValid) return true;
+    StatusFlash(L"CSV columns: switch to the CSV table first (View > Mode > CSV / TSV Table).");
+    MessageBeep(MB_ICONASTERISK);
+    return false;
+}
+
+static void CsvSortCmd(void)                    // F6: asc > desc > off, on the column under the caret
+{
+    if (!CsvReady()) return;
+    int ln = 0;
+    const int c = CsvCaretCol(&ln);
+    if (c < 0) return;
+    if (g_csvSortCol == c)
+    {
+        if (!g_csvSortDesc) g_csvSortDesc = true;
+        else { g_csvSortCol = -1; g_csvSortDesc = false; }
+    }
+    else { g_csvSortCol = c; g_csvSortDesc = false; }
+    CsvRender(ln, c);
+}
+
+struct TextPromptInfo { const WCHAR* pszTitle; const WCHAR* pszLabel; const WCHAR* pszHelp; WCHAR* pszBuf; int cchBuf; };
+
+// One small text prompt on the Go To dialog's template (radios hidden, captions replaced).
+static INT_PTR CALLBACK TextPromptProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    switch (message)
+    {
+    case WM_INITDIALOG:
+    {
+        TextPromptInfo* pi = (TextPromptInfo*)lParam;
+        SetWindowLongPtrW(hDlg, DWLP_USER, (LONG_PTR)pi);
+        SetWindowTextW(hDlg, pi->pszTitle);
+        ShowWindow(GetDlgItem(hDlg, IDC_GOTO_LINE), SW_HIDE);
+        ShowWindow(GetDlgItem(hDlg, IDC_GOTO_OFFS), SW_HIDE);
+        int nStatic = 0;
+        for (HWND h = GetWindow(hDlg, GW_CHILD); h != nullptr; h = GetWindow(h, GW_HWNDNEXT))
+        {
+            WCHAR cls[16] = {};
+            GetClassNameW(h, cls, (int)_countof(cls));
+            if (lstrcmpiW(cls, L"Static") == 0)
+            {
+                if (nStatic == 0) SetWindowTextW(h, pi->pszLabel);
+                else if (nStatic == 1) SetWindowTextW(h, pi->pszHelp);
+                nStatic++;
+            }
+        }
+        SetDlgItemTextW(hDlg, IDOK, L"&OK");
+        SetDlgItemTextW(hDlg, IDC_GOTO_EDIT, pi->pszBuf);
+        SendDlgItemMessageW(hDlg, IDC_GOTO_EDIT, EM_SETSEL, 0, -1);
+        SetFocus(GetDlgItem(hDlg, IDC_GOTO_EDIT));
+        return FALSE;
+    }
+    case WM_COMMAND:
+        switch (LOWORD(wParam))
+        {
+        case IDOK:
+        {
+            TextPromptInfo* pi = (TextPromptInfo*)GetWindowLongPtrW(hDlg, DWLP_USER);
+            if (pi != nullptr)
+                GetDlgItemTextW(hDlg, IDC_GOTO_EDIT, pi->pszBuf, pi->cchBuf);
+            EndDialog(hDlg, IDOK);
+            return TRUE;
+        }
+        case IDCANCEL:
+            EndDialog(hDlg, IDCANCEL);
+            return TRUE;
+        }
+        break;
+    }
+    return FALSE;
+}
+
+static void CsvFilterCmd(void)                  // F7: filter rows by the column under the caret
+{
+    if (!CsvReady()) return;
+    int ln = 0;
+    const int c = CsvCaretCol(&ln);
+    if (c < 0) return;
+    std::wstring name;
+    if (g_bCsvHeader && (size_t)c < g_csvRows[0].size()) name = g_csvRows[0][(size_t)c];
+    if (name.empty()) { WCHAR t[24]; wsprintfW(t, L"Col %d", c + 1); name = t; }
+    name = CsvFit(name, 36);
+    WCHAR title[96];
+    wsprintfW(title, L"Filter column %d: %s", c + 1, name.c_str());
+    WCHAR buf[128] = {};
+    if (g_csvFilCol == c) lstrcpynW(buf, g_csvFilPat, (int)_countof(buf));
+    TextPromptInfo pi = { title, L"Filter:",
+        L"Rows whose cell contains the text (case-insensitive). Start with ! to exclude. Empty = remove the filter.",
+        buf, (int)_countof(buf) };
+    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_GOTO), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
+        return;
+    if (buf[0] == L'\0') { g_csvFilCol = -1; g_csvFilPat[0] = L'\0'; }
+    else { g_csvFilCol = c; lstrcpynW(g_csvFilPat, buf, (int)_countof(g_csvFilPat)); }
+    CsvRender(ln < 2 ? 2 : ln, c);
+}
+
+static void CsvClearCmd(void)                   // F8: drop sort and filter
+{
+    if (!CsvReady()) return;
+    int ln = 0;
+    const int c = CsvCaretCol(&ln);
+    g_csvSortCol = -1; g_csvSortDesc = false;
+    g_csvFilCol = -1;  g_csvFilPat[0] = L'\0';
+    CsvRender(ln, c < 0 ? 0 : c);
+}
+
+static void CsvHeaderCmd(void)                  // View > CSV Columns > First Row is Header
+{
+    g_bCsvHeader = !g_bCsvHeader;
+    if (g_bCsvMode && g_csvValid)
+    {
+        int ln = 0;
+        const int c = CsvCaretCol(&ln);
+        g_csvSortCol = -1; g_csvSortDesc = false;               // the columns' meaning changed with the header
+        g_csvFilCol = -1;  g_csvFilPat[0] = L'\0';
+        CsvStats();
+        CsvRender(ln, c < 0 ? 0 : c);
+    }
+    UpdateViewMenu();
+}
+
 void ApplyCsvMode(bool bOn)
 {
     if (bOn && iView == VIEW_HEX)
@@ -16017,6 +16814,7 @@ void ApplyCsvMode(bool bOn)
         // 6.16: CSV formats the TEXT of the page; in hex that text is the dump itself, and the table
         // came out as garbage. Go to the file's text view first, then format.
         g_bCsvMode = false;
+        g_csvValid = false;
         SetView(g_iLastTextView);
         if (iView == VIEW_HEX)
         {
@@ -16028,6 +16826,7 @@ void ApplyCsvMode(bool bOn)
     g_bCsvMode = bOn;
     if (!bOn)
     {
+        g_csvValid = false;                                     // before the rebuild: the raw page paints undecorated
         if (pFileBytes != nullptr && cbFile > 0)
             ShowViewSafely();
         UpdateViewMenu();
@@ -16036,19 +16835,28 @@ void ApplyCsvMode(bool bOn)
     if (g_tv.pText == nullptr || g_tv.cch <= 0)
     {
         g_bCsvMode = false;
+        g_csvValid = false;
         StatusFlash(L"No text to format as CSV.");
         return;
     }
     const WCHAR* pText = g_tv.pText;
     const int cch = g_tv.cch;
-    // 6.03: TAB wins when the first line has one; otherwise the more
-    // frequent of ',' and ';' (semicolon CSVs are the norm in es/de/fr locales).
+    // 6.03: TAB wins when the first line has one; otherwise the more frequent of ',' and ';'
+    // (semicolon CSVs are the norm in es/de/fr locales). 9.01: a .tsv file is always tab-separated.
     WCHAR delim = L',';
+    if (CsvExtKind(g_szCurrentFile) == 2)
+    {
+        delim = L'\t';
+    }
+    else
     {
         int cComma = 0, cSemi = 0;
         bool bTab = false;
-        for (int i = 0; i < cch && pText[i] != L'\n' && pText[i] != L'\r'; i++)
+        bool bQ = false;
+        for (int i = 0; i < cch && (bQ || (pText[i] != L'\n' && pText[i] != L'\r')); i++)
         {
+            if (pText[i] == L'"') { bQ = !bQ; continue; }
+            if (bQ) continue;
             if (pText[i] == L'\t') { bTab = true; break; }
             if (pText[i] == L',') cComma++;
             else if (pText[i] == L';') cSemi++;
@@ -16056,114 +16864,22 @@ void ApplyCsvMode(bool bOn)
         if (bTab) delim = L'\t';
         else if (cSemi > cComma) delim = L';';
     }
-    // 6.00: store field offsets into the source (no per-cell wstring allocs).
-    const int kMaxRows = 5000;
-    const int kMaxCols = 64;
-    struct Field { int i0, n; };
-    std::vector<std::vector<Field>> rows;
-    rows.reserve(256);
-    std::vector<int> widths(kMaxCols, 0);
-    int i = 0;
-    while (i < cch && (int)rows.size() < kMaxRows)
-    {
-        std::vector<Field> fields;
-        fields.reserve(8);
-        int iField = i;
-        bool bRowEnd = false;
-        bool bQuote = false;              // 6.03: a delimiter inside "..." does not split the field
-        for (; i < cch; i++)
-        {
-            const WCHAR ch = pText[i];
-            if (ch == L'\r') continue;
-            if (ch == L'"') { bQuote = !bQuote; continue; }
-            // 6.21: a newline INSIDE a quoted field is field content (RFC 4180,
-            // every Excel export with a multiline cell), not a row end. The old
-            // code cut the row mid-cell and the rest of the field started a
-            // phantom row: the whole table below it lost its alignment. The
-            // field keeps it now; the copy below renders it as a space.
-            if (ch == L'\n' && !bQuote)
-            {
-                fields.push_back(Field{ iField, i - iField });
-                i++;
-                bRowEnd = true;
-                break;
-            }
-            if (ch == delim && !bQuote)
-            {
-                fields.push_back(Field{ iField, i - iField });
-                iField = i + 1;
-                continue;
-            }
-        }
-        if (!bRowEnd)
-            fields.push_back(Field{ iField, cch - iField });
-        for (size_t c = 0; c < fields.size() && c < (size_t)kMaxCols; c++)
-        {
-            int w = 0;
-            for (int k = 0; k < fields[c].n; k++)
-            {
-                if (pText[fields[c].i0 + k] == L'\r') continue;
-                w++;
-            }
-            if (w > 64) w = 64;
-            if (w > widths[c]) widths[c] = w;
-        }
-        rows.push_back(std::move(fields));
-    }
-    const bool bRowsCut = (i < cch);    // 6.01: the row cap stopped the table before the end of the page
-    size_t cbOut = 0;
-    for (size_t r = 0; r < rows.size(); r++)
-    {
-        for (size_t c = 0; c < rows[r].size() && c < (size_t)kMaxCols; c++)
-            cbOut += (size_t)widths[c] + 1;
-        cbOut += 2;
-    }
-    std::wstring out;
-    out.reserve(cbOut + 8);
-    for (size_t r = 0; r < rows.size(); r++)
-    {
-        for (size_t c = 0; c < rows[r].size() && c < (size_t)kMaxCols; c++)
-        {
-            const Field& f = rows[r][c];
-            // Copy field bytes but drop CR (lengths/widths were counted with CR skipped below);
-            // 6.21: a newline kept inside a quoted field renders as a space — a raw one would
-            // tear the table rows the same way the old parser did.
-            int copied = 0;
-            for (int k = 0; k < f.n && copied < widths[c]; k++)
-            {
-                const WCHAR ch = pText[f.i0 + k];
-                if (ch == L'\r') continue;
-                out += (ch == L'\n') ? L' ' : ch;
-                copied++;
-            }
-            for (int pad = widths[c] - copied; pad > 0; pad--)
-                out += L' ';
-            if (c + 1 < rows[r].size() && c + 1 < (size_t)kMaxCols)
-                out += L' ';
-        }
-        out += L"\r\n";
-    }
-    WCHAR* pNew = AllocViewText((DWORD)out.size());
-    if (pNew == nullptr)
+    g_csvDelim = delim;
+    CsvParse(pText, cch, delim);                                // copies the cells: the page text is replaced below
+    if (g_csvRows.empty())
     {
         g_bCsvMode = false;
-        StatusFlash(L"Not enough memory for CSV view.");
+        g_csvValid = false;
+        StatusFlash(L"No text to format as CSV.");
         return;
     }
-    memcpy(pNew, out.c_str(), out.size() * sizeof(WCHAR));
-    pNew[out.size()] = L'\0';
-    DeliverTextSafely(pNew, (int)out.size(), true, 0, nullptr, 0, 0);
-    if (bRowsCut)
-    {
-        StatusFlash(delim == L'\t' ? L"TSV table view (first 5,000 rows only)." : L"CSV table view (first 5,000 rows only).");
-    }
-    else
-    {
-        StatusFlash(delim == L'\t' ? L"TSV table view." : L"CSV table view.");
-    }
+    CsvStats();
+    if (g_csvSortCol >= g_csvNCols) { g_csvSortCol = -1; g_csvSortDesc = false; }
+    if (g_csvFilCol >= g_csvNCols) { g_csvFilCol = -1; g_csvFilPat[0] = L'\0'; }
+    g_csvValid = true;
+    CsvRender(-1, -1);
     UpdateViewMenu();
 }
-
 
 
 
@@ -18322,6 +19038,10 @@ int GutterWidth(void)
     {
         return(0);
     }
+    if (g_bListerMode)
+    {
+        return(0);                              // 9.01: the Lister never has a line-number / offset column
+    }
     if (iView == VIEW_HEX)
     {
         // 3.00: as many digits as the LAST offset of the page really
@@ -18364,7 +19084,7 @@ int GutterWidth(void)
 // from the first visible one. -1 = the point is not on a labelled row of the column.
 static int GutterLineAt(int x, int y)
 {
-    if (hEdit == nullptr || cbFile == 0 || iHexLineH <= 0 || g_tv.pText == nullptr || g_tv.cLines <= 0)
+    if (hEdit == nullptr || cbFile == 0 || iHexLineH <= 0 || g_tv.pText == nullptr || g_tv.cLines <= 0 || g_bListerMode)
     {
         return -1;
     }
@@ -18460,9 +19180,9 @@ static bool GutterClick(int x, int y, bool bShift)
 void PaintGutter(void)
 {
     bool bHex = (iView == VIEW_HEX);
-    if (hWndMain == nullptr || hEdit == nullptr || hFont == nullptr || iHexLineH <= 0)
+    if (hWndMain == nullptr || hEdit == nullptr || hFont == nullptr || iHexLineH <= 0 || g_bListerMode)
     {
-        return;
+        return;                                 // 9.01: no column in the Lister (GutterWidth is 0 there too)
     }
     // 5.9.9: hex needs only cbFile (offsets come from g_qwBase + row arithmetic),
     // not the raw bytes: pFileBytes stays null during the preview stage of a
@@ -18949,10 +19669,34 @@ static void ZipUtf8ToWide(const char* utf8, WCHAR* dst, int cchDst)
     dst[0] = 0;
     if (utf8 == nullptr || utf8[0] == 0)
         return;
-    int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, dst, cchDst);
+    // 9.02: strict UTF-8 (MB_ERR_INVALID_CHARS). Without it the conversion
+    // "succeeds" on ANY byte string (invalid sequences become U+FFFD), so the
+    // ANSI fallback below never ran and legacy ANSI/OEM member names showed
+    // replacement boxes. Genuinely invalid UTF-8 now falls through to the
+    // code page the old ZIP tools actually wrote.
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, dst, cchDst);
     if (n <= 0)
         MultiByteToWideChar(CP_ACP, 0, utf8, -1, dst, cchDst);
     dst[cchDst - 1] = 0;
+}
+
+// 9.02: one row-focus helper for both synthetic listings (ZIP list / Lister).
+// Caret on the entry line first so ScrollCaret brings it into view, then the
+// whole line selected so Highlight Current Line paints the row band.
+static void TvFocusRow(int iLine)
+{
+    if (g_tv.pLineStarts == nullptr || g_tv.cLines <= 0 || iLine < 0 || iLine >= g_tv.cLines)
+        return;
+    const int iStart = g_tv.pLineStarts[iLine];
+    int iEnd = (iLine + 1 < g_tv.cLines) ? g_tv.pLineStarts[iLine + 1] : g_tv.cch;
+    while (iEnd > iStart && (g_tv.pText[iEnd - 1] == L'\n' || g_tv.pText[iEnd - 1] == L'\r'))
+        --iEnd;
+    TV_SetSel(iStart, iStart);
+    TV_ScrollCaret();
+    g_tv.iSelStart = iStart;
+    g_tv.iSelEnd = iEnd;
+    if (hEdit != nullptr)
+        InvalidateRect(hEdit, nullptr, FALSE);
 }
 
 static void ZipFocusSel(void)
@@ -18975,16 +19719,7 @@ static void ZipFocusSel(void)
         if (iLine < ZIP_HDR_LINES)
             return;
     }
-    int iStart = g_tv.pLineStarts[iLine];
-    int iEnd = (iLine + 1 < g_tv.cLines) ? g_tv.pLineStarts[iLine + 1] : g_tv.cch;
-    while (iEnd > iStart && (g_tv.pText[iEnd - 1] == L'\n' || g_tv.pText[iEnd - 1] == L'\r'))
-        --iEnd;
-    TV_SetSel(iStart, iStart);
-    TV_ScrollCaret();
-    g_tv.iSelStart = iStart;
-    g_tv.iSelEnd = iEnd;
-    if (hEdit != nullptr)
-        InvalidateRect(hEdit, nullptr, FALSE);
+    TvFocusRow(iLine);
 }
 
 static void ZipMoveSel(int delta)
@@ -19008,40 +19743,45 @@ static void ZipRefreshView(void)
         g_bWrap = false;
         TV_SyncState();
     }
+    LayoutEdit();                // 9.02: drop the line-number / offset column left by the previous view (the Lister did this since 9.01)
     const unsigned nAll = ZipCount(g_pZip);
     // Cap UI rows: huge ZIPs (e.g. 200k entries) must not freeze the UI thread.
     const unsigned kZipListMax = 20000;
     const unsigned n = (nAll > kZipListMax) ? kZipListMax : nAll;
+    enum { kName = 52, kSize = 13 };             // name cut/padded, size right-aligned — same field rules as the Lister
     std::wstring listing;
-    listing.reserve((size_t)n * 64 + 400);
+    listing.reserve((size_t)n * (kName + kSize + 6) + 400);   // a row is exactly kName + kSize + 6 chars
     listing += L"\x25A0 ZIP archive\r\n";
     listing += g_szZipPath;
     listing += L"\r\n\r\n";
     listing += L"  Enter/Space opens a member in memory (no extract to disk). ESC closes ZIP to Lister.\r\n";
-    listing += L"  ---------------------------------------- ------------\r\n";
+    listing += L"  ";
+    listing.append(kName, L'-');
+    listing += L' ';
+    listing.append(kSize, L'-');
+    listing += L"\r\n";
 
     char nameBuf[512];
+    WCHAR nameW[512];
     for (unsigned i = 0; i < n; i++)
     {
-        ZipEntryName(g_pZip, i, nameBuf, (unsigned)sizeof(nameBuf));
-        WCHAR nameW[512];
+        // 9.02: ONE central-directory parse per row (name + dir flag + size).
+        // The old path re-read the entry three times through
+        // ZipEntryName / ZipEntryIsDir / ZipEntrySize.
+        int isDir = 0;
+        ULONGLONG cbSize = 0;
+        ZipEntryStat(g_pZip, i, nameBuf, (unsigned)sizeof(nameBuf), &isDir, &cbSize);
         ZipUtf8ToWide(nameBuf, nameW, 512);
-        const int isDir = ZipEntryIsDir(g_pZip, i);
-        WCHAR line[640];
-        WCHAR shortN[56];
-        lstrcpynW(shortN, nameW, 56);
-        // Pad name field to 52 chars for rough alignment
-        int ln = lstrlenW(shortN);
-        while (ln < 52 && ln < 55) shortN[ln++] = L' ';
-        shortN[ln] = 0;
+        WCHAR nameField[kName + 4];
+        ListerFitField(nameField, kName, nameW);         // long names cut with an ellipsis: the size column never moves
+        WCHAR sizeRaw[40], sizeField[kSize + 4];
         if (isDir)
-            wsprintfW(line, L"  %s %s\r\n", shortN, L"<DIR>");
+            lstrcpynW(sizeRaw, L"<DIR>", 40);
         else
-        {
-            WCHAR szSize[32];
-            U64ToWide(szSize, ZipEntrySize(g_pZip, i));
-            wsprintfW(line, L"  %s %s\r\n", shortN, szSize);
-        }
+            U64ToWide(sizeRaw, cbSize);
+        ListerPadLeft(sizeField, kSize, sizeRaw);        // right-aligned sizes, like the Lister
+        WCHAR line[kName + kSize + 16];
+        wsprintfW(line, L"  %s %s\r\n", nameField, sizeField);
         listing += line;
     }
     WCHAR footer[120];
@@ -19073,6 +19813,14 @@ void EnterZipMode(LPCWSTR pszPath)
 {
     if (pszPath == nullptr || pszPath[0] == L'\0')
         return;
+    if (g_pZipJob != nullptr)
+    {
+        // 9.02: never replace g_pZip under the extract worker. ZipFree defers
+        // while a job runs, so an archive opened (and assigned) here would
+        // hand the NEW archive to the old job's deferred close.
+        StatusFlash(L"Busy extracting a ZIP member — try again when it finishes.");
+        return;
+    }
     const char* err = nullptr;
     ZipArc* z = ZipOpen(pszPath, &err);
     if (z == nullptr)
@@ -19144,27 +19892,17 @@ static unsigned __stdcall ZipExtractThreadProc(void* p)
         else if (data == nullptr)
         {
             pJob->bFail = true;
-            if (err != nullptr && err[0] != 0)
-                lstrcpynA(pJob->szErr, err, 96);
-            else
-                lstrcpynA(pJob->szErr, "extract failed", 96);
-            // ZipExtract already distinguishes OOM via message text
-            if (err != nullptr && strstr(err, "out of memory") != nullptr)
-                pJob->bOOM = true;
+            lstrcpynA(pJob->szErr, (err != nullptr && err[0] != 0) ? err : "extract failed", 96);
         }
         else
         {
             pJob->pBytes = data;
             pJob->cb = (DWORD)((got > 0xFFFFFFFFu) ? 0xFFFFFFFFu : got);
             pJob->cbUncomp = (ULONGLONG)got;
-            if (InterlockedCompareExchange(&g_bZipExtractCancel, 0, 0) != 0)
-            {
-                // discard before detect
-            }
-            else
-            {
+            // Skip the view detection when a cancel is already in: the UI
+            // discards the job either way.
+            if (InterlockedCompareExchange(&g_bZipExtractCancel, 0, 0) == 0)
                 pJob->iDetected = DetectDefaultView(pJob->pBytes, pJob->cb);
-            }
         }
     }
 
@@ -19228,21 +19966,12 @@ static void ZipStartExtract(unsigned iEntry)
         if (*q == L'/')
             *q = L'\\';
     }
+    // 9.02: PathCombineW (ListerJoinPath) instead of hand-built concatenation;
+    // a member path that does not fit MAX_PATH falls back to the bare name.
     WCHAR syn[MAX_PATH];
-    syn[0] = 0;
-    {
-        const int cchArc = lstrlenW(g_szZipPath);
-        const int cchMem = lstrlenW(nameW);
-        if (cchArc > 0 && cchArc + 1 + cchMem < MAX_PATH)
-        {
-            lstrcpynW(syn, g_szZipPath, MAX_PATH);
-            syn[cchArc] = L'\\';
-            syn[cchArc + 1] = 0;
-            lstrcpynW(syn + cchArc + 1, nameW, MAX_PATH - cchArc - 1);
-        }
-        else
-            lstrcpynW(syn, nameW, MAX_PATH);
-    }
+    ListerJoinPath(syn, MAX_PATH, g_szZipPath, nameW);
+    if (syn[0] == L'\0')
+        lstrcpynW(syn, nameW, MAX_PATH);
 
     ZipExtractJob* pJob = new (std::nothrow) ZipExtractJob();
     if (pJob == nullptr)
@@ -19253,7 +19982,6 @@ static void ZipStartExtract(unsigned iEntry)
     pJob->iEntry = iEntry;
     lstrcpynW(pJob->szDisplay, syn, MAX_PATH);
     pJob->hWnd = hWndMain;
-    pJob->uSeq = ++g_uZipExtractSeq;
 
     InterlockedExchange(&g_bZipExtractCancel, 0);
     g_pZipJob = pJob;
@@ -19303,7 +20031,7 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
         return;
     }
 
-    if (bCancel || pJob->uSeq != g_uZipExtractSeq)
+    if (bCancel)
     {
         delete pJob;
         StatusFlash(L"ZIP extract cancelled.");
@@ -19492,18 +20220,7 @@ static void ZipExitToLister(void)
         return;
     }
     EnterListerMode(szDir);
-    if (szLeaf[0] != L'\0' && g_pLister != nullptr)
-    {
-        for (int i = 0; i < g_cLister; i++)
-        {
-            if (lstrcmpiW(g_pLister[i].name, szLeaf) == 0)
-            {
-                g_iListerSel = i;
-                ListerFocusSel();
-                break;
-            }
-        }
-    }
+    ListerSelectByName(szLeaf);
     StatusFlash(L"ZIP closed — back to Lister.");
 }
 
@@ -19518,6 +20235,32 @@ static void ListerFree(void)
     g_cListerCap = 0;
     g_iListerSel = 0;
     g_bListerReturn = false;
+    g_cListerHidden = 0;
+    std::vector<WCHAR>().swap(g_listerPool);   // release the name pool too
+}
+
+// index of the entry called pszName (case-insensitive), -1 if none
+static int ListerFindName(const WCHAR* pszName)
+{
+    if (pszName == nullptr || pszName[0] == L'\0') return -1;
+    for (int i = 0; i < g_cLister; i++)
+        if (lstrcmpiW(LName(g_pLister[i]), pszName) == 0) return i;
+    return -1;
+}
+
+static void ListerSelectByName(const WCHAR* pszName)
+{
+    const int i = ListerFindName(pszName);
+    if (i >= 0) { g_iListerSel = i; ListerFocusSel(); }
+}
+
+// rows a PgUp / PgDn moves: the visible rows minus one
+static int ListerPageRows(void)
+{
+    RECT rc;
+    if (g_tv.hWnd == nullptr || iHexLineH <= 0 || !GetClientRect(g_tv.hWnd, &rc)) return 20;
+    const int n = rc.bottom / iHexLineH - 1;
+    return (n < 1) ? 1 : n;
 }
 
 static void ListerJoinPath(WCHAR* pszOut, size_t cchOut, const WCHAR* pszDir, const WCHAR* pszName)
@@ -19542,57 +20285,18 @@ static int __cdecl ListerCmp(const void* a, const void* b)
 {
     const ListerEntry* ea = (const ListerEntry*)a;
     const ListerEntry* eb = (const ListerEntry*)b;
-    // Directories always stay above files regardless of sort direction
-    if (ea->isDir != eb->isDir) return ea->isDir ? -1 : 1;
-
+    // ".." first, then directories, archives, files: the groups never swap with the sort direction
+    const int ra = ea->isUp ? -1 : (ea->isDir ? 0 : (ea->isZip ? 1 : 2));
+    const int rb = eb->isUp ? -1 : (eb->isDir ? 0 : (eb->isZip ? 1 : 2));
+    if (ra != rb) return (ra < rb) ? -1 : 1;
+    if (ra < 0) return 0;
     int r = 0;
     if (g_iListerSort == 1)
-    {
-        if (ea->size < eb->size) r = -1;
-        else if (ea->size > eb->size) r = 1;
-        else r = lstrcmpiW(ea->name, eb->name);
-    }
+        r = (ea->size < eb->size) ? -1 : (ea->size > eb->size) ? 1 : 0;
     else if (g_iListerSort == 2)
-    {
         r = (int)CompareFileTime(&ea->ft, &eb->ft);
-        if (r == 0) r = lstrcmpiW(ea->name, eb->name);
-    }
-    else
-    {
-        r = lstrcmpiW(ea->name, eb->name);
-    }
+    if (r == 0) r = lstrcmpiW(LName(*ea), LName(*eb));        // ties (and the whole Name sort) by name
     return g_bListerSortDesc ? -r : r;
-}
-
-// Pad/truncate a name to exactly `width` characters (space-padded).
-static void ListerPadField(WCHAR* dst, int width, const WCHAR* src)
-{
-    int i = 0;
-    if (src != nullptr)
-    {
-        while (src[i] != L'\0' && i < width)
-        {
-            dst[i] = src[i];
-            i++;
-        }
-    }
-    while (i < width) dst[i++] = L' ';
-    dst[width] = L'\0';
-}
-
-// Right-align a decimal size into exactly `width` characters (no CRT %I64).
-static void ListerPadSize(WCHAR* dst, int width, ULONGLONG size)
-{
-    WCHAR num[32];
-    U64ToWide(num, size);
-    const int n = lstrlenW(num);
-    int pad = width - n;
-    if (pad < 0) pad = 0;
-    int i = 0;
-    while (i < pad) dst[i++] = L' ';
-    int j = 0;
-    while (j < n && i < width) dst[i++] = num[j++];
-    dst[i] = L'\0';
 }
 
 // Place caret + full-line selection so Highlight Current Line and the
@@ -19608,23 +20312,7 @@ static void ListerFocusSel(void)
     }
     if (g_iListerSel < 0) g_iListerSel = 0;
     if (g_iListerSel >= g_cLister) g_iListerSel = g_cLister - 1;
-
-    const int iLine = LISTER_HDR_LINES + g_iListerSel;
-    if (iLine < 0 || iLine >= g_tv.cLines) return;
-
-    int iStart = g_tv.pLineStarts[iLine];
-    int iEnd = (iLine + 1 < g_tv.cLines) ? g_tv.pLineStarts[iLine + 1] : g_tv.cch;
-    while (iEnd > iStart && (g_tv.pText[iEnd - 1] == L'\n' || g_tv.pText[iEnd - 1] == L'\r'))
-        --iEnd;
-
-    // Caret on the entry line first so ScrollCaret brings it into view,
-    // then expand the selection to the whole line for the highlight band.
-    TV_SetSel(iStart, iStart);
-    TV_ScrollCaret();
-    g_tv.iSelStart = iStart;
-    g_tv.iSelEnd = iEnd;
-    if (hEdit != nullptr)
-        InvalidateRect(hEdit, nullptr, FALSE);
+    TvFocusRow(LISTER_HDR_LINES + g_iListerSel);   // 9.02: shared with the ZIP list
 }
 
 static void ListerMoveSel(int delta)
@@ -19633,87 +20321,125 @@ static void ListerMoveSel(int delta)
     int n = g_iListerSel + delta;
     if (n < 0) n = 0;
     if (n >= g_cLister) n = g_cLister - 1;
-    if (n == g_iListerSel)
-    {
-        // Still force scroll when hammering Down at the bottom / top
-        ListerFocusSel();
-        return;
-    }
     g_iListerSel = n;
-    ListerFocusSel();
+    ListerFocusSel();                                          // also re-scrolls when hammering at an end
 }
 
 static void ListerSort(int iSort)
 {
     if (!g_bListerMode || g_pLister == nullptr || g_cLister <= 0) return;
     if (g_iListerSort == iSort)
-        g_bListerSortDesc = !g_bListerSortDesc;   // same column → toggle direction
+        g_bListerSortDesc = !g_bListerSortDesc;   // same column: toggle direction
     else
     {
         g_iListerSort = iSort;
-        g_bListerSortDesc = false;                // new column → ascending
+        g_bListerSortDesc = false;                // new column: ascending
     }
+    WCHAR szKeep[MAX_PATH] = {};                  // the selection follows its entry through the sort
+    if (g_iListerSel >= 0 && g_iListerSel < g_cLister)
+        lstrcpynW(szKeep, LName(g_pLister[g_iListerSel]), MAX_PATH);
     if (g_cLister > 1)
         qsort(g_pLister, (size_t)g_cLister, sizeof(ListerEntry), ListerCmp);
-    g_iListerSel = 0;
+    const int i = ListerFindName(szKeep);
+    g_iListerSel = (i >= 0) ? i : 0;
     ListerRefreshView();
+}
+
+// 9.02: ListerFmtNum is gone — FormatU64Locale (locale data cached once per
+// session, honors the locale's grouping) does the same job without calling
+// GetLocaleInfoW on every row of every repaint.
+
+// Fit src in exactly `width` cells: padded, or cut with an ellipsis when too long.
+static void ListerFitField(WCHAR* dst, int width, const WCHAR* src)
+{
+    const int n = (src != nullptr) ? lstrlenW(src) : 0;
+    int i = 0;
+    if (n > width)
+    {
+        for (; i < width - 1; i++) dst[i] = src[i];
+        dst[i++] = L'\x2026';
+    }
+    else
+    {
+        for (; i < n; i++) dst[i] = src[i];
+    }
+    while (i < width) dst[i++] = L' ';
+    dst[width] = L'\0';
+}
+
+// Right-align src in exactly `width` cells.
+static void ListerPadLeft(WCHAR* dst, int width, const WCHAR* src)
+{
+    const int n = lstrlenW(src);
+    int pad = width - n;
+    if (pad < 0) pad = 0;
+    int i = 0;
+    while (i < pad) dst[i++] = L' ';
+    for (int j = 0; j < n && i < width; j++) dst[i++] = src[j];
+    dst[i] = L'\0';
+}
+
+static void ListerRule(std::wstring& out, int nName, int nSize, int nDate, WCHAR cJoin)
+{
+    out.append((size_t)nName, L'\x2500');
+    out += L'\x2500'; out += cJoin; out += L'\x2500';        // lines up with the " | " between the columns
+    out.append((size_t)nSize, L'\x2500');
+    out += L'\x2500'; out += cJoin; out += L'\x2500';
+    out.append((size_t)nDate, L'\x2500');
 }
 
 static void ListerRefreshView(void)
 {
-    // Fixed 6-line header (LISTER_HDR_LINES). Keep in sync with the enum.
-    // Disable wrap so columns stay aligned and Page/Arrow scrolling is 1:1.
+    // Fixed header (LISTER_HDR_LINES = 5: title, two key lines, column header, rule). Keep in sync with the enum
+    // and with TvDecoLineColor (header colours are chosen by line number).
+    // Wrap off so the columns stay aligned and arrow / page scrolling is 1:1.
     if (g_bWrap)
     {
         g_bWrap = false;
         TV_SyncState();
     }
+    LayoutEdit();                                // 9.01: drop the line-number / offset column left by the previous view
+    enum { kName = 44, kSize = 15, kDate = 16, kPrefix = 5 };
+    const WCHAR arrow = g_bListerSortDesc ? L'\x25BC' : L'\x25B2';  // down / up triangle
 
-    const WCHAR arrow = g_bListerSortDesc ? L'\x25BC' : L'\x25B2';  // ▼ / ▲
-    WCHAR hdrName[48], hdrSize[20], hdrDate[24];
-    // Mark the active sort column with ▲/▼
-    if (g_iListerSort == 0)
-        wsprintfW(hdrName, L"Name %c", arrow);
-    else
-        lstrcpynW(hdrName, L"Name", 48);
-    if (g_iListerSort == 1)
-        wsprintfW(hdrSize, L"Size %c", arrow);
-    else
-        lstrcpynW(hdrSize, L"Size", 20);
-    if (g_iListerSort == 2)
-        wsprintfW(hdrDate, L"Date %c", arrow);
-    else
-        lstrcpynW(hdrDate, L"Date", 24);
+    WCHAR hdrName[24], hdrSize[24], hdrDate[24];
+    if (g_iListerSort == 0) wsprintfW(hdrName, L"Name %c", arrow); else lstrcpynW(hdrName, L"Name", 24);
+    if (g_iListerSort == 1) wsprintfW(hdrSize, L"Size %c", arrow); else lstrcpynW(hdrSize, L"Size", 24);
+    if (g_iListerSort == 2) wsprintfW(hdrDate, L"Modified %c", arrow); else lstrcpynW(hdrDate, L"Modified", 24);
 
     std::wstring listing;
-    listing.reserve((size_t)g_cLister * 80 + 400);
+    listing.reserve((size_t)g_cLister * 96 + 600);
 
-    listing += L"\x25A0 Directory of ";
+    // 0: title
+    listing += L" \x25BA ";                              // U+25BA is in every Windows monospace font (U+25A3 drew a tofu box)
     listing += g_szListerDir;
-    listing += L"\r\n";                                                      // 0
-    listing += L"\r\n";                                                      // 1
+    if (g_szListerMask[0] != L'\0')
+    {
+        listing += L"   [mask: ";
+        listing += g_szListerMask;
+        listing += L"]";
+    }
+    listing += L"\r\n";
 
-    WCHAR sortLine[192];
-    const WCHAR* col = (g_iListerSort == 1) ? L"Size" : (g_iListerSort == 2) ? L"Date" : L"Name";
-    wsprintfW(sortLine,
-        L"  Sort: %s %c  [F3=Name F4=Size Shift+F5=Date]  F5/*=Refresh  /=Tag regex  Ins/T=Tag  U=Clear  Enter=Open  ESC=%s\r\n",
-        col, arrow, g_bEscExit ? L"Exit" : L"Stay");
-    listing += sortLine;                                                     // 2
-    listing += L"\r\n";                                                      // 3
+    // 1-2: key hints (the key words are painted bold: TV_PaintDecoRuns, BOLD_KEYS)
+    listing += L"  F6 Name   F7 Size   F8 Date   F5 Refresh   F Mask   Ins Tag   / Tag regex   U Untag\r\n";
+    listing += g_bEscExit ? L"  Enter/Space Open   Bksp Parent   Home/End First/Last   PgUp/PgDn Page   ESC Exit\r\n"
+                          : L"  Enter/Space Open   Bksp Parent   Home/End First/Last   PgUp/PgDn Page   ESC Stay\r\n";
 
-    // Column header built with the same pad helpers as the rows so
-    // alignment does not depend on wsprintf field widths (limited on Win32).
-    WCHAR padName[44], padSize[16], padDate[12], padTime[10];
-    ListerPadField(padName, 40, hdrName);
-    ListerPadField(padSize, 12, hdrSize);
-    ListerPadField(padDate, 10, hdrDate);
-    ListerPadField(padTime, 8, L"Time");
-    WCHAR colHdr[128];
-    wsprintfW(colHdr, L"  %s %s %s %s\r\n", padName, padSize, padDate, padTime);
-    listing += colHdr;                                                       // 4
-    listing += L"  ---------------------------------------- ------------ ---------- --------\r\n"; // 5
+    // 3: column header (built with the same pad helpers as the rows)
+    {
+        WCHAR a[64], b[64], c[64], line[200];
+        ListerFitField(a, kName, hdrName);
+        ListerPadLeft(b, kSize, hdrSize);
+        ListerFitField(c, kDate, hdrDate);
+        wsprintfW(line, L"     %s \x2502 %s \x2502 %s\r\n", a, b, c);   // 5 blanks = kPrefix
+        listing += line;
+    }
+    // 4: rule
+    ListerRule(listing, kPrefix + kName, kSize, kDate, L'\x253C');
+    listing += L"\r\n";
 
-    int nFiles = 0, nDirs = 0;
+    int nFiles = 0, nDirs = 0, nZips = 0;
     ULONGLONG totalBytes = 0;
     for (int i = 0; i < g_cLister; i++)
     {
@@ -19723,44 +20449,57 @@ static void ListerRefreshView(void)
         FileTimeToLocalFileTime(&e.ft, &ftLocal);
         FileTimeToSystemTime(&ftLocal, &st);
 
-        WCHAR nameField[44];
-        WCHAR shown[MAX_PATH];
-        if (e.tagged)
-            wsprintfW(shown, L"*%s", e.name);
-        else
-            lstrcpynW(shown, e.name, MAX_PATH);
-        ListerPadField(nameField, 40, shown);
+        WCHAR nameField[kName + 4];
+        ListerFitField(nameField, kName, LName(e));
 
-        WCHAR line[256];
+        WCHAR sizeRaw[40], sizeField[40];
         if (e.isDir)
         {
-            wsprintfW(line, L"  %s %12s %02d/%02d/%04d %02d:%02d:%02d\r\n",
-                nameField, L"<DIR>",
-                st.wMonth, st.wDay, st.wYear, st.wHour, st.wMinute, st.wSecond);
-            nDirs++;
+            lstrcpynW(sizeRaw, L"<DIR>", 40);
+            if (!e.isUp) nDirs++;
+        }
+        else if (e.isZip)
+        {
+            lstrcpynW(sizeRaw, L"<ZIP>", 40);   // marked like a folder; the size still counts below
+            nZips++;
+            totalBytes += e.size;
         }
         else
         {
-            WCHAR sizeField[16];
-            ListerPadSize(sizeField, 12, e.size);
-            totalBytes += e.size;
-            wsprintfW(line, L"  %s %s %02d/%02d/%04d %02d:%02d:%02d\r\n",
-                nameField, sizeField,
-                st.wMonth, st.wDay, st.wYear, st.wHour, st.wMinute, st.wSecond);
+            FormatU64Locale(sizeRaw, 40, e.size);   // 9.02: was ListerFmtNum (a GetLocaleInfoW per row)
             nFiles++;
+            totalBytes += e.size;
         }
+        ListerPadLeft(sizeField, kSize, sizeRaw);
+
+        WCHAR dateField[24] = {};
+        if (!e.isUp)
+            wsprintfW(dateField, L"%04d-%02d-%02d %02d:%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+        WCHAR line[200];
+        wsprintfW(line, L" %c %c %s \x2502 %s \x2502 %s\r\n",
+            e.tagged ? L'\x25CF' : L' ',
+            (e.isDir || e.isZip) ? L'\x25B8' : L' ',
+            nameField, sizeField, dateField);
         listing += line;
     }
 
-    WCHAR szTotal[32];
-    U64ToWide(szTotal, totalBytes);
-    WCHAR footer[192];
-    const int nTag = ListerTaggedCount();
-    if (nTag > 0)
-        wsprintfW(footer, L"\r\n  %d file(s)  %s bytes    %d dir(s)    %d tagged\r\n", nFiles, szTotal, nDirs, nTag);
-    else
-        wsprintfW(footer, L"\r\n  %d file(s)  %s bytes    %d dir(s)\r\n", nFiles, szTotal, nDirs);
-    listing += footer;
+    // footer: blank, rule, summary
+    listing += L"\r\n ";
+    ListerRule(listing, kPrefix + kName - 1, kSize, kDate, L'\x2534');
+    listing += L"\r\n";
+    {
+        WCHAR szTotal[48], szFiles[48], footer[300];
+        FormatU64Locale(szTotal, 48, totalBytes);
+        FormatU64Locale(szFiles, 48, (ULONGLONG)nFiles);
+        const int nTag = ListerTaggedCount();
+        int k = wsprintfW(footer, L"  %s file(s)   %d folder(s)", szFiles, nDirs);
+        if (nZips > 0) k += wsprintfW(footer + k, L"   %d archive(s)", nZips);
+        k += wsprintfW(footer + k, L"   %s bytes", szTotal);
+        if (nTag > 0) k += wsprintfW(footer + k, L"   %d tagged", nTag);
+        if (g_cListerHidden > 0) k += wsprintfW(footer + k, L"   %d hidden by mask", g_cListerHidden);
+        lstrcpynW(footer + k, L"\r\n", (int)_countof(footer) - k);
+        listing += footer;
+    }
 
     const size_t cch = listing.size();
     WCHAR* pText = new (std::nothrow) WCHAR[cch + 1];
@@ -19773,7 +20512,7 @@ static void ListerRefreshView(void)
     if (hWndMain != nullptr)
     {
         WCHAR title[MAX_PATH + 40];
-        wsprintfW(title, L"4More — Lister: %s", g_szListerDir);
+        wsprintfW(title, L"4More \x2014 Lister: %s", g_szListerDir);
         SetWindowTextW(hWndMain, title);
     }
 }
@@ -19797,48 +20536,27 @@ static void ListerToggleTag(void)
 {
     if (!g_bListerMode || g_pLister == nullptr || g_cLister <= 0)
         return;
-    if (g_iListerSel < 0 || g_iListerSel >= g_cLister)
+    if (g_iListerSel < 0 || g_iListerSel >= g_cLister || g_pLister[g_iListerSel].isUp)
         return;
-    g_pLister[g_iListerSel].tagged = !g_pLister[g_iListerSel].tagged;
+    ListerEntry& e = g_pLister[g_iListerSel];
+    e.tagged = !e.tagged;
+    const bool bOn = e.tagged;
+    if (g_iListerSel + 1 < g_cLister) g_iListerSel++;          // like Ins in every file manager: tag, then step down
     ListerRefreshView();
-    StatusFlash(g_pLister[g_iListerSel].tagged ? L"Lister: tagged." : L"Lister: untagged.");
-}
-
-static INT_PTR CALLBACK ListerTagPromptProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
-{
-    (void)lParam;
-    switch (message)
-    {
-    case WM_INITDIALOG:
-        SetWindowTextW(hDlg, L"Tag files matching regex");
-        ShowWindow(GetDlgItem(hDlg, IDC_GOTO_LINE), SW_HIDE);
-        ShowWindow(GetDlgItem(hDlg, IDC_GOTO_OFFS), SW_HIDE);
-        SetDlgItemTextW(hDlg, IDC_GOTO_EDIT, g_szListerTagPat);
-        SendDlgItemMessageW(hDlg, IDC_GOTO_EDIT, EM_SETSEL, 0, -1);
-        SetFocus(GetDlgItem(hDlg, IDC_GOTO_EDIT));
-        return FALSE;
-    case WM_COMMAND:
-        switch (LOWORD(wParam))
-        {
-        case IDOK:
-            GetDlgItemTextW(hDlg, IDC_GOTO_EDIT, g_szListerTagPat, (int)_countof(g_szListerTagPat));
-            EndDialog(hDlg, IDOK);
-            return TRUE;
-        case IDCANCEL:
-            EndDialog(hDlg, IDCANCEL);
-            return TRUE;
-        }
-        break;
-    }
-    return FALSE;
+    StatusFlash(bOn ? L"Lister: tagged." : L"Lister: untagged.");
 }
 
 static void ListerTagMatching(void)
 {
     if (!g_bListerMode || g_pLister == nullptr || g_cLister <= 0)
         return;
-    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_GOTO), hWndMain, ListerTagPromptProc, 0) != IDOK)
+    WCHAR buf[128];
+    lstrcpynW(buf, g_szListerTagPat, (int)_countof(buf));
+    TextPromptInfo pi = { L"Tag files matching regex", L"Regex:",
+        L"Regular expression (ECMAScript, case-insensitive) searched in each name, e.g. \\.(c|h)$", buf, (int)_countof(buf) };
+    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_GOTO), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
         return;
+    lstrcpynW(g_szListerTagPat, buf, (int)_countof(g_szListerTagPat));
     if (g_szListerTagPat[0] == 0)
     {
         StatusFlash(L"Lister: empty pattern.");
@@ -19858,9 +20576,10 @@ static void ListerTagMatching(void)
     int n = 0;
     for (int i = 0; i < g_cLister; i++)
     {
+        if (g_pLister[i].isUp) continue;
         try
         {
-            if (std::regex_search(g_pLister[i].name, re))
+            if (std::regex_search(LName(g_pLister[i]), re))
             {
                 g_pLister[i].tagged = true;
                 n++;
@@ -19876,63 +20595,78 @@ static void ListerTagMatching(void)
     StatusFlash(flash);
 }
 
+// F: file mask. DOS masks separated by ';'. A segment without wildcards matches anywhere in the name
+// ("readme" = *readme*; ".cpp" = *.cpp). Empty clears. Only files are filtered, folders always show.
+static void ListerMaskCmd(void)
+{
+    if (!g_bListerMode) return;
+    WCHAR buf[96];
+    lstrcpynW(buf, g_szListerMask, (int)_countof(buf));
+    TextPromptInfo pi = { L"Filter files by mask", L"Mask:",
+        L"DOS masks separated by ; (e.g. *.cpp;*.h). Plain text matches anywhere in the name. Empty = show all.",
+        buf, (int)_countof(buf) };
+    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_GOTO), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
+        return;
+    WCHAR out[96] = {};
+    int n = 0;
+    for (WCHAR* tok = buf; tok != nullptr && *tok != L'\0'; )
+    {
+        WCHAR* semi = wcschr(tok, L';');
+        if (semi != nullptr) *semi = L'\0';
+        while (*tok == L' ') tok++;
+        int len = lstrlenW(tok);
+        while (len > 0 && tok[len - 1] == L' ') tok[--len] = L'\0';
+        if (len > 0)
+        {
+            const bool bWild = (wcspbrk(tok, L"*?") != nullptr);
+            const int need = len + (bWild ? 0 : 2) + 1;               // + "*" "*" (or "*" for .ext) + ';'
+            if (n + need + 1 < (int)_countof(out))
+            {
+                if (n > 0) out[n++] = L';';
+                if (!bWild) out[n++] = L'*';
+                for (int i = 0; i < len; i++) out[n++] = tok[i];
+                if (!bWild && tok[0] != L'.') out[n++] = L'*';
+                out[n] = L'\0';
+            }
+        }
+        tok = (semi != nullptr) ? semi + 1 : nullptr;
+    }
+    lstrcpynW(g_szListerMask, out, (int)_countof(g_szListerMask));
+    ListerRescan();
+    WCHAR flash[200];
+    if (g_szListerMask[0] != L'\0')
+        wsprintfW(flash, L"Lister: mask %s — %d file(s) hidden. F again to change, empty = show all.", g_szListerMask, g_cListerHidden);
+    else
+        wsprintfW(flash, L"Lister: mask cleared.");
+    StatusFlash(flash);
+}
+
+static bool ListerNameLess(const std::wstring& a, const std::wstring& b)
+{
+    return lstrcmpiW(a.c_str(), b.c_str()) < 0;
+}
+
 static void ListerRescan(void)
 {
     if (!g_bListerMode)
         return;
     WCHAR szSel[MAX_PATH] = {};
     if (g_iListerSel >= 0 && g_iListerSel < g_cLister)
-        lstrcpynW(szSel, g_pLister[g_iListerSel].name, MAX_PATH);
-
-    const int nOld = g_cLister;
-    WCHAR (*tags)[MAX_PATH] = nullptr;
-    int nTags = 0;
-    if (nOld > 0)
-    {
-        tags = (WCHAR (*)[MAX_PATH])malloc((size_t)nOld * sizeof(*tags));
-        if (tags != nullptr)
-        {
-            for (int i = 0; i < nOld; i++)
-            {
-                if (g_pLister[i].tagged)
-                {
-                    lstrcpynW(tags[nTags], g_pLister[i].name, MAX_PATH);
-                    nTags++;
-                }
-            }
-        }
-    }
+        lstrcpynW(szSel, LName(g_pLister[g_iListerSel]), MAX_PATH);
+    std::vector<std::wstring> tags;                            // the tags survive the rescan by name
+    for (int i = 0; i < g_cLister; i++)
+        if (g_pLister[i].tagged) tags.push_back(LName(g_pLister[i]));
+    std::sort(tags.begin(), tags.end(), ListerNameLess);
     WCHAR szDir[MAX_PATH];
     lstrcpynW(szDir, g_szListerDir, MAX_PATH);
-    EnterListerMode(szDir);
-    if (tags != nullptr)
-    {
+    ListerLoadDir(szDir);
+    if (!tags.empty())
         for (int i = 0; i < g_cLister; i++)
-        {
-            for (int j = 0; j < nTags; j++)
-            {
-                if (lstrcmpiW(g_pLister[i].name, tags[j]) == 0)
-                {
-                    g_pLister[i].tagged = true;
-                    break;
-                }
-            }
-        }
-        free(tags);
-        ListerRefreshView();
-    }
-    if (szSel[0] != 0)
-    {
-        for (int i = 0; i < g_cLister; i++)
-        {
-            if (lstrcmpiW(g_pLister[i].name, szSel) == 0)
-            {
-                g_iListerSel = i;
-                ListerFocusSel();
-                break;
-            }
-        }
-    }
+            if (std::binary_search(tags.begin(), tags.end(), std::wstring(LName(g_pLister[i])), ListerNameLess))
+                g_pLister[i].tagged = true;
+    const int iSel = ListerFindName(szSel);
+    if (iSel >= 0) g_iListerSel = iSel;
+    ListerRefreshView();
     WCHAR flash[96];
     wsprintfW(flash, L"Lister: refreshed — %d entries.", g_cLister);
     StatusFlash(flash);
@@ -19943,19 +20677,27 @@ static void ListerOpenSelected(void)
     if (!g_bListerMode || g_cLister <= 0 || g_iListerSel < 0 || g_iListerSel >= g_cLister)
         return;
     const ListerEntry& e = g_pLister[g_iListerSel];
+    if (e.isUp)
+    {
+        ListerGoParent();
+        return;
+    }
     WCHAR szPath[MAX_PATH];
-    ListerJoinPath(szPath, MAX_PATH, g_szListerDir, e.name);
+    ListerJoinPath(szPath, MAX_PATH, g_szListerDir, LName(e));
     if (e.isDir)
     {
         EnterListerMode(szPath);
+        return;
     }
-    else
+    if (g_pJob != nullptr || g_pZipJob != nullptr)
     {
-        // Keep the entry list so ESC can return to this directory
-        g_bListerReturn = true;
-        g_bListerMode = false;
-        LoadFile(szPath);
+        StatusFlash(L"Busy — try again when the load finishes.");
+        return;
     }
+    // Keep the entry list so ESC can return to this directory
+    g_bListerReturn = true;
+    g_bListerMode = false;
+    LoadFile(szPath);
 }
 
 static void ListerGoParent(void)
@@ -19963,12 +20705,15 @@ static void ListerGoParent(void)
     if (!g_bListerMode || g_szListerDir[0] == L'\0') return;
     WCHAR szParent[MAX_PATH];
     lstrcpynW(szParent, g_szListerDir, MAX_PATH);
-    if (!PathRemoveFileSpecW(szParent) || szParent[0] == L'\0')
+    if (PathIsRootW(szParent) || !PathRemoveFileSpecW(szParent) || szParent[0] == L'\0')
     {
         StatusFlash(L"Lister: already at root.");
         return;
     }
+    WCHAR szLeaf[MAX_PATH];                                    // the folder we leave stays selected in the parent
+    lstrcpynW(szLeaf, PathFindFileNameW(g_szListerDir), MAX_PATH);
     EnterListerMode(szParent);
+    ListerSelectByName(szLeaf);
 }
 
 static void ListerReturnFromFile(void)
@@ -19993,43 +20738,21 @@ static void ListerReturnFromFile(void)
     {
         g_bListerMode = true;
         g_bListerReturn = false;
+        if (g_bCsvAuto) { g_bCsvMode = false; g_bCsvAuto = false; }
+        g_csvValid = false;
         if (pFileBytes != nullptr) { delete[] pFileBytes; pFileBytes = nullptr; cbFile = 0; }
         g_szCurrentFile[0] = L'\0';
         g_cbFileTotal = 0;
         iView = VIEW_UTF16;
         g_iLastTextView = VIEW_UTF16;
-        if (szKeep[0] != L'\0')
-        {
-            for (int i = 0; i < g_cLister; i++)
-            {
-                if (lstrcmpiW(g_pLister[i].name, szKeep) == 0)
-                {
-                    g_iListerSel = i;
-                    break;
-                }
-            }
-        }
+        const int i = ListerFindName(szKeep);
+        if (i >= 0) g_iListerSel = i;
         ListerRefreshView();
         StatusFlash(L"Back to Lister.");
         return;
     }
     EnterListerMode(g_szListerDir);
-    if (szKeep[0] != L'\0')
-    {
-        for (int i = 0; i < g_cLister; i++)
-        {
-            if (lstrcmpiW(g_pLister[i].name, szKeep) == 0)
-            {
-                g_iListerSel = i;
-                ListerFocusSel();
-                break;
-            }
-        }
-    }
-    else if (g_iListerSel >= 0 && g_iListerSel < g_cLister)
-    {
-        ListerFocusSel();
-    }
+    ListerSelectByName(szKeep);
 }
 
 // Open the next (delta=+1) or previous (delta=-1) non-directory entry in the
@@ -20065,7 +20788,7 @@ static void ViewSiblingFile(int delta)
         {
             for (int i = 0; i < g_cLister; i++)
             {
-                if (!g_pLister[i].isDir && lstrcmpiW(g_pLister[i].name, leaf) == 0)
+                if (!g_pLister[i].isDir && lstrcmpiW(LName(g_pLister[i]), leaf) == 0)
                 {
                     iCur = i;
                     break;
@@ -20088,7 +20811,7 @@ static void ViewSiblingFile(int delta)
                 g_iListerSel = i;
                 g_bListerReturn = true;
                 WCHAR szPath[MAX_PATH];
-                ListerJoinPath(szPath, MAX_PATH, g_szListerDir, g_pLister[i].name);
+                ListerJoinPath(szPath, MAX_PATH, g_szListerDir, LName(g_pLister[i]));
                 LoadFile(szPath);
                 return;
             }
@@ -20186,6 +20909,94 @@ static void ViewSiblingFile(int delta)
 }
 
 
+// Append one entry (name into the pool). False on out-of-memory.
+static bool ListerAdd(const WCHAR* pszName, bool bDir, bool bUp, ULONGLONG qwSize, const FILETIME& ft)
+{
+    if (g_cLister >= g_cListerCap)
+    {
+        const int newCap = (g_cListerCap == 0) ? 256 : g_cListerCap * 2;
+        ListerEntry* p = (ListerEntry*)realloc(g_pLister, (size_t)newCap * sizeof(ListerEntry));
+        if (p == nullptr) return false;
+        g_pLister = p;
+        g_cListerCap = newCap;
+    }
+    try
+    {
+        const size_t n = (size_t)lstrlenW(pszName) + 1;
+        const DWORD off = (DWORD)g_listerPool.size();
+        g_listerPool.insert(g_listerPool.end(), pszName, pszName + n);
+        ListerEntry& e = g_pLister[g_cLister++];
+        e.nameOff = off;
+        e.isDir = bDir;
+        e.isUp = bUp;
+        e.isZip = !bDir && ZipExtIsArchive(pszName) != 0;
+        e.tagged = false;
+        e.size = qwSize;
+        e.ft = ft;
+    }
+    catch (...)
+    {
+        return false;
+    }
+    return true;
+}
+
+// Read + sort the folder (szDir is already normalized). Leaves the viewer in Lister state; the
+// caller repaints with ListerRefreshView.
+static void ListerLoadDir(const WCHAR* pszDir)
+{
+    ListerFree();
+    lstrcpynW(g_szListerDir, pszDir, MAX_PATH);
+    g_bListerMode = true;
+    g_bListerReturn = false;
+    g_iListerSel = 0;
+    if (g_bCsvAuto) { g_bCsvMode = false; g_bCsvAuto = false; }   // the table belongs to the file we left
+    g_csvValid = false;
+
+    if (pFileBytes != nullptr)
+    {
+        delete[] pFileBytes;
+        pFileBytes = nullptr;
+        cbFile = 0;
+    }
+    g_szCurrentFile[0] = L'\0';
+    g_cbFileTotal = 0;
+    iView = VIEW_UTF16;
+    g_iLastTextView = VIEW_UTF16;
+
+    try { g_listerPool.reserve(16384); } catch (...) {}
+    const FILETIME ftNone = {};
+    if (!PathIsRootW(pszDir))
+        ListerAdd(L"..", true, true, 0, ftNone);
+
+    WCHAR szMask[MAX_PATH + 4];
+    ListerJoinPath(szMask, MAX_PATH + 4, pszDir, L"*");
+    WIN32_FIND_DATAW fd = {};
+    HANDLE hFind = FindFirstFileW(szMask, &fd);
+    if (hFind != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            if (fd.cFileName[0] == L'.' &&
+                (fd.cFileName[1] == L'\0' ||
+                 (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0')))
+                continue;
+            const bool bDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            if (!bDir && g_szListerMask[0] != L'\0' && !PathMatchSpecW(fd.cFileName, g_szListerMask))
+            {
+                g_cListerHidden++;                                 // the mask only filters files
+                continue;
+            }
+            const ULONGLONG qw = bDir ? 0ULL : (((ULONGLONG)fd.nFileSizeHigh << 32) | (ULONGLONG)fd.nFileSizeLow);
+            if (!ListerAdd(fd.cFileName, bDir, false, qw, fd.ftLastWriteTime))
+                break;
+        } while (FindNextFileW(hFind, &fd));
+        FindClose(hFind);
+    }
+    if (g_cLister > 1)
+        qsort(g_pLister, (size_t)g_cLister, sizeof(ListerEntry), ListerCmp);
+}
+
 void EnterListerMode(const WCHAR* pszDir)
 {
     WCHAR szDir[MAX_PATH] = {};
@@ -20209,65 +21020,15 @@ void EnterListerMode(const WCHAR* pszDir)
     while (n > 3 && (szDir[n - 1] == L'\\' || szDir[n - 1] == L'/'))
         szDir[--n] = L'\0';
 
-    const int iPrevSel = (lstrcmpiW(szDir, g_szListerDir) == 0) ? g_iListerSel : 0;
-    ListerFree();
-    lstrcpynW(g_szListerDir, szDir, MAX_PATH);
-    g_bListerMode = true;
-    g_bListerReturn = false;
-    g_iListerSel = 0;
+    WCHAR szKeep[MAX_PATH] = {};                               // same folder again: keep the selected entry
+    if (lstrcmpiW(szDir, g_szListerDir) == 0 && g_iListerSel > 0 && g_iListerSel < g_cLister)
+        lstrcpynW(szKeep, LName(g_pLister[g_iListerSel]), MAX_PATH);
 
-    if (pFileBytes != nullptr)
-    {
-        delete[] pFileBytes;
-        pFileBytes = nullptr;
-        cbFile = 0;
-    }
-    g_szCurrentFile[0] = L'\0';
-    g_cbFileTotal = 0;
-    iView = VIEW_UTF16;
-    g_iLastTextView = VIEW_UTF16;
-
-    WCHAR szMask[MAX_PATH + 4];
-    ListerJoinPath(szMask, MAX_PATH + 4, szDir, L"*");
-
-    WIN32_FIND_DATAW fd = {};
-    HANDLE hFind = FindFirstFileW(szMask, &fd);
-    if (hFind != INVALID_HANDLE_VALUE)
-    {
-        do
-        {
-            if (fd.cFileName[0] == L'.' &&
-                (fd.cFileName[1] == L'\0' ||
-                 (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0')))
-                continue;
-
-            if (g_cLister >= g_cListerCap)
-            {
-                const int newCap = (g_cListerCap == 0) ? 256 : g_cListerCap * 2;
-                ListerEntry* p = (ListerEntry*)realloc(g_pLister, (size_t)newCap * sizeof(ListerEntry));
-                if (p == nullptr) break;
-                g_pLister = p;
-                g_cListerCap = newCap;
-            }
-            ListerEntry& e = g_pLister[g_cLister];
-            lstrcpynW(e.name, fd.cFileName, MAX_PATH);
-            e.isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-            e.size = e.isDir ? 0ULL : (((ULONGLONG)fd.nFileSizeHigh << 32) | (ULONGLONG)fd.nFileSizeLow);
-            e.ft = fd.ftLastWriteTime;
-            e.tagged = false;
-            g_cLister++;
-        } while (FindNextFileW(hFind, &fd));
-        FindClose(hFind);
-    }
-
-    if (g_cLister > 1)
-        qsort(g_pLister, (size_t)g_cLister, sizeof(ListerEntry), ListerCmp);
-
-    if (iPrevSel > 0 && iPrevSel < g_cLister)
-        g_iListerSel = iPrevSel;
-
+    ListerLoadDir(szDir);
+    const int i = ListerFindName(szKeep);
+    if (i >= 0) g_iListerSel = i;
     ListerRefreshView();
-    StatusFlash(L"Lister — Enter opens, F5/* refresh, /=tag regex, Ins tag, F3/F4 sort. Viewer: Space/Bksp=next file.");
+    StatusFlash(L"Lister — Enter opens, Bksp = parent, F6/F7/F8 sort Name/Size/Date, F5 refresh, Ins tag, / tag regex. Viewer: Space/Bksp = next file.");
 }
 
 
@@ -20656,9 +21417,48 @@ static void FreeViewText(WCHAR* psz)
 /* -------------------------------------------------------------------------------------------- */
 // Private profile helpers: the INI keeps every durable setting in plain
 // "key = value" lines, writable by hand and trivial to read back.
+// 9.03: they read the [4More] snapshot LoadSettings took with ONE
+// GetPrivateProfileSectionW call (each per-key API re-opens and re-reads the
+// whole INI file). Only LoadSettings calls these, always after the snapshot.
+static int s_cIniLines = 0;
+static const IniLine* s_pIniLines = nullptr;
+
 static long ProfileLong(LPCWSTR pszKey, long lDefault)
 {
-    return(GetPrivateProfileIntW(L"4More", pszKey, lDefault, g_szIniPath));
+    const WCHAR* v = nullptr;
+    if (s_pIniLines == nullptr || !IniFind(s_pIniLines, s_cIniLines, pszKey, &v))
+    {
+        return lDefault;
+    }
+    // GetPrivateProfileIntW semantics: optional '-' then digits; digits stop
+    // at the first other character; no digits at all = 0 (not the default).
+    while (*v == L' ' || *v == L'\t')
+    {
+        v++;
+    }
+    const bool bNeg = (*v == L'-');
+    if (bNeg)
+    {
+        v++;
+    }
+    unsigned long ul = 0;
+    int c = 0;
+    while (*v >= L'0' && *v <= L'9')
+    {
+        ul = ul * 10u + (unsigned long)(*v - L'0');
+        if (ul > 0x7FFFFFFFu)
+        {
+            ul = 0x7FFFFFFFu;
+        }
+        v++;
+        c++;
+    }
+    if (c == 0)
+    {
+        return 0;
+    }
+    const long l = (long)ul;
+    return bNeg ? -l : l;
 }
 
 
@@ -20670,8 +21470,13 @@ static long ProfileLong(LPCWSTR pszKey, long lDefault)
 // every other key is non-negative and keeps ProfileLong.
 static long ProfileCoord(LPCWSTR pszKey)
 {
+    const WCHAR* vRaw = nullptr;
+    if (s_pIniLines == nullptr || !IniFind(s_pIniLines, s_cIniLines, pszKey, &vRaw))
+    {
+        return INI_WINPOS_INVALID;              // missing key: same answer as the old default
+    }
     WCHAR sz[32];
-    GetPrivateProfileStringW(L"4More", pszKey, L"", sz, _countof(sz), g_szIniPath);
+    (void)lstrcpynW(sz, vRaw, (int)_countof(sz));
     const WCHAR* p = sz;
     while (*p == L' ')
     {
@@ -20701,8 +21506,13 @@ static long ProfileCoord(LPCWSTR pszKey)
 // start, so those colours could never survive a restart.
 static COLORREF ProfileColor(LPCWSTR pszKey)
 {
+    const WCHAR* vRaw = nullptr;
+    if (s_pIniLines == nullptr || !IniFind(s_pIniLines, s_cIniLines, pszKey, &vRaw))
+    {
+        return 0xFFFFFFFF;                      // absent: default
+    }
     WCHAR sz[16];
-    GetPrivateProfileStringW(L"4More", pszKey, L"", sz, _countof(sz), g_szIniPath);
+    (void)lstrcpynW(sz, vRaw, (int)_countof(sz));
     ULONGLONG qw = 0;
     if (sz[0] == L'\0' || !ParseU64(sz, qw) || qw > 0xFFFFFFFEull)
     {
@@ -20759,6 +21569,16 @@ void LoadSettings(void)
     {
         return;
     }
+    // 9.03: the whole [4More] section arrives in ONE read; the Profile* helpers
+    // below ask the snapshot (the old ~25 per-key calls each re-read the file).
+    // 16 K holds every key this program writes many times over; unknown or
+    // truncated junk lines simply never match a key.
+    static WCHAR s_szIniSec[16384];
+    static IniLine s_aIniLn[96];
+    s_szIniSec[0] = L'\0';
+    GetPrivateProfileSectionW(L"4More", s_szIniSec, (int)_countof(s_szIniSec), g_szIniPath);
+    s_cIniLines = IniSplitSection(s_szIniSec, s_aIniLn, (int)_countof(s_aIniLn));
+    s_pIniLines = s_aIniLn;
     // Font: the INI holds a point size; snap to the table's nearest.
     long lFont = ProfileLong(L"FontSize", 12);
     int iBest = 0;
@@ -20853,17 +21673,30 @@ void LoadSettings(void)
     }
     g_bWinMax = (ProfileLong(L"Maximized", 0) != 0);
     // Recent files: keys "1".."10"; an empty (or missing) key ends the walk.
+    // 9.03: one section read instead of up to ten per-key reads.
     g_cRecent = 0;
-    for (int i = 0; i < RECENT_MAX; i++)
     {
-        WCHAR szKey[8];
-        wsprintfW(szKey, L"%d", i + 1);
-        GetPrivateProfileStringW(L"Recent", szKey, L"", g_szRecent[i], MAX_PATH, g_szIniPath);
-        if (g_szRecent[i][0] == L'\0')
+        WCHAR szRecSec[RECENT_MAX * (MAX_PATH + 8) + 32];
+        szRecSec[0] = L'\0';
+        GetPrivateProfileSectionW(L"Recent", szRecSec, (int)_countof(szRecSec), g_szIniPath);
+        IniLine aRec[RECENT_MAX + 2];
+        const int cRec = IniSplitSection(szRecSec, aRec, (int)_countof(aRec));
+        for (int i = 0; i < RECENT_MAX; i++)
         {
-            break;
+            WCHAR szKey[8];
+            wsprintfW(szKey, L"%d", i + 1);
+            const WCHAR* v = nullptr;
+            if (!IniFind(aRec, cRec, szKey, &v))
+            {
+                break;
+            }
+            (void)lstrcpynW(g_szRecent[i], v, MAX_PATH);
+            if (g_szRecent[i][0] == L'\0')
+            {
+                break;
+            }
+            g_cRecent++;
         }
-        g_cRecent++;
     }
 }
 

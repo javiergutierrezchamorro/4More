@@ -4,8 +4,15 @@
 // callback (skip the seek when miniz reads sequentially), ZipExtIsArchive owns
 // the extension table (ExtIsZip only adds the Office/ODF/EPUB set).
 // 9.04: one shared extension-table scan (ExtInTable); the legacy accessors
-// (ZipEntryName / ZipEntryIsDir / ZipEntrySize) are thin wrappers over
+// (ZipEntryName / ZipEntryIsDir) are thin wrappers over
 // ZipEntryStat — one implementation of the central-directory parse, not four.
+// 9.05: the central directory is no longer sorted at open (4More only ever
+// addresses entries by index); ZipEntryIsDir asks miniz directly (no stat, no
+// name copy); ZipExtract reads the entry ONCE (the stat carries the dir /
+// encrypted / supported flags); the cached file position is dropped after a
+// failed I/O; names are cut on a UTF-8 boundary (lstrcpynA is DBCS-aware under
+// CJK code pages and could split UTF-8); the file is opened RANDOM_ACCESS (the
+// reader hops between the end-of-archive directory and the members).
 #include "miniz_config.h"
 #include "miniz.h"
 
@@ -36,12 +43,18 @@ static size_t ZipIoRead(void* opaque, mz_uint64 file_ofs, void* buf, size_t n)
         LARGE_INTEGER li;
         li.QuadPart = ofs;
         if (!SetFilePointerEx(z->hFile, li, NULL, FILE_BEGIN))
+        {
+            z->llPos = -1;             // 9.05: position unknown after a failed seek
             return 0;
+        }
         z->llPos = ofs;
     }
     DWORD got = 0;
     if (!ReadFile(z->hFile, buf, (DWORD)n, &got, NULL))
+    {
+        z->llPos = -1;                 // 9.05: a failed read leaves the pointer undefined: force a seek next time
         return 0;
+    }
     z->llPos += got;                   // ReadFile advanced the position by the bytes read
     return (size_t)got;
 }
@@ -123,7 +136,7 @@ ZipArc* ZipOpen(LPCWSTR pszPath, const char** pErr)
     }
     z->hFile = CreateFileW(pszPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                            NULL, OPEN_EXISTING,
-                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, NULL);
     if (z->hFile == INVALID_HANDLE_VALUE)
     {
         free(z);
@@ -141,7 +154,7 @@ ZipArc* ZipOpen(LPCWSTR pszPath, const char** pErr)
     mz_zip_zero_struct(&z->za);
     z->za.m_pRead = ZipIoRead;
     z->za.m_pIO_opaque = z;            // 9.02: the wrapper (position cache), not the bare HANDLE
-    if (!mz_zip_reader_init(&z->za, (mz_uint64)sz.QuadPart, 0))
+    if (!mz_zip_reader_init(&z->za, (mz_uint64)sz.QuadPart, MZ_ZIP_FLAG_DO_NOT_SORT_CENTRAL_DIRECTORY))
     {
         if (pErr)
         {
@@ -176,11 +189,8 @@ unsigned ZipEntryName(ZipArc* z, unsigned i, char* buf, unsigned cchBuf)
     // file_stat / truncate code (each legacy accessor kept its own).
     if (buf == NULL || cchBuf == 0)
         return 0;
-    buf[0] = 0;
-    int isDir = 0;
-    ULONGLONG cb = 0;
-    ZipEntryStat(z, i, buf, cchBuf, &isDir, &cb);
-    return (unsigned)lstrlenA(buf);
+    ZipEntryStat(z, i, buf, cchBuf, NULL, NULL);   // writes buf[0] = 0 itself on any failure
+    return (unsigned)strlen(buf);
 }
 
 // 9.02: everything a list row needs, one central-directory parse.
@@ -196,24 +206,26 @@ void ZipEntryStat(ZipArc* z, unsigned i, char* buf, unsigned cchBuf, int* pIsDir
     if (!mz_zip_reader_file_stat(&z->za, i, &st))
         return;
     if (buf != NULL && cchBuf != 0)
-        lstrcpynA(buf, st.m_filename, (int)cchBuf);
+    {
+        // 9.05: plain copy cut on a UTF-8 boundary (never mid-sequence).
+        size_t n = strlen(st.m_filename);
+        if (n > (size_t)cchBuf - 1)
+        {
+            n = (size_t)cchBuf - 1;
+            while (n > 0 && ((unsigned char)st.m_filename[n] & 0xC0) == 0x80)
+                n--;                   // back up to the lead byte of the cut sequence
+        }
+        memcpy(buf, st.m_filename, n);
+        buf[n] = 0;
+    }
     if (pIsDir) *pIsDir = st.m_is_directory ? 1 : 0;
     if (pSize) *pSize = (ULONGLONG)st.m_uncomp_size;
 }
 
 int ZipEntryIsDir(ZipArc* z, unsigned i)
 {
-    // 9.04: delegate to ZipEntryStat (one implementation of the parse).
-    int isDir = 0;
-    ZipEntryStat(z, i, NULL, 0, &isDir, NULL);
-    return isDir;
-}
-
-ULONGLONG ZipEntrySize(ZipArc* z, unsigned i)
-{
-    ULONGLONG cb = 0;
-    ZipEntryStat(z, i, NULL, 0, NULL, &cb);
-    return cb;
+    // 9.05: miniz answers from the name / attributes without a full stat.
+    return (z != NULL && mz_zip_reader_is_file_a_directory(&z->za, i)) ? 1 : 0;
 }
 
 BYTE* ZipExtract(ZipArc* z, unsigned i, size_t maxBytes, size_t* pOutSize, const char** pErr)
@@ -225,25 +237,27 @@ BYTE* ZipExtract(ZipArc* z, unsigned i, size_t maxBytes, size_t* pOutSize, const
         if (pErr) *pErr = "no archive";
         return NULL;
     }
-    if (mz_zip_reader_is_file_a_directory(&z->za, i))
-    {
-        if (pErr) *pErr = "entry is a directory";
-        return NULL;
-    }
-    if (mz_zip_reader_is_file_encrypted(&z->za, i))
-    {
-        if (pErr) *pErr = "encrypted entry (not supported)";
-        return NULL;
-    }
-    if (!mz_zip_reader_is_file_supported(&z->za, i))
-    {
-        if (pErr) *pErr = "unsupported compression method";
-        return NULL;
-    }
+    // 9.05: ONE central-directory read; the stat already carries the flags
+    // that three separate mz_zip_reader_is_file_* calls re-derived.
     mz_zip_archive_file_stat st;
     if (!mz_zip_reader_file_stat(&z->za, i, &st))
     {
         if (pErr) *pErr = "cannot read entry metadata";
+        return NULL;
+    }
+    if (st.m_is_directory)
+    {
+        if (pErr) *pErr = "entry is a directory";
+        return NULL;
+    }
+    if (st.m_is_encrypted)
+    {
+        if (pErr) *pErr = "encrypted entry (not supported)";
+        return NULL;
+    }
+    if (!st.m_is_supported)
+    {
+        if (pErr) *pErr = "unsupported compression method";
         return NULL;
     }
     if (st.m_uncomp_size > (mz_uint64)maxBytes)

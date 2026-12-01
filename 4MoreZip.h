@@ -22,13 +22,11 @@ unsigned ZipCount(ZipArc* z);
 unsigned ZipEntryName(ZipArc* z, unsigned i, char* buf, unsigned cchBuf);
 
 // 9.02: one central-directory parse for everything a list row needs (UTF-8
-// name truncated to cchBuf, directory flag, uncompressed size). Any output
-// pointer may be NULL. ZipEntryName + ZipEntryIsDir + ZipEntrySize each
-// re-read the same entry — three parses per row on the listing path.
+// name truncated to cchBuf on a UTF-8 boundary, directory flag, uncompressed
+// size). Any output pointer may be NULL.
 void    ZipEntryStat(ZipArc* z, unsigned i, char* buf, unsigned cchBuf, int* pIsDir, ULONGLONG* pSize);
 
-int     ZipEntryIsDir(ZipArc* z, unsigned i);
-ULONGLONG ZipEntrySize(ZipArc* z, unsigned i);
+int     ZipEntryIsDir(ZipArc* z, unsigned i);   // 9.05: asks miniz directly (no stat)
 
 // Extract to new[] buffer (caller delete[]). Caps uncompressed size at maxBytes.
 BYTE*   ZipExtract(ZipArc* z, unsigned i, size_t maxBytes, size_t* pOutSize, const char** pErr);

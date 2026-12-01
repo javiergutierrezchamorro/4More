@@ -1,6 +1,34 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
-   Build 9.04
+   Build 9.05
+
+   Version 9.05 (full-project review of the 9.00-9.04 ZIP / Lister / CSV code):
+   - FIX: APP_VERSION still said 9.03 while the header, the manifest and the
+     README said 9.04: Help > About lied. All of them now say 9.05.
+   - FIX: a ZIP member name may hold control characters (CR / LF / TAB are legal
+     in ZIP, never in an NTFS name). They broke the one-row-per-line listing
+     (rows split, the size column drifted, the line index no longer matched the
+     entry index so Enter opened the WRONG member). ListerFitField now shows
+     any character below U+0020 as U+00B7.
+   - FIX: the ZIP IO callback kept a stale cached file position after a failed
+     SetFilePointerEx / ReadFile; the next sequential read then skipped the
+     seek and read from the wrong offset. The cache is invalidated on failure.
+   - FIX: ZIP names were cut with lstrcpynA, which is DBCS-aware under the ANSI
+     code page (Japanese / Chinese / Korean systems) and could split a UTF-8
+     sequence; the copy is now a plain memcpy cut on a UTF-8 boundary.
+   - PERF: mz_zip_reader_init no longer sorts the central directory (4More only
+     addresses entries by index): an archive with 100 000 members opens without
+     the extra index array and the O(n log n) name sort.
+   - PERF: ZipEntryIsDir asks mz_zip_reader_is_file_a_directory (no stat, no
+     512-byte name copy): ViewSibling skipping a run of folders was one full
+     parse per folder.
+   - PERF: ZipExtract reads the central-directory entry ONCE (the stat carries
+     m_is_directory / m_is_encrypted / m_is_supported); it was four lookups.
+   - PERF: the Lister and ZIP lists build each row with appends instead of one
+     wsprintfW per row (user32's wsprintf is the slowest formatter there is and
+     a 100 000-entry folder paid it on every repaint / sort); the Lister skips
+     the time conversion of the ".." row.
+   - CHG: ZipEntrySize (no caller left) is gone from 4MoreZip.
 
    Version 9.04 (external review pass):
    - FIX: CtxMenuInstall / CtxMenuUninstall built the SendTo link path with
@@ -470,7 +498,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"9.03"
+#define APP_VERSION L"9.05"
 
 // Posted by the load worker when the job is done; lParam = LoadJob* that the
 // UI thread adopts (and frees). WM_APP keeps it clear of system messages.
@@ -19803,9 +19831,11 @@ static void ZipRefreshView(void)
         else
             U64ToWide(sizeRaw, cbSize);
         ListerPadLeft(sizeField, kSize, sizeRaw);        // right-aligned sizes, like the Lister
-        WCHAR line[kName + kSize + 16];
-        wsprintfW(line, L"  %s %s\r\n", nameField, sizeField);
-        listing += line;
+        listing.append(L"  ", 2);                          // 9.05: appends, not a wsprintfW per row
+        listing.append(nameField, kName);
+        listing += L' ';
+        listing.append(sizeField, kSize);
+        listing.append(L"\r\n", 2);
     }
     WCHAR footer[120];
     if (nAll > kZipListMax)
@@ -20376,14 +20406,16 @@ static void ListerFitField(WCHAR* dst, int width, const WCHAR* src)
 {
     const int n = (src != nullptr) ? lstrlenW(src) : 0;
     int i = 0;
+    // 9.05: a control character (a ZIP member name may hold CR / LF / TAB) would
+    // split the row; it is shown as a middle dot.
     if (n > width)
     {
-        for (; i < width - 1; i++) dst[i] = src[i];
+        for (; i < width - 1; i++) dst[i] = (src[i] < L' ') ? L'\x00B7' : src[i];
         dst[i++] = L'\x2026';
     }
     else
     {
-        for (; i < n; i++) dst[i] = src[i];
+        for (; i < n; i++) dst[i] = (src[i] < L' ') ? L'\x00B7' : src[i];
     }
     while (i < width) dst[i++] = L' ';
     dst[width] = L'\0';
@@ -20469,11 +20501,6 @@ static void ListerRefreshView(void)
     for (int i = 0; i < g_cLister; i++)
     {
         const ListerEntry& e = g_pLister[i];
-        FILETIME ftLocal = {};
-        SYSTEMTIME st = {};
-        FileTimeToLocalFileTime(&e.ft, &ftLocal);
-        FileTimeToSystemTime(&ftLocal, &st);
-
         WCHAR nameField[kName + 4];
         ListerFitField(nameField, kName, LName(e));
 
@@ -20497,15 +20524,35 @@ static void ListerRefreshView(void)
         }
         ListerPadLeft(sizeField, kSize, sizeRaw);
 
-        WCHAR dateField[24] = {};
+        // 9.05: the row is appended piece by piece (was one wsprintfW per row)
+        listing += L' ';
+        listing += e.tagged ? L'\x25CF' : L' ';
+        listing += L' ';
+        listing += (e.isDir || e.isZip) ? L'\x25B8' : L' ';
+        listing += L' ';
+        listing.append(nameField, kName);
+        listing.append(L" \x2502 ", 3);
+        listing.append(sizeField, kSize);
+        listing.append(L" \x2502 ", 3);
         if (!e.isUp)
-            wsprintfW(dateField, L"%04d-%02d-%02d %02d:%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
-        WCHAR line[200];
-        wsprintfW(line, L" %c %c %s \x2502 %s \x2502 %s\r\n",
-            e.tagged ? L'\x25CF' : L' ',
-            (e.isDir || e.isZip) ? L'\x25B8' : L' ',
-            nameField, sizeField, dateField);
-        listing += line;
+        {
+            FILETIME ftLocal = {};
+            SYSTEMTIME st = {};
+            FileTimeToLocalFileTime(&e.ft, &ftLocal);
+            FileTimeToSystemTime(&ftLocal, &st);
+            const unsigned v[5] = { st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute };
+            static const WCHAR kSep[5] = { L'-', L'-', L' ', L':', L'\0' };
+            for (int k = 0; k < 5; k++)
+            {
+                const int w = (k == 0) ? 4 : 2;
+                WCHAR d[4];
+                unsigned x = v[k];
+                for (int j = w - 1; j >= 0; j--) { d[j] = (WCHAR)(L'0' + x % 10); x /= 10; }
+                listing.append(d, (size_t)w);
+                if (kSep[k]) listing += kSep[k];
+            }
+        }
+        listing.append(L"\r\n", 2);
     }
 
     // footer: blank, rule, summary
@@ -20658,7 +20705,7 @@ static void ListerMaskCmd(void)
     }
     lstrcpynW(g_szListerMask, out, (int)_countof(g_szListerMask));
     ListerRescan();
-    WCHAR flash[200];
+    WCHAR flash[256];                                          // 9.05: 200 left 25 chars of slack for a 95-char mask
     if (g_szListerMask[0] != L'\0')
         wsprintfW(flash, L"Lister: mask %s — %d file(s) hidden. F again to change, empty = show all.", g_szListerMask, g_cListerHidden);
     else

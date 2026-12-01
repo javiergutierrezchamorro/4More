@@ -187,7 +187,7 @@ Target: `_WIN32_WINNT=0x0600` (Windows Vista). ARM64 uses the same page-size lim
 
 ```bash
 windres 4More.rc rsrc.o
-g++ -O2 -std=c++20 -municode -mwindows -D_WIN32_WINNT=0x0600 4More.cpp rsrc.o -o 4More.exe
+g++ -O2 -std=c++20 -municode -mwindows -D_WIN32_WINNT=0x0600 4More.cpp 4MoreZip.cpp miniz_build.c rsrc.o -o 4More.exe
 ```
 
 Win32, x64 and **ARM64** builds are fully supported (Visual Studio with the ARM64 toolchain installed for the latter).

@@ -3,6 +3,9 @@
 // 9.02: ZipEntryStat (one parse per list row), file-position cache in the IO
 // callback (skip the seek when miniz reads sequentially), ZipExtIsArchive owns
 // the extension table (ExtIsZip only adds the Office/ODF/EPUB set).
+// 9.04: one shared extension-table scan (ExtInTable); the legacy accessors
+// (ZipEntryName / ZipEntryIsDir / ZipEntrySize) are thin wrappers over
+// ZipEntryStat — one implementation of the central-directory parse, not four.
 #include "miniz_config.h"
 #include "miniz.h"
 
@@ -45,38 +48,40 @@ static size_t ZipIoRead(void* opaque, mz_uint64 file_ofs, void* buf, size_t n)
 
 // 9.02: the "real archive" table lives here (ZipExtIsArchive); the ZIP *open*
 // path adds only the document containers that also browse (Office / ODF / EPUB).
-int ZipExtIsArchive(LPCWSTR psz)
+// 9.04: one shared extension scan — ZipExtIsArchive and ExtIsZip repeated the
+// same null-check / PathFindExtensionW / lstrcmpiW loop for two tables.
+static const WCHAR* const kArchiveExts[] = {
+    L".zip", L".zipx", L".jar", L".apk", L".wsz", L".cbz", L".nupkg", L".whl",
+    NULL
+};
+
+static const WCHAR* const kDocExts[] = {
+    L".docx", L".xlsx", L".pptx", L".odt", L".ods", L".odp", L".epub",
+    NULL
+};
+
+static int ExtInTable(LPCWSTR psz, const WCHAR* const* kExts)
 {
     if (psz == NULL || psz[0] == L'\0')
         return 0;
     const WCHAR* dot = PathFindExtensionW(psz);
     if (dot == NULL || *dot == 0)
         return 0;
-    static const WCHAR* kExts[] = {
-        L".zip", L".zipx", L".jar", L".apk", L".wsz", L".cbz", L".nupkg", L".whl",
-        NULL
-    };
     for (int i = 0; kExts[i]; i++)
         if (lstrcmpiW(dot, kExts[i]) == 0)
             return 1;
     return 0;
 }
 
+int ZipExtIsArchive(LPCWSTR psz)
+{
+    return ExtInTable(psz, kArchiveExts);
+}
+
 static int ExtIsZip(LPCWSTR psz)
 {
-    if (psz == NULL || psz[0] == L'\0')
-        return 0;
-    const WCHAR* dot = PathFindExtensionW(psz);
-    if (dot == NULL || *dot == 0)
-        return 0;
-    static const WCHAR* kDocExts[] = {
-        L".docx", L".xlsx", L".pptx", L".odt", L".ods", L".odp", L".epub",
-        NULL
-    };
-    for (int i = 0; kDocExts[i]; i++)
-        if (lstrcmpiW(dot, kDocExts[i]) == 0)
-            return 1;
-    return ZipExtIsArchive(psz);
+    // The document containers are tested first: they are the rare case.
+    return ExtInTable(psz, kDocExts) || ExtInTable(psz, kArchiveExts);
 }
 
 int ZipLooksLikeZip(LPCWSTR pszPath)
@@ -167,15 +172,14 @@ unsigned ZipCount(ZipArc* z)
 
 unsigned ZipEntryName(ZipArc* z, unsigned i, char* buf, unsigned cchBuf)
 {
+    // 9.04: one wrapper over ZipEntryStat instead of a second copy of the
+    // file_stat / truncate code (each legacy accessor kept its own).
     if (buf == NULL || cchBuf == 0)
         return 0;
     buf[0] = 0;
-    if (z == NULL)
-        return 0;
-    mz_zip_archive_file_stat st;
-    if (!mz_zip_reader_file_stat(&z->za, i, &st))
-        return 0;
-    lstrcpynA(buf, st.m_filename, (int)cchBuf);
+    int isDir = 0;
+    ULONGLONG cb = 0;
+    ZipEntryStat(z, i, buf, cchBuf, &isDir, &cb);
     return (unsigned)lstrlenA(buf);
 }
 
@@ -199,17 +203,17 @@ void ZipEntryStat(ZipArc* z, unsigned i, char* buf, unsigned cchBuf, int* pIsDir
 
 int ZipEntryIsDir(ZipArc* z, unsigned i)
 {
-    return (z != NULL && mz_zip_reader_is_file_a_directory(&z->za, i)) ? 1 : 0;
+    // 9.04: delegate to ZipEntryStat (one implementation of the parse).
+    int isDir = 0;
+    ZipEntryStat(z, i, NULL, 0, &isDir, NULL);
+    return isDir;
 }
 
 ULONGLONG ZipEntrySize(ZipArc* z, unsigned i)
 {
-    if (z == NULL)
-        return 0;
-    mz_zip_archive_file_stat st;
-    if (!mz_zip_reader_file_stat(&z->za, i, &st))
-        return 0;
-    return (ULONGLONG)st.m_uncomp_size;
+    ULONGLONG cb = 0;
+    ZipEntryStat(z, i, NULL, 0, NULL, &cb);
+    return cb;
 }
 
 BYTE* ZipExtract(ZipArc* z, unsigned i, size_t maxBytes, size_t* pOutSize, const char** pErr)

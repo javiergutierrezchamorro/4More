@@ -1,6 +1,21 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
-   Build 9.03
+   Build 9.04
+
+   Version 9.04 (external review pass):
+   - FIX: CtxMenuInstall / CtxMenuUninstall built the SendTo link path with
+     wsprintfW("%s\\4More.lnk") into a MAX_PATH buffer. wsprintfW has no
+     output bound, so a long SendTo folder wrote up to 10 chars past the end
+     of szLnk (stack corruption). Both sites now use PathCombineW, which
+     answers NULL when the result does not fit.
+   - FIX: g_bZipFreePending was a plain bool written by the UI thread (ZipFree,
+     ZipApplyExtractResult) AND by the extract worker's fallback path — a data
+     race the compiler is free to fold away. It is now a volatile LONG managed
+     with InterlockedExchange / InterlockedCompareExchange, like its sibling
+     g_bZipExtractCancel.
+   - FIX: ListerPadLeft cut an over-long value keeping its LEADING characters.
+     For the size column (a number, right-aligned) that kept the high digits
+     and dropped the significant low ones; it now keeps the LAST width chars.
 
    Version 9.03 (full-project review: every subsystem read line by line):
    - PERF: the INI is read ONE section per file instead of key by key. Every
@@ -615,7 +630,7 @@ struct ZipExtractJob
 };
 static ZipExtractJob* g_pZipJob = nullptr;     // non-null while extract worker runs
 static volatile LONG g_bZipExtractCancel = 0;  // ESC / close / replace
-static bool g_bZipFreePending = false;         // ZipFree deferred until worker exits
+static volatile LONG g_bZipFreePending = 0;    // ZipFree deferred until worker exits (9.04: interlocked — the UI AND the fallback path of the worker both write it)
 int g_iListerSort = 0;                         // 0=name, 1=size, 2=date
 bool g_bListerSortDesc = false;                // false=ascending, true=descending
 enum { LISTER_HDR_LINES = 5 };                 // fixed header lines before the first entry (title, 2 key lines, column header, rule)
@@ -19576,21 +19591,25 @@ static bool CtxMenuInstall(void)
     WCHAR szSendTo[MAX_PATH];
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_SENDTO, nullptr, SHGFP_TYPE_CURRENT, szSendTo)))
     {
+        // 9.04: PathCombineW (see CtxMenuUninstall): a long SendTo folder
+        // overflowed the wsprintfW-built szLnk by up to 10 chars.
         WCHAR szLnk[MAX_PATH];
-        wsprintfW(szLnk, L"%s\\4More.lnk", szSendTo);
-        IShellLinkW* psl = nullptr;
-        if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
-                IID_IShellLinkW, (void**)&psl)) && psl != nullptr)
+        if (PathCombineW(szLnk, szSendTo, L"4More.lnk") != nullptr)
         {
-            psl->SetPath(szExe);
-            psl->SetDescription(L"View with 4More");
-            IPersistFile* ppf = nullptr;
-            if (SUCCEEDED(psl->QueryInterface(IID_IPersistFile, (void**)&ppf)) && ppf != nullptr)
+            IShellLinkW* psl = nullptr;
+            if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                    IID_IShellLinkW, (void**)&psl)) && psl != nullptr)
             {
-                ppf->Save(szLnk, TRUE);
-                ppf->Release();
+                psl->SetPath(szExe);
+                psl->SetDescription(L"View with 4More");
+                IPersistFile* ppf = nullptr;
+                if (SUCCEEDED(psl->QueryInterface(IID_IPersistFile, (void**)&ppf)) && ppf != nullptr)
+                {
+                    ppf->Save(szLnk, TRUE);
+                    ppf->Release();
+                }
+                psl->Release();
             }
-            psl->Release();
         }
     }
     return true;
@@ -19602,9 +19621,13 @@ static void CtxMenuUninstall(void)
     WCHAR szSendTo[MAX_PATH];
     if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_SENDTO, nullptr, SHGFP_TYPE_CURRENT, szSendTo)))
     {
+        // 9.04: PathCombineW instead of wsprintfW("%s\\4More.lnk"). A long
+        // SendTo folder pushed the link path past MAX_PATH, and wsprintfW
+        // (which has no output bound) wrote up to 10 chars past szLnk.
+        // PathCombineW answers NULL when the result does not fit.
         WCHAR szLnk[MAX_PATH];
-        wsprintfW(szLnk, L"%s\\4More.lnk", szSendTo);
-        DeleteFileW(szLnk);
+        if (PathCombineW(szLnk, szSendTo, L"4More.lnk") != nullptr)
+            DeleteFileW(szLnk);
     }
 }
 
@@ -19645,7 +19668,7 @@ static void ZipFree(void)
     if (g_pZipJob != nullptr)
     {
         InterlockedExchange(&g_bZipExtractCancel, 1);
-        g_bZipFreePending = true;
+        InterlockedExchange(&g_bZipFreePending, 1);
         g_bZipMode = false;
         g_bZipReturn = false;
         return;
@@ -19659,7 +19682,7 @@ static void ZipFree(void)
     g_iZipSel = 0;
     g_bZipMode = false;
     g_bZipReturn = false;
-    g_bZipFreePending = false;
+    InterlockedExchange(&g_bZipFreePending, 0);
 }
 
 static void ZipUtf8ToWide(const char* utf8, WCHAR* dst, int cchDst)
@@ -19916,9 +19939,9 @@ static unsigned __stdcall ZipExtractThreadProc(void* p)
     if (g_pZipJob == pJob)
         g_pZipJob = nullptr;
     InterlockedExchange(&g_bZipExtractCancel, 0);
-    if (g_bZipFreePending)
+    if (InterlockedCompareExchange(&g_bZipFreePending, 0, 0) != 0)
     {
-        g_bZipFreePending = false;
+        InterlockedExchange(&g_bZipFreePending, 0);
         if (g_pZip != nullptr)
         {
             ZipClose(g_pZip);
@@ -20012,8 +20035,7 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
         g_pZipJob = nullptr;
 
     const bool bCancel = (InterlockedExchange(&g_bZipExtractCancel, 0) != 0);
-    const bool bFreePending = g_bZipFreePending;
-    g_bZipFreePending = false;
+    const bool bFreePending = (InterlockedExchange(&g_bZipFreePending, 0) != 0);
 
     if (bFreePending)
     {
@@ -20367,7 +20389,9 @@ static void ListerFitField(WCHAR* dst, int width, const WCHAR* src)
     dst[width] = L'\0';
 }
 
-// Right-align src in exactly `width` cells.
+// Right-align src in exactly `width` cells. A value longer than the field
+// (9.04) keeps its LAST width characters: sizes are numbers, and cutting the
+// left side keeps the significant low digits instead of the leading ones.
 static void ListerPadLeft(WCHAR* dst, int width, const WCHAR* src)
 {
     const int n = lstrlenW(src);
@@ -20375,7 +20399,8 @@ static void ListerPadLeft(WCHAR* dst, int width, const WCHAR* src)
     if (pad < 0) pad = 0;
     int i = 0;
     while (i < pad) dst[i++] = L' ';
-    for (int j = 0; j < n && i < width; j++) dst[i++] = src[j];
+    const int j0 = (n > width) ? n - width : 0;
+    for (int j = j0; j < n && i < width; j++) dst[i++] = src[j];
     dst[i] = L'\0';
 }
 

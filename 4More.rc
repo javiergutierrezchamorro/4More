@@ -1,4 +1,20 @@
-// 4More.rc — recursos del visor (Build 9.06)
+// 4More.rc — recursos del visor (Build 9.09)
+//
+// 9.09: sin cambios de recursos (solo el número de versión en el manifiesto). El .cpp 9.09 es una
+// batida completa del código: corrupción de heap en RunLoadJob bajo OOM, fugas (copia de export,
+// chunk decodificado en fault), generación de búsqueda para el done cruzado, guard de F4 en compare,
+// tail por mtime, clamp de tokenizado en paint, y más (ver el changelog del 4More.cpp).
+// Compilar junto al 4More.cpp 9.09.
+//
+// 9.08: sin cambios de recursos (solo el número de versión en el manifiesto). El .cpp 9.08 arregla
+// la navegación hacia atrás en ZIPs (Bksp desde un fichero posterior al .zip abre el archivo con su
+// último miembro seleccionado; END en el listado aterriza en el último fichero, no en un directorio).
+// Compilar junto al 4More.cpp 9.08.
+//
+// 9.07: sin cambios de recursos (solo el número de versión en el manifiesto). El .cpp 9.07 arregla
+// Find All sin tope (patrones de match vacío congelaban la UI), el early-exit de Shift+F3 regex y
+// el muestreo ESC de impresión. Compilar junto al 4More.cpp 9.07.
+//
 // 9.01: View > CSV Columns (F6 ordenar / F7 filtrar / F8 limpiar; en el Lister F6/F7/F8 ordenan
 // por Nombre/Tamaño/Fecha). Aceleradores nuevos VK_F6, VK_F7, VK_F8.
 //

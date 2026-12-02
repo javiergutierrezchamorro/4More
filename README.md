@@ -30,7 +30,7 @@ Inspired by the classic V File Viewer, 4More delivers the essential large-file e
 
 ---
 
-## Limits (Build 9.06)
+## Limits (Build 9.09)
 
 4More never tries to load an entire huge file into memory. Everything is paged.
 

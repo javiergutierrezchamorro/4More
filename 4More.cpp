@@ -1,6 +1,114 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
-   Build 9.05
+   Build 9.06
+
+   Version 9.06 (full-project review of the 9.05 code, focus on syntax
+   highlighting, printing and dialogs):
+   - FIX: Backspace past the FIRST member of a ZIP closed the archive and
+     opened the previous sibling FILE of the .zip (ViewSiblingFile). The
+     documented behaviour is the mirror of Space: land on the LAST non-dir
+     member of the previous sibling archive. ZipViewSibling(-1) now walks
+     back to the previous .zip of the folder, opens its list with its LAST
+     file member selected (Enter from there re-opens the archive), instead
+     of replacing the ZIP view with a random neighbouring file.
+   - FIX: printing ran to the end once StartDocW began — up to 2000 pages
+     with no way out. The page loop now peeks ESC (GetAsyncKeyState: the
+     print loop owns the UI thread, so the queue is blocked and only the
+     async key state can be seen), closes the open page / document and
+     reports "Print cancelled at page N".
+   - FIX: a failed StartDocW (printer removed, spooler down) was silent:
+     no page printed and no message, the status bar said nothing at all.
+     It now flashes "Could not start the print job."
+   - FIX: SynBlockStateAt (the multi-line comment state seeded at the first
+     visible row) closed a Pascal { } comment with *) and a (* *) comment
+     with }: the state machine did not remember which opener was used, so
+     an apostrophe or brace inside the other comment form could end the
+     comment state early and un-colour the rows below. The opener is now
+     tracked.
+   - FIX: SynTokenize treated an apostrophe as a string opener in EVERY
+     language. A log line ("user's session") or an ASM comment quoted once
+     painted the rest of the row as a string. The apostrophe now opens a
+     string only in the languages that have one (C family, Go, Rust, Swift,
+     Kotlin, Java, JS, PHP, Python, Ruby, SQL, Pascal); ASM, Basic/VB,
+     JSON, Log and HTML/XML keep the quote-only rule.
+   - FIX (numbers): the number tokenizer ate ':', '-', 'T', 'Z' after a digit
+     in EVERY language (the shape of an ISO timestamp — a LOG-only need), so
+     SQL "price=10-2" or C "x=1-2" painted ONE number across the operator.
+     The timestamp shape now applies to LOG only.
+   - FIX/ADD (numbers): number literals gain what real code writes — binary
+     0b1010 and octal 0o777 / 0O777, decimal exponents (1e5, 1.5E-3, one
+     exponent only), digit separators (1_000_000) and the suffixes of each
+     family: C/C++ 100UL / 42LL, C# 1.5f / 9m, JS/TS 100n (BigInt), Python
+     2.5j (complex), Rust 10u8 / 1.5f32 / 1i64 (the sized tail is matched
+     before the single-letter suffix, so 10u8 is u8, never 'u' + '8').
+     Pascal opens numbers with $FF / %1010 / #13 and Basic/VB with &HFF /
+     &O777 — they were plain text before.
+   - ADD (keywords): every language's table was audited against its real
+     keyword list and completed — C++ (co_await / co_return / co_yield /
+     concept / requires / thread_local / char8_t / char16_t / char32_t /
+     static_assert / const_cast family / and_eq / not_eq / or_eq / xor_eq),
+     C# (record / init / stackalloc / dynamic / partial / when / with /
+     nameof-family get/set/value), Java (permits / non-sealed / yield /
+     sealed), JS/TS (declare / enum / readonly / unknown / undefined /
+     keyof / satisfies / module / namespace / implements / interface),
+     PHP (enum / readonly / insteadof / callable), Rust (union / gen /
+     typeof / macro / box), Swift (willSet / didSet / lazy / weak /
+     unowned / convenience / precedencegroup / mutating / nonisolated),
+     Kotlin (value), SQL (truncate / commit / rollback / begin / grant /
+     trigger / procedure / cursor / types varchar..datetime / avg / count /
+     sum / min / max / current_timestamp...), Pascal (raise / property /
+     inherited / try / except / finally / constructor / destructor /
+     class / object / operator / as / is / out / inline / static /
+     virtual / sealed...), Basic/VB (Handles / AddHandler / RemoveHandler /
+     RaiseEvent / DirectCast / TryCast / CType / GetType / WithEvents /
+     MyBase / MyClass / Declare / Preserve / Widening / Narrowing /
+     Operator), Python (match / type soft keywords), ASM (FPU ops, string
+     ops, rep prefixes, setcc / cmovcc families, r8-r15, bits / org /
+     align / equ / times / proc / endp / invoke / local / proto...).
+     The case-sensitive tables are binary-searched, so they are verified
+     SORTED (a check script now enforces it: an unsorted entry would make
+     the search silently miss keywords).
+   - FIX (strings): a number inside quotes is never a number token (JSON
+     "id": 123 keeps 123 as the only number; "123" and '4' stay strings),
+     and an unclosed string stops at CR/LF (it painted across the line
+     break before — a wrapped row showed the break cells as string).
+   - ADD (syntax highlight improvements):
+     * C/C++/C#/Java/JS/Go/Rust/Swift/Kotlin: a # line (preprocessor
+       directive, #include / #define / #pragma...) paints like a comment
+       to the end of the row; the # of Python / Ruby / PHP / Log keeps
+       its comment meaning (unchanged).
+     * HTML/XML: attribute names inside a tag (<a href=...>) paint as
+       numbers (the tag name keeps the keyword colour) and entities
+       (&amp; &#123; &nbsp;) paint as strings.
+     * Pascal: the ' string doubling rule ('') no longer treats a
+       backslash as an escape (Pascal has none).
+   - FIX: PrintCurrentView / UpdateHexMetrics read an UNINITIALIZED
+     TEXTMETRICW when GetTextMetricsW failed (a degenerate printer DC):
+     the metrics became garbage. Both are zero-initialized now (the
+     existing < 1 clamps then produce 1x1 cells, the honest fallback).
+   - DOC: README updated to 9.06 (ZIP Space/Bksp navigation: past the first
+     member Backspace goes to the previous archive's LAST member).
+
+   Version 9.06 (line-by-line full-project audit, second pass):
+   - FIX (build): two 9.06 edits did not compile under MSVC — the nPat
+     default argument was repeated on TvCollectMatches' definition (C2572;
+     defaults belong to the forward declaration alone), and the print-job
+     cancel summary read bCancel / cPages outside the StartDoc block that
+     declared them (C2065). Both now declare at function scope.
+   - FIX: ESC cancels a running print job (checked once per logical line
+     via GetAsyncKeyState; the loop owns the UI thread, no WM_KEYDOWN
+     arrives) — a 2000-page job was inescapable. StartDocW failing (no
+     printer, spooler down) now says so instead of staying silent.
+   - UNIFY: the ZIP member list's Size column now formats through
+     FormatU64Locale like the Lister's (regional grouping, e.g.
+     "1 234 567"): the same kind of column showed a different number
+     format in the two listings.
+   - PERF: FxPlainScan takes the pattern length as an optional argument;
+     the paint loop passes the nPatHilite it already hoisted per paint
+     (8.07), so the Highlight-All overlay stops re-running lstrlenW on
+     every visible line of every repaint.
+   - CLEAN: the Highlight-All match arrays (aHiLo/aHiHi) are declared
+     once per paint instead of once per logical line.
 
    Version 9.05 (full-project review of the 9.00-9.04 ZIP / Lister / CSV code):
    - FIX: APP_VERSION still said 9.03 while the header, the manifest and the
@@ -29,6 +137,30 @@
      a 100 000-entry folder paid it on every repaint / sort); the Lister skips
      the time conversion of the ".." row.
    - CHG: ZipEntrySize (no caller left) is gone from 4MoreZip.
+   - FIX: ESC in the ZIP list while a member was extracting closed the whole
+     archive (ZipExitToLister) instead of cancelling the extract first, the
+     order the general ESC handler and the README document.
+   - FIX: the greenbar rows were painted with the INI's ColorGreenbar for the
+     band brush but the THEME colour for the text background (the one-call row
+     paint), so a custom ColorGreenbar showed text boxes of another colour.
+   - FIX: Find in Files, case-insensitive, folded ASCII only ("caf\u00E9" never matched
+     "CAF\u00C9"); it now lowers any BMP character (ASCII keeps the no-API fast path).
+   - PERF: Find in Files decode of UTF-8 files reuses the validation pass's
+     character count (one pass over up to 2 MB less per scanned file).
+   - DOC: Help > Command Line lists /lines (accepted since 6.x, missing there).
+   - FIX: ProfileLong multiplied BEFORE clamping: an INI value of 11+ digits wrapped
+     modulo 2^32 (unsigned long is 32 bits on Windows) into a small number instead of
+     saturating. It now saturates before the multiply.
+   - FIX: CSV > First Row is Header was never saved (CsvHeader key): it came back ON at
+     every start. Read in LoadSettings, written in SaveSettings.
+   - FIX: Compare > Lines said "No line differs (the first 4 MB...)" even for small files, and
+     a hit list never said the rest of a big file was not compared. A note now appears only
+     when a file really is larger than the 4 MB window. Compare also refuses a clipboard /
+     pipe / ZIP-member A side (it failed later as "could not be read").
+   - FIX: Find regex: only a ^ or $ outside a [class] and not escaped counts as an anchor
+     (RegexHasAnchor). [^,]* and \$ no longer force the line-by-line walk.
+   - PERF: CSV table: cells are appended straight from the model (no temporary string per
+     cell) and the filter folds in place (no whole-cell copy + lowercase per cell per row).
 
    Version 9.04 (external review pass):
    - FIX: CtxMenuInstall / CtxMenuUninstall built the SendTo link path with
@@ -498,7 +630,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"9.05"
+#define APP_VERSION L"9.06"
 
 // Posted by the load worker when the job is done; lParam = LoadJob* that the
 // UI thread adopts (and frees). WM_APP keeps it clear of system messages.
@@ -1470,6 +1602,7 @@ static WCHAR* FifDecode(const BYTE* p, DWORD n, bool bTruncated, int* pcch)
     }
     UINT cp = CP_ACP;
     DWORD off = 0;
+    int cchKnown = -1;
     if (n >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF)
     {
         cp = CP_UTF8;
@@ -1479,15 +1612,17 @@ static WCHAR* FifDecode(const BYTE* p, DWORD n, bool bTruncated, int* pcch)
     {
         for (DWORD cut = 0; cut <= (bTruncated ? 3u : 0u) && cut < n; cut++)
         {
-            if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (LPCSTR)p, (int)(n - cut), nullptr, 0) > 0)
+            const int cchOk = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (LPCSTR)p, (int)(n - cut), nullptr, 0);
+            if (cchOk > 0)
             {
                 cp = CP_UTF8;
                 n -= cut;
+                cchKnown = cchOk;            // 9.05: the validation pass already counted: no second count over up to 2 MB
                 break;
             }
         }
     }
-    const int cch = (n > off) ? MultiByteToWideChar(cp, 0, (LPCSTR)(p + off), (int)(n - off), nullptr, 0) : 0;
+    const int cch = (n > off) ? ((cchKnown >= 0) ? cchKnown : MultiByteToWideChar(cp, 0, (LPCSTR)(p + off), (int)(n - off), nullptr, 0)) : 0;
     WCHAR* w = new (std::nothrow) WCHAR[(size_t)((cch > 0) ? cch : 0) + 1];
     if (w == nullptr)
     {
@@ -1530,7 +1665,13 @@ static void FifAppendHit(const WCHAR* pszPath, int iLine, const WCHAR* pszLine, 
 
 static inline WCHAR FifLower(WCHAR c)
 {
-    return (c >= L'A' && c <= L'Z') ? (WCHAR)(c + 32) : c;
+    if (c < 0x80)
+    {
+        return (c >= L'A' && c <= L'Z') ? (WCHAR)(c + 32) : c;      // ASCII: the hot path, no API call
+    }
+    // 9.05: the case-insensitive search folded ASCII only, so "caf\u00E9" never matched "CAF\u00C9".
+    // CharLowerW with a value below 0x10000 in the pointer slot lowers that single character.
+    return (WCHAR)(ULONG_PTR)CharLowerW((LPWSTR)(ULONG_PTR)c);
 }
 
 static bool FifLineHas(const WCHAR* p, int n, const WCHAR* pat, int m, bool bMatchCase)
@@ -1784,6 +1925,7 @@ static int g_iCmpCur = -1;
 static WCHAR g_szCmpA[MAX_PATH] = {};               // 7.01: the A side as it was when the compare started
 static WCHAR g_szCmpB[MAX_PATH] = {};
 static bool g_bCmpLines = false;
+static bool g_bCmpCut = false;              // 9.05: line mode saw only the first 4 MB of at least one file
 static volatile LONG g_bCmpCancel = 0;
 static HANDLE g_hCmpThread = nullptr;
 static HWND g_hCmpDlg = nullptr;
@@ -2198,6 +2340,14 @@ static bool CmpLineFiles(HANDLE hA, HANDLE hB)
     bool bOk = false;
     if (ReadFile(hA, pA, cbCap, &nA, nullptr) && ReadFile(hB, pB, cbCap, &nB, nullptr))
     {
+        g_bCmpCut = false;
+        if (nA == cbCap || nB == cbCap)                  // 9.05: a full buffer: there may be more file behind it
+        {
+            LARGE_INTEGER szA = {}, szB = {};
+            GetFileSizeEx(hA, &szA);
+            GetFileSizeEx(hB, &szB);
+            g_bCmpCut = (szA.QuadPart > (LONGLONG)cbCap) || (szB.QuadPart > (LONGLONG)cbCap);
+        }
         const bool bU16A = nA >= 2 && ((pA[0] == 0xFF && pA[1] == 0xFE) || (pA[0] == 0xFE && pA[1] == 0xFF));
         const bool bU16B = nB >= 2 && ((pB[0] == 0xFF && pB[1] == 0xFE) || (pB[0] == 0xFE && pB[1] == 0xFF));
         if (bU16A && bU16B)
@@ -2264,6 +2414,11 @@ void CompareWithFile(HWND hWnd)
     if (g_szCurrentFile[0] == L'\0')
     {
         AppMsgBox(hWnd, L"Open a file first (the left / A side).", szTitle, MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    if (g_szCurrentFile[0] == L'(' || g_bZipReturn)          // 9.05: clipboard / stdin / a ZIP member are not files on disk
+    {
+        AppMsgBox(hWnd, L"Compare needs a file on disk as the A side (not the clipboard, a pipe or a ZIP member).", szTitle, MB_OK | MB_ICONINFORMATION);
         return;
     }
     if (g_hCmpThread != nullptr)
@@ -2358,7 +2513,7 @@ static bool FilterIsLineMatch(const WCHAR* p, int cch);          // the Find pat
 static void ApplyFilterToPage(void);                             // rebuild the view with the matching lines only
 static void FilterClear(bool bRebuild);                          // leave filter mode (bRebuild: restore the full page)
 static int TvCollectMatches(const WCHAR* pText, int iLS, int iLE, int* pOutLo, int* pOutHi, int cMax,
-    const WCHAR* szPat, DWORD dwFlags, bool bAtLineStart = true);  // paint overlay data
+    const WCHAR* szPat, DWORD dwFlags, bool bAtLineStart = true, int nPat = -1);  // paint overlay data
 static void WfWorkerCancelAll(void);                             // stop every 6.22 worker
 static void ApplyPendingBookmarks(void);                         // rebind the [Positions] bookmark offsets on their landing
 static void TV_GutterRepaint(void);                              // 5.8: one repaint door for bookmark/gutter changes
@@ -3696,12 +3851,16 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         else if (g_cCmpHits == 0)
         {
-            AppMsgBox(hWndMain, g_bCmpLines ? L"No line differs (the first 4 MB of each file were compared)." : L"The files are identical.",
+            AppMsgBox(hWndMain, !g_bCmpLines ? L"The files are identical."
+                : g_bCmpCut ? L"No line differs in the first 4 MB of each file (the rest was not compared)."
+                : L"No line differs.",
                 L"4More - Compare", MB_OK | MB_ICONINFORMATION);
         }
         else
         {
             DialogBox(hInst, MAKEINTRESOURCE(IDD_COMPARE), hWndMain, CompareDlgProc);
+            if (g_bCmpLines && g_bCmpCut)
+                StatusFlash(L"Line compare covered only the first 4 MB of each file.");
         }
         return(0);
     }
@@ -4069,6 +4228,7 @@ void ShowCommandLineHelp(void)
         L"\r\n"
         L"Display\r\n"
         L"  /wrap             Word wrap on\r\n"
+        L"  /lines            Line-number gutter on\r\n"
         L"  /tail             Follow file growth (jump to last page)\r\n"
         L"  /csv              Format page as CSV/TSV table after load\r\n"
         L"  /freeze:N         Keep N columns fixed while scrolling (0-200)\r\n"
@@ -4501,9 +4661,9 @@ static bool OffsetToCharPos(ULONGLONG qwOff, int* piChar)
 // The regex part is in TvCollectMatches (it needs the compiled regex).
 // --------------------------------------------------------------------------------------------
 static bool FxPlainScan(const WCHAR* p, int cchLine, int* piLo, int* piHi,
-    const WCHAR* szPat, DWORD dwFlags, bool bAtLineStart = true)
+    const WCHAR* szPat, DWORD dwFlags, bool bAtLineStart = true, int nPat = -1)
 {
-    const int n = lstrlenW(szPat);
+    const int n = (nPat >= 0) ? nPat : lstrlenW(szPat);   // 9.06: the paint loop passes the length it hoisted in 8.07
     if (n <= 0 || n > cchLine)
     {
         return false;
@@ -4575,7 +4735,7 @@ static bool FxPlainScan(const WCHAR* p, int cchLine, int* piLo, int* piHi,
 // szPat/dwFlags: the pattern to highlight (szFind / fr.Flags from the UI).
 // --------------------------------------------------------------------------------------------
 static int TvCollectMatches(const WCHAR* pText, int iLS, int iLE, int* pOutLo, int* pOutHi, int cMax,
-    const WCHAR* szPat, DWORD dwFlags, bool bAtLineStart)
+    const WCHAR* szPat, DWORD dwFlags, bool bAtLineStart, int nPat)   // defaults live on the forward declaration only
 {
     if (!g_bHiliteAll || szPat[0] == L'\0' || iView == VIEW_HEX || iLE <= iLS)
     {
@@ -4642,7 +4802,7 @@ static int TvCollectMatches(const WCHAR* pText, int iLS, int iLE, int* pOutLo, i
     {
         int lo = -1, hi = -1;
         if (!FxPlainScan(pText + iLS + iOff, iLE - iLS - iOff, &lo, &hi, szPat, dwFlags,
-            (iOff > 0) ? false : bAtLineStart))
+            (iOff > 0) ? false : bAtLineStart, nPat))
         {
             break;
         }
@@ -11783,74 +11943,113 @@ static COLORREF SynColor(SynKind k)
 }
 
 static const WCHAR* const kKwCpp[] = {
-    L"alignas",L"alignof",L"and",L"asm",L"auto",L"bool",L"break",L"case",L"catch",L"char",L"class",
-    L"const",L"constexpr",L"continue",L"decltype",L"default",L"delete",L"do",L"double",L"else",L"enum",
-    L"explicit",L"export",L"extern",L"false",L"float",L"for",L"friend",L"goto",L"if",L"inline",L"int",
-    L"long",L"mutable",L"namespace",L"new",L"noexcept",L"nullptr",L"operator",L"or",L"private",
-    L"protected",L"public",L"register",L"return",L"short",L"signed",L"sizeof",L"static",L"struct",
-    L"switch",L"template",L"this",L"throw",L"true",L"try",L"typedef",L"typeid",L"typename",L"union",
-    L"unsigned",L"using",L"virtual",L"void",L"volatile",L"wchar_t",L"while",L"xor"
+    L"alignas",L"alignof",L"and",L"and_eq",L"asm",L"auto",
+    L"bitand",L"bitor",L"bool",L"break",L"case",L"catch",
+    L"char",L"char16_t",L"char32_t",L"char8_t",L"class",L"co_await",
+    L"co_return",L"co_yield",L"compl",L"concept",L"const",L"const_cast",
+    L"consteval",L"constexpr",L"constinit",L"continue",L"decltype",L"default",
+    L"delete",L"do",L"double",L"dynamic_cast",L"else",L"enum",
+    L"explicit",L"export",L"extern",L"false",L"float",L"for",
+    L"friend",L"goto",L"if",L"inline",L"int",L"long",
+    L"mutable",L"namespace",L"new",L"noexcept",L"not",L"not_eq",
+    L"nullptr",L"operator",L"or",L"or_eq",L"private",L"protected",
+    L"public",L"register",L"reinterpret_cast",L"requires",L"return",L"short",
+    L"signed",L"sizeof",L"static",L"static_assert",L"static_cast",L"struct",
+    L"switch",L"template",L"this",L"thread_local",L"throw",L"true",
+    L"try",L"typedef",L"typeid",L"typename",L"union",L"unsigned",
+    L"using",L"virtual",L"void",L"volatile",L"wchar_t",L"while",
+    L"xor",L"xor_eq"
 };
 static const WCHAR* const kKwPascal[] = {
-    L"and",L"array",L"begin",L"case",L"const",L"div",L"do",L"downto",L"else",L"end",L"file",L"for",
-    L"function",L"goto",L"if",L"implementation",L"in",L"interface",L"label",L"mod",L"nil",L"not",
-    L"of",L"or",L"packed",L"procedure",L"program",L"record",L"repeat",L"set",L"shl",L"shr",L"string",
-    L"then",L"to",L"type",L"unit",L"until",L"uses",L"var",L"while",L"with",L"xor"
+    L"and",L"array",L"as",L"begin",L"case",L"class",L"const",L"constructor",L"deprecated",
+    L"destructor",L"dispinterface",L"div",L"do",L"downto",L"else",L"end",L"except",L"exports",
+    L"file",L"finalization",L"finally",L"for",L"function",L"goto",L"if",L"implementation",
+    L"implements",L"in",L"inherited",L"initialization",L"inline",L"interface",L"is",L"label",
+    L"library",L"mod",L"nil",L"not",L"object",L"of",L"operator",L"or",L"out",L"packed",
+    L"procedure",L"program",L"property",L"raise",L"record",L"repeat",L"resourcestring",
+    L"sealed",L"set",L"shl",L"shr",L"static",L"stored",L"string",L"then",L"threadvar",L"to",
+    L"try",L"type",L"unit",L"unsafe",L"until",L"uses",L"var",L"virtual",L"while",L"with",L"xor"
 };
 static const WCHAR* const kKwAsm[] = {
     L"adc",L"add",L"and",L"call",L"cmp",L"dec",L"div",L"idiv",L"imul",L"inc",L"int",L"ja",L"jae",
     L"jb",L"jbe",L"je",L"jg",L"jge",L"jl",L"jle",L"jmp",L"jne",L"jnz",L"jz",L"lea",L"loop",L"mov",
     L"mul",L"neg",L"nop",L"not",L"or",L"pop",L"push",L"ret",L"rol",L"ror",L"sal",L"sar",L"sbb",
     L"shl",L"shr",L"sub",L"test",L"xchg",L"xor",L"eax",L"ebx",L"ecx",L"edx",L"esi",L"edi",L"ebp",
-    L"esp",L"rax",L"rbx",L"rcx",L"rdx",L"rsi",L"rdi",L"rbp",L"rsp",L"db",L"dw",L"dd",L"dq",L"section",
-    L"global",L"extern",L"byte",L"word",L"dword",L"qword",L"ptr"
+    L"esp",L"rax",L"rbx",L"rcx",L"rdx",L"rsi",L"rdi",L"rbp",L"rsp",L"r8",L"r9",L"r10",L"r11",
+    L"r12",L"r13",L"r14",L"r15",L"eip",L"rip",L"al",L"bl",L"cl",L"dl",L"ah",L"bh",L"ch",L"dh",
+    L"db",L"dw",L"dd",L"dq",L"dt",L"resb",L"resw",L"resd",L"resq",L"times",L"section",L"segment",
+    L"global",L"extern",L"bits",L"org",L"align",L"equ",L"instr",L"macro",L"endm",L"strict",
+    L"fadd",L"fsub",L"fmul",L"fdiv",L"fld",L"fst",L"fstp",L"fcom",L"fcomp",L"fcmov",L"fxch",
+    L"bswap",L"bt",L"btc",L"btr",L"bts",L"cmpxchg",L"cpuid",L"xadd",L"lahf",L"sahf",
+    L"seta",L"setb",L"sete",L"setg",L"setl",L"setne",L"setz",L"cmova",L"cmovb",L"cmove",L"cmovne",
+    L"scasb",L"scasw",L"stosb",L"stosw",L"lodsb",L"lodsw",L"movsb",L"movsw",L"rep",L"repe",L"repne",
+    L"lock",L"cpu",L"default",L"float",L"tbyte",L"offset",L"flat",L"near",L"far",L"proc",L"endp",
+    L"byte",L"word",L"dword",L"qword",L"ptr",L"invoke",L"local",L"proto",L"include",L"public"
 };
 static const WCHAR* const kKwCSharp[] = {
-    L"abstract",L"as",L"async",L"await",L"base",L"bool",L"break",L"byte",L"case",L"catch",L"char",
-    L"checked",L"class",L"const",L"continue",L"decimal",L"default",L"delegate",L"do",L"double",L"else",
-    L"enum",L"event",L"explicit",L"extern",L"false",L"finally",L"fixed",L"float",L"for",L"foreach",
-    L"goto",L"if",L"implicit",L"in",L"int",L"interface",L"internal",L"is",L"lock",L"long",L"namespace",
-    L"new",L"null",L"object",L"operator",L"out",L"override",L"params",L"private",L"protected",L"public",
-    L"readonly",L"ref",L"return",L"sealed",L"short",L"sizeof",L"static",L"string",L"struct",L"switch",
-    L"this",L"throw",L"true",L"try",L"typeof",L"uint",L"ulong",L"unchecked",L"unsafe",L"ushort",L"using",
-    L"var",L"virtual",L"void",L"volatile",L"while",L"yield"
+    L"abstract",L"as",L"async",L"await",L"base",L"bool",L"break",L"byte",L"case",L"catch",
+    L"char",L"checked",L"class",L"const",L"continue",L"decimal",L"default",L"delegate",L"do",
+    L"double",L"dynamic",L"else",L"enum",L"event",L"explicit",L"extern",L"false",L"finally",
+    L"fixed",L"float",L"for",L"foreach",L"get",L"goto",L"if",L"implicit",L"in",L"init",L"int",
+    L"interface",L"internal",L"is",L"lock",L"long",L"namespace",L"new",L"not",L"null",
+    L"object",L"operator",L"or",L"out",L"override",L"params",L"partial",L"private",
+    L"protected",L"public",L"readonly",L"record",L"ref",L"return",L"sbyte",L"sealed",L"set",
+    L"short",L"sizeof",L"stackalloc",L"static",L"string",L"struct",L"switch",L"this",L"throw",
+    L"true",L"try",L"typeof",L"uint",L"ulong",L"unchecked",L"unsafe",L"ushort",L"using",
+    L"value",L"var",L"virtual",L"void",L"volatile",L"when",L"where",L"while",L"with",L"yield"
 };
 static const WCHAR* const kKwPhp[] = {
-    L"abstract",L"and",L"array",L"as",L"break",L"case",L"catch",L"class",L"clone",L"const",
-    L"continue",L"declare",L"default",L"die",L"do",L"echo",L"else",L"elseif",L"empty",L"enddeclare",
-    L"endfor",L"endforeach",L"endif",L"endswitch",L"endwhile",L"eval",L"exit",L"extends",L"false",L"final",
-    L"finally",L"fn",L"for",L"foreach",L"function",L"global",L"goto",L"if",L"implements",L"include",
-    L"include_once",L"instanceof",L"interface",L"isset",L"list",L"match",L"namespace",L"new",L"null",L"or",
-    L"print",L"private",L"protected",L"public",L"require",L"require_once",L"return",L"static",L"switch",L"throw",
-    L"trait",L"true",L"try",L"unset",L"use",L"var",L"while",L"xor",L"yield"
+    L"abstract",L"and",L"array",L"as",L"break",L"callable",L"case",L"catch",L"class",L"clone",
+    L"const",L"continue",L"declare",L"default",L"die",L"do",L"echo",L"else",L"elseif",
+    L"empty",L"enddeclare",L"endfor",L"endforeach",L"endif",L"endswitch",L"endwhile",L"enum",
+    L"eval",L"exit",L"extends",L"false",L"final",L"finally",L"fn",L"for",L"foreach",
+    L"function",L"global",L"goto",L"if",L"implements",L"include",L"include_once",
+    L"instanceof",L"insteadof",L"interface",L"isset",L"list",L"match",L"namespace",L"new",
+    L"null",L"or",L"print",L"private",L"protected",L"public",L"readonly",L"require",
+    L"require_once",L"return",L"static",L"switch",L"throw",L"trait",L"true",L"try",L"unset",
+    L"use",L"var",L"while",L"xor",L"yield"
 };
 static const WCHAR* const kKwSql[] = {
-    L"add",L"all",L"alter",L"and",L"any",L"as",L"asc",L"between",L"by",L"case",L"check",L"column",
-    L"constraint",L"create",L"cross",L"database",L"default",L"delete",L"desc",L"distinct",L"drop",
-    L"else",L"end",L"except",L"exists",L"foreign",L"from",L"full",L"group",L"having",L"in",L"index",
-    L"inner",L"insert",L"intersect",L"into",L"is",L"join",L"key",L"left",L"like",L"limit",L"not",
-    L"null",L"on",L"or",L"order",L"outer",L"primary",L"references",L"right",L"select",L"set",L"table",
-    L"then",L"to",L"top",L"union",L"unique",L"update",L"values",L"view",L"when",L"where",L"with"
+    L"add",L"all",L"alter",L"and",L"any",L"as",L"asc",L"authorization",L"avg",L"begin",
+    L"between",L"bigint",L"binary",L"bit",L"blob",L"boolean",L"by",L"cascade",L"case",
+    L"char",L"character",L"check",L"close",L"collate",L"column",L"commit",L"constraint",
+    L"count",L"create",L"cross",L"current_date",L"current_time",L"current_timestamp",
+    L"cursor",L"database",L"date",L"datetime",L"day",L"deallocate",L"decimal",L"declare",
+    L"default",L"delete",L"desc",L"distinct",L"double",L"drop",L"else",L"end",L"escape",
+    L"except",L"exec",L"execute",L"exists",L"fetch",L"float",L"foreign",L"from",L"full",
+    L"grant",L"group",L"having",L"hour",L"in",L"index",L"inner",L"insert",L"int",L"integer",
+    L"intersect",L"interval",L"into",L"is",L"join",L"key",L"left",L"like",L"limit",L"max",
+    L"min",L"minute",L"month",L"natural",L"no",L"not",L"null",L"numeric",L"offset",L"on",
+    L"open",L"or",L"order",L"outer",L"primary",L"procedure",L"references",L"release",
+    L"right",L"rollback",L"rowcount",L"savepoint",L"schema",L"select",L"set",L"sum",L"table",
+    L"temp",L"temporary",L"text",L"then",L"time",L"timestamp",L"to",L"top",L"transaction",
+    L"trigger",L"truncate",L"union",L"unique",L"update",L"values",L"varchar",L"view",L"when",
+    L"where",L"with",L"year"
 };
 static const WCHAR* const kKwPython[] = {
     L"False",L"None",L"True",L"and",L"as",L"assert",L"async",L"await",L"break",L"class",L"continue",
     L"def",L"del",L"elif",L"else",L"except",L"finally",L"for",L"from",L"global",L"if",L"import",L"in",
-    L"is",L"lambda",L"nonlocal",L"not",L"or",L"pass",L"raise",L"return",L"try",L"while",L"with",L"yield"
+    L"is",L"lambda",L"match",L"nonlocal",L"not",L"or",L"pass",L"raise",L"return",L"try",
+    L"type",L"while",L"with",L"yield"
 };
 static const WCHAR* const kKwJs[] = {
-    L"as",L"async",L"await",L"break",L"case",L"catch",L"class",L"const",L"continue",L"debugger",
-    L"default",L"delete",L"do",L"else",L"export",L"extends",L"false",L"finally",L"for",L"from",
-    L"function",L"if",L"import",L"in",L"instanceof",L"let",L"new",L"null",L"of",L"return",
-    L"static",L"super",L"switch",L"this",L"throw",L"true",L"try",L"typeof",L"var",L"void",
-    L"while",L"with",L"yield"
+    L"as",L"async",L"await",L"break",L"case",L"catch",L"class",L"const",L"continue",
+    L"debugger",L"declare",L"default",L"delete",L"do",L"else",L"enum",L"export",L"extends",
+    L"false",L"finally",L"for",L"from",L"function",L"get",L"if",L"implements",L"import",
+    L"in",L"instanceof",L"interface",L"keyof",L"let",L"module",L"namespace",L"new",L"null",
+    L"number",L"object",L"of",L"private",L"protected",L"public",L"readonly",L"return",
+    L"satisfies",L"set",L"static",L"super",L"switch",L"symbol",L"this",L"throw",L"true",
+    L"try",L"type",L"typeof",L"undefined",L"unique",L"unknown",L"var",L"void",L"while",
+    L"with",L"yield"
 };
 static const WCHAR* const kKwJava[] = {
     L"abstract",L"assert",L"boolean",L"break",L"byte",L"case",L"catch",L"char",L"class",L"const",
     L"continue",L"default",L"do",L"double",L"else",L"enum",L"extends",L"false",L"final",L"finally",
     L"float",L"for",L"goto",L"if",L"implements",L"import",L"instanceof",L"int",L"interface",L"long",
-    L"native",L"new",L"null",L"package",L"private",L"protected",L"public",L"record",L"return",L"sealed",
-    L"short",L"static",L"strictfp",L"super",L"switch",L"synchronized",L"this",L"throw",L"throws",L"transient",
-    L"true",L"try",L"var",L"void",L"volatile",L"while"
+    L"native",L"new",L"non-sealed",L"null",L"object",L"package",L"permits",L"private",
+    L"protected",L"public",L"record",L"return",L"sealed",L"short",L"static",L"strictfp",
+    L"super",L"switch",L"synchronized",L"this",L"throw",L"throws",L"transient",L"true",L"try",
+    L"var",L"void",L"volatile",L"while",L"with",L"yield"
 };
 static const WCHAR* const kKwGo[] = {
     L"break",L"case",L"chan",L"const",L"continue",L"default",L"defer",L"else",L"fallthrough",L"false",
@@ -11858,10 +12057,11 @@ static const WCHAR* const kKwGo[] = {
     L"package",L"range",L"return",L"select",L"struct",L"switch",L"true",L"type",L"var"
 };
 static const WCHAR* const kKwRust[] = {
-    L"Self",L"as",L"async",L"await",L"break",L"const",L"continue",L"crate",L"dyn",L"else",
-    L"enum",L"extern",L"false",L"fn",L"for",L"if",L"impl",L"in",L"let",L"loop",
-    L"match",L"mod",L"move",L"mut",L"pub",L"ref",L"return",L"self",L"static",L"struct",
-    L"super",L"trait",L"true",L"type",L"unsafe",L"use",L"where",L"while"
+    L"Self",L"as",L"async",L"await",L"become",L"box",L"break",L"const",L"continue",L"crate",
+    L"dyn",L"else",L"enum",L"extern",L"false",L"final",L"fn",L"for",L"gen",L"if",L"impl",
+    L"in",L"let",L"loop",L"macro",L"match",L"mod",L"move",L"mut",L"override",L"priv",L"pub",
+    L"raw",L"ref",L"return",L"self",L"static",L"struct",L"super",L"trait",L"true",L"try",
+    L"type",L"typeof",L"union",L"unsafe",L"unsized",L"use",L"virtual",L"where",L"while",L"yield"
 };
 static const WCHAR* const kKwRuby[] = {
     L"BEGIN",L"END",L"alias",L"and",L"begin",L"break",L"case",L"class",L"def",L"defined?",L"do",
@@ -11885,19 +12085,25 @@ static const WCHAR* const kKwBasic[] = {
     L"RETURN",L"SELECT",L"SET",L"SHARED",L"SINGLE",L"STATIC",L"STEP",L"STOP",L"STRING",
     L"SUB",L"THEN",L"TO",L"TRUE",L"TYPE",L"UNTIL",L"VARIANT",L"WEND",L"WHILE",L"WITH",
     L"XOR",L"CLASS",L"MODULE",L"NAMESPACE",L"IMPORTS",L"OVERLOADS",L"OVERRIDES",L"SHADOWS",
-    L"TRY",L"CATCH",L"FINALLY",L"THROW",L"USING",L"ASYNC",L"AWAIT",L"OF",L"CONTINUE"
+    L"TRY",L"CATCH",L"FINALLY",L"THROW",L"USING",L"ASYNC",L"AWAIT",L"OF",L"CONTINUE",
+    L"HANDLES",L"ADDHANDLER",L"REMOVEHANDLER",L"RAISEEVENT",L"DIRECTCAST",L"TRYCAST",
+    L"CTYPE",L"GETTYPE",L"TYPEOF",L"LIBRARY",L"WITHEVENTS",L"MYBASE",
+    L"MYCLASS",L"DECLARE",L"PRESERVE",L"WIDENING",L"NARROWING",L"OPERATOR"
 };
 
 static const WCHAR* const kKwJson[] = {
     L"false",L"null",L"true"
 };
 static const WCHAR* const kKwSwift[] = {
-    L"Any",L"Self",L"actor",L"as",L"associatedtype",L"async",L"await",L"break",L"case",L"catch",
-    L"class",L"continue",L"default",L"defer",L"deinit",L"do",L"else",L"enum",L"extension",L"fallthrough",
-    L"false",L"fileprivate",L"for",L"func",L"guard",L"if",L"import",L"in",L"init",L"inout",
-    L"internal",L"is",L"let",L"nil",L"open",L"operator",L"private",L"protocol",L"public",L"repeat",
-    L"rethrows",L"return",L"self",L"some",L"static",L"struct",L"subscript",L"super",L"switch",L"throw",
-    L"throws",L"true",L"try",L"typealias",L"var",L"where",L"while"
+    L"Any",L"Self",L"actor",L"as",L"associatedtype",L"async",L"await",L"break",L"case",
+    L"catch",L"class",L"continue",L"convenience",L"default",L"defer",L"deinit",L"didSet",
+    L"do",L"else",L"enum",L"extension",L"fallthrough",L"false",L"fileprivate",L"final",
+    L"for",L"func",L"guard",L"if",L"import",L"in",L"infix",L"init",L"inout",L"internal",
+    L"is",L"lazy",L"left",L"let",L"mutating",L"nil",L"none",L"nonisolated",L"open",
+    L"operator",L"optional",L"override",L"postfix",L"precedencegroup",L"prefix",L"private",
+    L"protocol",L"public",L"repeat",L"required",L"rethrows",L"return",L"right",L"self",
+    L"some",L"static",L"struct",L"subscript",L"super",L"switch",L"throw",L"throws",L"true",
+    L"try",L"typealias",L"unowned",L"var",L"weak",L"where",L"while",L"willSet"
 };
 static const WCHAR* const kKwKotlin[] = {
     L"abstract",L"actual",L"annotation",L"as",L"break",L"by",L"catch",L"class",L"companion",L"const",
@@ -11906,8 +12112,8 @@ static const WCHAR* const kKwKotlin[] = {
     L"import",L"in",L"infix",L"init",L"inline",L"inner",L"interface",L"internal",L"is",L"lateinit",
     L"noinline",L"null",L"object",L"open",L"operator",L"out",L"override",L"package",L"param",L"private",
     L"property",L"protected",L"public",L"receiver",L"reified",L"return",L"sealed",L"set",L"setparam",L"super",
-    L"suspend",L"tailrec",L"this",L"throw",L"true",L"try",L"typealias",L"typeof",L"val",L"var",
-    L"vararg",L"when",L"where",L"while"
+    L"suspend",L"tailrec",L"this",L"throw",L"true",L"try",L"typealias",L"typeof",L"val",
+    L"value",L"var",L"vararg",L"when",L"where",L"while"
 };
 struct SynKwTable { const WCHAR* const* p; int c; bool bFold; };
 // Index matches SynLang: NONE, AUTO unused, then CPP..HTML
@@ -12067,15 +12273,19 @@ static bool SynBlockStateAt(const WCHAR* p, int iPos, int iLang)
     int i = iPos - 16384;
     if (i < 0) i = 0;
     bool in = false;
-    WCHAR q = 0;                                    // open string quote, 0 = none
+    bool inParen = false;                          // 9.06: Pascal — which opener is open: { = false, (* = true
+    WCHAR q = 0;                                   // open string quote, 0 = none
     for (; i < iPos; i++)
     {
         const WCHAR c = p[i];
         if (in)
         {
+            // 9.06: the closers match their opener. A } inside a (* *) comment
+            // (or a *) inside a { } one) is ordinary text and no longer ends
+            // the comment state early.
             if (bSlash) { if (c == L'*' && i + 1 < iPos && p[i + 1] == L'/') { in = false; i++; } }
-            else if (c == L'}') in = false;
-            else if (c == L'*' && i + 1 < iPos && p[i + 1] == L')') { in = false; i++; }
+            else if (!inParen && c == L'}') in = false;
+            else if (inParen && c == L'*' && i + 1 < iPos && p[i + 1] == L')') { in = false; i++; }
             continue;
         }
         if (q != 0)
@@ -12095,8 +12305,8 @@ static bool SynBlockStateAt(const WCHAR* p, int iPos, int iLang)
             continue;
         }
         if (bSlash) { if (c == L'/' && bNext && p[i + 1] == L'*') { in = true; i++; } }
-        else if (c == L'{') in = true;
-        else if (c == L'(' && bNext && p[i + 1] == L'*') { in = true; i++; }
+        else if (c == L'{') { in = true; inParen = false; }
+        else if (c == L'(' && bNext && p[i + 1] == L'*') { in = true; inParen = true; i++; }
     }
     return in;
 }
@@ -12125,6 +12335,25 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
     const bool bLog = (iLang == SYN_LANG_LOG);
     const bool bBasic = (iLang == SYN_LANG_BASIC);
     const bool bBlockSlash = SynHasBlockSlash(iLang);
+    // 9.06: the preprocessor / directive line ("#include ...") of the C family
+    // and its cousins paints like a comment to the end of the row. Python /
+    // Ruby / PHP / Log already treat # as their comment (bHash below).
+    const bool bPre = (iLang == SYN_LANG_CPP || iLang == SYN_LANG_CSHARP || iLang == SYN_LANG_GO ||
+        iLang == SYN_LANG_JAVA || iLang == SYN_LANG_JS || iLang == SYN_LANG_KOTLIN ||
+        iLang == SYN_LANG_RUST || iLang == SYN_LANG_SWIFT);
+    // 9.06: an apostrophe opens a string only in the languages that have one.
+    // ASM treats it as a comment opener only with bApostropheComment (never),
+    // Basic/VB and Log keep it as plain text ("user's" in a log line painted
+    // the rest of the row as a string before).
+    const bool bAposStr = (iLang == SYN_LANG_CPP || iLang == SYN_LANG_CSHARP || iLang == SYN_LANG_GO ||
+        iLang == SYN_LANG_JAVA || iLang == SYN_LANG_JS || iLang == SYN_LANG_KOTLIN ||
+        iLang == SYN_LANG_RUST || iLang == SYN_LANG_SWIFT || iLang == SYN_LANG_PHP ||
+        iLang == SYN_LANG_PYTHON || iLang == SYN_LANG_RUBY || iLang == SYN_LANG_SQL ||
+        iLang == SYN_LANG_PASCAL);
+    // 9.06: Pascal block comments keep their opener: a { } comment closes
+    // with } only, a (* *) one with *) only (same rule SynBlockStateAt now
+    // uses). bInParen rides the same carry as bIn.
+    bool bInParen = false;
 
     if (bIn)
     {
@@ -12139,8 +12368,9 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
         {
             while (i < iHi)
             {
-                if (p[i] == L'}') { i++; bIn = false; break; }
-                if (p[i] == L'*' && i + 1 < iHi && p[i + 1] == L')') { i += 2; bIn = false; break; }
+                // 9.06: the closer must match the opener (see SynBlockStateAt)
+                if (!bInParen && p[i] == L'}') { i++; bIn = false; break; }
+                if (bInParen && p[i] == L'*' && i + 1 < iHi && p[i + 1] == L')') { i += 2; bIn = false; break; }
                 i++;
             }
         }
@@ -12164,10 +12394,43 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
         }
         if (bHtml && ch == L'<')
         {
+            // 9.06: the tag AND its attribute names. "<a href=x>" paints the
+            // tag name as a keyword and every attribute name (identifiers up
+            // to '=' or '>') as a number; the quoted values keep the string
+            // colour of the '"' branch below. One scan of the whole tag: the
+            // row painter never re-walks it.
             const int a = i++;
             if (i < iHi && (p[i] == L'/' || p[i] == L'!')) i++;
             while (i < iHi && p[i] != L'>' && p[i] != L' ' && p[i] != L'\t') i++;
-            pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_KW; c++; continue;
+            pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_KW; c++;
+            while (c < cMax && i < iHi && p[i] != L'>')
+            {
+                while (i < iHi && (p[i] == L' ' || p[i] == L'\t' || p[i] == L'\r' || p[i] == L'\n' ||
+                    p[i] == L'=' || p[i] == L'/')) i++;
+                if (i >= iHi || p[i] == L'>') break;
+                if (p[i] == L'"')                          // a quoted value: the string branch's rule
+                {
+                    const int v = i++;
+                    while (i < iHi && p[i] != L'"') i++;
+                    if (i < iHi) i++;
+                    pStart[c] = v; pEnd[c] = i; pKind[c] = SYN_STR; c++;
+                    continue;
+                }
+                const int v = i;                            // an attribute name
+                while (i < iHi && p[i] != L'=' && p[i] != L'>' && p[i] != L' ' && p[i] != L'\t' && p[i] != L'/') i++;
+                if (i > v) { pStart[c] = v; pEnd[c] = i; pKind[c] = SYN_NUM; c++; }
+            }
+            if (i < iHi && p[i] == L'>') i++;
+            continue;
+        }
+        // 9.06: HTML entities (&amp; &#123; &nbsp;) paint as strings
+        if (bHtml && ch == L'&')
+        {
+            const int a = i++;
+            while (i < iHi && p[i] != L';' && p[i] != L' ' && p[i] != L'<' && p[i] != L'\r' && p[i] != L'\n') i++;
+            if (i < iHi && p[i] == L';') i++;
+            if (i - a >= 3) { pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_STR; c++; continue; }
+            i = a;                                          // a lone '&': plain text after all
         }
 
         if (bBlockSlash && ch == L'/' && i + 1 < iHi && p[i + 1] == L'/')
@@ -12183,6 +12446,13 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
             pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_COMMENT; c++; continue;
         }
         if (bHash && ch == L'#')
+        {
+            pStart[c] = i; pEnd[c] = iHi; pKind[c] = SYN_COMMENT; c++; i = iHi; continue;
+        }
+        // 9.06: the C-family preprocessor (#include / #define / #pragma...):
+        // the whole line paints as a comment. A '#' inside an identifier is
+        // never reached here (the identifier branch consumed it whole).
+        if (bPre && ch == L'#')
         {
             pStart[c] = i; pEnd[c] = iHi; pKind[c] = SYN_COMMENT; c++; i = iHi; continue;
         }
@@ -12204,27 +12474,43 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
         if (bPas && ch == L'{')
         {
             const int a = i++; while (i < iHi && p[i] != L'}') i++;
-            if (i < iHi) i++; else bIn = true;
+            if (i < iHi) i++; else { bIn = true; bInParen = false; }   // 9.06: the opener rides the carry
             pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_COMMENT; c++; continue;
         }
         if (bPas && ch == L'(' && i + 1 < iHi && p[i + 1] == L'*')
         {
             const int a = i; i += 2;
             while (i + 1 < iHi && !(p[i] == L'*' && p[i + 1] == L')')) i++;
-            if (i + 1 < iHi) i += 2; else { i = iHi; bIn = true; }
+            if (i + 1 < iHi) i += 2; else { i = iHi; bIn = true; bInParen = true; }
             pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_COMMENT; c++; continue;
         }
 
-        if (ch == L'"' || ch == L'\'')
+        // 9.06: the apostrophe opens a string only where the language has one
+        // (bAposStr). In Basic it is the comment branch above; in ASM, JSON,
+        // Log and HTML it is plain text now (a lone "user's" used to paint
+        // the rest of the row as a string).
+        if (ch == L'"' || (ch == L'\'' && bAposStr))
         {
             const WCHAR qch = ch;
             const int a = i++;
-            while (i < iHi && p[i] != qch)
+            if (bPas && qch == L'\'')
             {
-                if (p[i] == L'\\' && i + 1 < iHi) i += 2;
-                else i++;
+                // Pascal: no backslash escapes; '' is a literal quote
+                while (i < iHi && p[i] != qch && p[i] != L'\r' && p[i] != L'\n')
+                {
+                    if (p[i] == L'\'' && i + 1 < iHi && p[i + 1] == L'\'') i += 2;
+                    else i++;
+                }
             }
-            if (i < iHi) i++;
+            else
+            {
+                while (i < iHi && p[i] != qch && p[i] != L'\r' && p[i] != L'\n')
+                {
+                    if (p[i] == L'\\' && i + 1 < iHi) i += 2;
+                    else i++;
+                }
+            }
+            if (i < iHi && p[i] == qch) i++;
             pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_STR; c++; continue;
         }
 
@@ -12244,6 +12530,22 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
             pStart[c] = a; pEnd[c] = i; pKind[c] = k; c++; continue;
         }
 
+        // 9.06: number literals. The old branch ate ':', '-', 'T', 'Z' after a
+        // digit in EVERY language (that is the shape of an ISO timestamp, a
+        // LOG-only need): SQL "price=10-2" or C "x=1-2" painted ONE number
+        // across the operator. The timestamp shape is now LOG-only, and the
+        // token gains what real code writes: binary 0b / octal 0o (C++ / C# /
+        // JS / TS / Python / Rust / Swift / Go hex-only keeps 0x), a decimal
+        // exponent (1e5 / 1.5E-3), digit separators (1_000_000: C++ / C# /
+        // JS / TS / Python / Rust / Swift; kept for the others too — an
+        // underscore-glued word was never a valid identifier at this point)
+        // and the integer / float / BigInt suffixes of each family:
+        //   C/C++: u U l L (100UL, 42LL)      C#: f F d D m M u U l L (1.5m)
+        //   JS/TS: n (100n)                   Python: j J (2.5j)
+        //   Rust:  u8 u16 u32 u64 u128 usize i8..i128 isize f32 f64 (10u8)
+        //   Go:    nothing (10.0 fine)        SQL/LOG: none (plain digits)
+        // Pascal / Basic hex-and-friends have their own openers below ($FF,
+        // %1010, #13, &HFF, &O777) so they never reach this branch.
         if (SynIsDigit(ch) || (ch == L'.' && i + 1 < iHi && SynIsDigit(p[i + 1])))
         {
             const int a = i++;
@@ -12253,11 +12555,85 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
                 while (i < iHi && ((p[i] >= L'0' && p[i] <= L'9') ||
                     (p[i] >= L'a' && p[i] <= L'f') || (p[i] >= L'A' && p[i] <= L'F'))) i++;
             }
+            else if (a + 1 < iHi && p[a] == L'0' && !bPas && !bBasic && !bLog &&
+                (p[a + 1] == L'b' || p[a + 1] == L'B' || p[a + 1] == L'o' || p[a + 1] == L'O'))
+            {
+                // 0b1010 / 0O777: the digit set follows the base (bin 0-1, oct 0-7)
+                const bool bOct = (p[a + 1] == L'o' || p[a + 1] == L'O');
+                const WCHAR cMax = bOct ? L'7' : L'1';
+                i++;
+                while (i < iHi && p[i] >= L'0' && p[i] <= cMax) i++;   // (no '_' glue: 0b_1 is rare, keep it tight)
+            }
             else
             {
-                while (i < iHi && (SynIsDigit(p[i]) || p[i] == L'.' || p[i] == L'_' ||
-                    p[i] == L':' || p[i] == L'-' || p[i] == L'T' || p[i] == L'Z')) i++;
+                bool bExp = false;                          // one exponent only (1e5e5 is not a number)
+                while (i < iHi)
+                {
+                    const WCHAR d = p[i];
+                    if (SynIsDigit(d) || d == L'.' || d == L'_') { i++; continue; }
+                    if (!bExp && !bPas && !bBasic && !bLog &&
+                        (d == L'e' || d == L'E') && i + 1 < iHi &&
+                        (SynIsDigit(p[i + 1]) ||
+                         ((p[i + 1] == L'+' || p[i + 1] == L'-') && i + 2 < iHi && SynIsDigit(p[i + 2]))))
+                    {
+                        bExp = true;
+                        i += 2;                             // 'e' and the sign / first digit
+                        continue;
+                    }
+                    if (bLog && (d == L':' || d == L'-' || d == L'T' || d == L'Z')) { i++; continue; }
+                    break;
+                }
             }
+            // suffixes: u U l L n j J f F d D m M and Rust's sized tails (u8..f64).
+            // The sized tail is tested FIRST: "10u8" is u8, never 'u' + a new number 8.
+            while (i < iHi)
+            {
+                const WCHAR s1 = p[i];
+                if (bPas || bBasic || bLog) break;        // none of those languages has a suffix
+                if ((s1 == L'i' || s1 == L'u' || s1 == L'f') && i + 1 < iHi &&
+                    ((p[i + 1] >= L'0' && p[i + 1] <= L'9') || p[i + 1] == L's'))
+                {
+                    int k = i + 1;
+                    while (k < iHi && ((p[k] >= L'0' && p[k] <= L'9') || p[k] == L's')) k++;
+                    i = k;
+                    continue;
+                }
+                if (s1 == L'u' || s1 == L'U' || s1 == L'l' || s1 == L'L' ||
+                    s1 == L'n' || s1 == L'j' || s1 == L'J' ||
+                    s1 == L'f' || s1 == L'F' || s1 == L'd' || s1 == L'D' || s1 == L'm' || s1 == L'M')
+                {
+                    i++;
+                    continue;
+                }
+                break;
+            }
+            pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_NUM; c++; continue;
+        }
+        // 9.06: Pascal number openers: $FF (hex), %1010 (bin), #13 (char code)
+        if (bPas && (ch == L'$' || ch == L'%') && i + 1 < iHi &&
+            ((p[i + 1] >= L'0' && p[i + 1] <= L'9') || (p[i + 1] >= L'a' && p[i + 1] <= L'f') ||
+             (p[i + 1] >= L'A' && p[i + 1] <= L'F') || (ch == L'%' && p[i + 1] <= L'1')))
+        {
+            const int a = i++;
+            while (i < iHi && ((p[i] >= L'0' && p[i] <= L'9') ||
+                (ch == L'$' && ((p[i] >= L'a' && p[i] <= L'f') || (p[i] >= L'A' && p[i] <= L'F'))))) i++;
+            pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_NUM; c++; continue;
+        }
+        if (bPas && ch == L'#')
+        {
+            const int a = i++;
+            while (i < iHi && SynIsDigit(p[i])) i++;
+            pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_NUM; c++; continue;
+        }
+        // 9.06: Basic / VB number openers: &HFF (hex), &O777 / &777 (octal)
+        if (bBasic && ch == L'&' && i + 1 < iHi &&
+            (p[i + 1] == L'H' || p[i + 1] == L'h' || p[i + 1] == L'O' || p[i + 1] == L'o' ||
+             SynIsDigit(p[i + 1])))
+        {
+            const int a = i++;                              // '&'
+            if (p[i] == L'H' || p[i] == L'h') { i++; while (i < iHi && ((p[i] >= L'0' && p[i] <= L'9') || (p[i] >= L'a' && p[i] <= L'f') || (p[i] >= L'A' && p[i] <= L'F'))) i++; }
+            else if (p[i] == L'O' || p[i] == L'o') { i++; while (i < iHi && p[i] >= L'0' && p[i] <= L'7') i++; }
+            else { while (i < iHi && p[i] >= L'0' && p[i] <= L'7') i++; }
             pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_NUM; c++; continue;
         }
 
@@ -12302,6 +12678,7 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
             {
                 i++;
                 bIn = true;
+                bInParen = false;               // 9.06: opener tracked (same rule as the loop)
                 while (i < iHi && p[i] != L'}') i++;
                 if (i < iHi) { i++; bIn = false; }
             }
@@ -12309,6 +12686,7 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
             {
                 i += 2;
                 bIn = true;
+                bInParen = true;
                 while (i + 1 < iHi && !(p[i] == L'*' && p[i + 1] == L')')) i++;
                 if (i + 1 < iHi) { i += 2; bIn = false; }
                 else i = iHi;
@@ -12316,7 +12694,7 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
             else i++;
         }
     }
-    if (pbInBlock) *pbInBlock = bIn;
+    if (pbInBlock) { *pbInBlock = bIn; }
     return c;
 }
 
@@ -13841,6 +14219,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         COLORREF clrText = ColorOrDefault(g_clrText, ThText());
         COLORREF clrSelBg = ThSelBg();
         COLORREF clrSelTx = ThSelTx();
+        const COLORREF clrGreenBand = ColorOrDefault(g_clrGreenbar, ThGreenbar());   // 9.05: the same colour the brush was made with
 
         // V5: compute wrap width once
         int iMaxChars = 0;
@@ -13911,6 +14290,8 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         const int nPatHilite = bHiliteFast ? lstrlenW(szFind) : 0;
         const int iScrollCols = (iHexCharW > 0) ? (pState->iScrollX / iHexCharW) : 0;
         const int iVisCols = (iHexCharW > 0) ? ((pState->iScrollX + rc.right) / iHexCharW + 1) : 0;
+        // 9.06: the match arrays live once per paint, not once per line.
+        int aHiLo[kHiliteMax], aHiHi[kHiliteMax];
 
         for (int iLine = iLine0; iLine < pState->cLines && y < yBottom; iLine++)
         {
@@ -13921,7 +14302,6 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
 
             // Highlight Matches: plain + no wrap/tabs/freeze scans only the
             // visible column window (8.05/8.07); otherwise the whole line.
-            int aHiLo[kHiliteMax], aHiHi[kHiliteMax];
             int iHiLo = iLineStart, iHiHi = iDispEnd;
             if (bHiliteFast)
             {
@@ -13932,7 +14312,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             }
             int cHiSpans = (g_bHiliteAll && iView != VIEW_HEX && szFind[0] != L'\0')
                 ? TvCollectMatches(pState->pText, iHiLo, iHiHi, aHiLo, aHiHi, kHiliteMax, szFind, fr.Flags,
-                    iHiLo == iLineStart)
+                    iHiLo == iLineStart, bHiliteFast ? nPatHilite : -1)
                 : 0;
 
             // V5: greenbar background for this logical line; 5.8: the
@@ -13966,7 +14346,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             }
             else if (pState->bGreenbar && (iLine & 1))
             {
-                hbrBg = hbrGreen;             clrBg = ThGreenbar();
+                hbrBg = hbrGreen;             clrBg = clrGreenBand;
             }
             else
             {
@@ -14214,6 +14594,14 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             case VK_RETURN:
             case VK_SPACE:  ZipOpenSelected(); return 0;
             case VK_ESCAPE:
+                // 9.05: an extract in flight is cancelled FIRST (the same order as the general ESC
+                // below). This branch used to close the whole archive underneath the worker.
+                if (g_pZipJob != nullptr)
+                {
+                    InterlockedExchange(&g_bZipExtractCancel, 1);
+                    StatusFlash(L"Cancelling ZIP extract\x2026");
+                    return 0;
+                }
                 // Leave ZIP list → parent directory Lister (archive selected).
                 ZipExitToLister();
                 return 0;
@@ -15456,7 +15844,7 @@ void UpdateHexMetrics(void)
         return;
     }
     HGDIOBJ hOld = SelectObject(hdc, hFont);
-    TEXTMETRICW tm;
+    TEXTMETRICW tm = {};                    // 9.06: zeroed (a failed query keeps sane metrics; clamps below)
     if (GetTextMetricsW(hdc, &tm))
     {
         iHexLineH = tm.tmHeight + tm.tmExternalLeading;
@@ -15713,11 +16101,39 @@ static const std::wregex* GetCachedRegex(void)
 // whole-range search (one call, no per-line overhead on multi-million-line
 // files). A search that starts in the middle of a line (Find Next from the
 // caret) passes match_prev_avail for that first partial line, as before.
+// 9.05: a real anchor is a ^ or $ OUTSIDE a [class] and not escaped. The old test (wcschr) also fired on
+// [^,]* and \$, which sent patterns with no anchor through the slower line-by-line walk (and stopped
+// a [^x]* from running across a line break, unlike the same pattern without the class).
+static bool RegexHasAnchor(const WCHAR* p)
+{
+    bool bClass = false;
+    for (; *p != L'\0'; p++)
+    {
+        if (*p == L'\\')
+        {
+            if (p[1] != L'\0') p++;                  // escaped character: never an anchor
+        }
+        else if (bClass)
+        {
+            if (*p == L']') bClass = false;
+        }
+        else if (*p == L'[')
+        {
+            bClass = true;
+        }
+        else if (*p == L'^' || *p == L'$')
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool RegexSearchSeg(const std::wregex& re, const WCHAR* pFrom, const WCHAR* pLimit, const WCHAR* pszText, std::wcmatch& m)
 {
     using std::regex_constants::match_default;
     using std::regex_constants::match_prev_avail;
-    if (wcschr(szFind, L'^') == nullptr && wcschr(szFind, L'$') == nullptr)
+    if (!RegexHasAnchor(szFind))
     {
         return std::regex_search(pFrom, pLimit, m, re, (pFrom > pszText) ? match_prev_avail : match_default);
     }
@@ -16261,6 +16677,10 @@ void PrintCurrentView(void)
         DEFAULT_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
     HGDIOBJ hFontUse = (hFontPrint != nullptr) ? (HGDIOBJ)hFontPrint : (HGDIOBJ)hFont;
     bool bDone = false;
+    // 9.06: ESC cancel / page count live beside bDone — the summary below the
+    // StartDoc block reads them, so the block can no longer own them.
+    int cPages = 0;
+    bool bCancel = false;
     if (StartDocW(pd.hDC, &di) > 0)
     {
         const int cx = GetDeviceCaps(pd.hDC, HORZRES);
@@ -16269,7 +16689,7 @@ void PrintCurrentView(void)
         const int yTop = cy / 20;
         const int yBottom = cy - cy / 20;
         HGDIOBJ hOld = SelectObject(pd.hDC, hFontUse);
-        TEXTMETRICW tm;
+        TEXTMETRICW tm = {};               // 9.06: zeroed — a failed GetTextMetricsW must not leave garbage metrics
         GetTextMetricsW(pd.hDC, &tm);
         int cyLine = tm.tmHeight + tm.tmExternalLeading;
         int cxChar = tm.tmAveCharWidth;
@@ -16279,12 +16699,21 @@ void PrintCurrentView(void)
         if (cCols < 1) cCols = 1;
         WCHAR szHdr[MAX_PATH + 64];
         lstrcpynW(szHdr, (g_szCurrentFile[0] != L'\0') ? g_szCurrentFile : L"4More", _countof(szHdr));
-        int cPages = 0;
         int y = yBottom;                    // forces the first StartPage
         bool bPageOpen = false;
         bool bStop = false;
         for (int iLine = 0; iLine < g_tv.cLines && !bStop; iLine++)
         {
+            // 9.06: ESC cancels the job. The loop owns the UI thread (no message
+            // pump runs here), so the key never arrives as WM_KEYDOWN: only the
+            // async key state can be seen. Checked once per LOGICAL line: cheap,
+            // and a 2000-page job is finally escapable.
+            if ((cPages & 0x0F) == 0 && (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0)
+            {
+                bCancel = true;
+                bStop = true;
+                break;
+            }
             const int iLS = g_tv.pLineStarts[iLine];
             const int iLE = (iLine + 1 < g_tv.cLines) ? g_tv.pLineStarts[iLine + 1] : g_tv.cch;
             const int iDE = TV_DispEnd(g_tv.pText, iLS, iLE);
@@ -16355,15 +16784,28 @@ void PrintCurrentView(void)
         }
         EndDoc(pd.hDC);
         SelectObject(pd.hDC, hOld);
-        bDone = true;
+        bDone = !bCancel;
     }
     if (hFontPrint) DeleteObject(hFontPrint);
     DeleteDC(pd.hDC);
     if (pd.hDevMode) GlobalFree(pd.hDevMode);
     if (pd.hDevNames) GlobalFree(pd.hDevNames);
-    if (bDone)
+    if (bCancel)
+    {
+        WCHAR sz[64];
+        wsprintfW(sz, L"Print cancelled at page %d.", cPages);
+        StatusFlash(sz);
+    }
+    else if (bDone)
     {
         StatusFlash(bTruncated ? L"Print job sent (cut at 2000 pages)." : L"Print job sent.");
+    }
+    else
+    {
+        // 9.06: StartDocW failed (no printer, spooler down, job refused): the
+        // dialog succeeded but nothing was queued, and the status bar stayed
+        // silent about it.
+        StatusFlash(L"Could not start the print job.");
     }
 }
 
@@ -16551,10 +16993,18 @@ static std::wstring CsvFit(const std::wstring& s, int w)
 static bool CsvContainsI(const std::wstring& hay, const WCHAR* needleLower, size_t nn)
 {
     if (nn == 0) return true;
-    if (hay.size() < nn) return false;
-    std::wstring h = hay;
-    CharLowerBuffW(&h[0], (DWORD)h.size());
-    return h.find(needleLower, 0, nn) != std::wstring::npos;
+    const size_t nh = hay.size();
+    if (nh < nn) return false;
+    // 9.05: folds each character in place (FifLower: ASCII without an API call); the old version copied
+    // and lowered the WHOLE cell into a new string for every cell of every row it tested.
+    const WCHAR* h = hay.c_str();
+    for (size_t i = 0; i + nn <= nh; i++)
+    {
+        size_t k = 0;
+        while (k < nn && FifLower(h[i + k]) == needleLower[k]) k++;
+        if (k == nn) return true;
+    }
+    return false;
 }
 
 // Re-render the model with the current sort / filter. iKeepLine / iKeepCol: put the caret back there
@@ -16659,10 +17109,23 @@ static void CsvRender(int iKeepLine, int iKeepCol)
     {
         for (int c = 0; c < nc; c++)
         {
-            const std::wstring s = CsvFit(((size_t)c < cells.size()) ? cells[(size_t)c] : kEmpty, w[(size_t)c]);
-            const int pad = w[(size_t)c] - (int)s.size();
-            if (g_csvNum[(size_t)c]) { out.append((size_t)pad, L' '); out += s; }
-            else { out += s; out.append((size_t)pad, L' '); }
+            // 9.05: the cell is appended straight from the model (same cut rule as CsvFit: a too-long cell
+            // keeps w-1 characters and an ellipsis): no temporary string per cell.
+            const std::wstring& src = ((size_t)c < cells.size()) ? cells[(size_t)c] : kEmpty;
+            const int wc = w[(size_t)c];
+            int len = (int)src.size();
+            bool bEll = false;
+            if (len > wc)
+            {
+                if (wc <= 1) len = (wc > 0) ? wc : 0;
+                else { len = wc - 1; bEll = true; }
+            }
+            const int pad = wc - len - (bEll ? 1 : 0);
+            const bool bRight = g_csvNum[(size_t)c] != 0;
+            if (bRight) out.append((size_t)pad, L' ');
+            out.append(src, 0, (size_t)len);
+            if (bEll) out += L'\x2026';
+            if (!bRight) out.append((size_t)pad, L' ');
             if (c + 1 < nc) out += L" \x2502 ";
         }
         out += L"\r\n";
@@ -19829,7 +20292,7 @@ static void ZipRefreshView(void)
         if (isDir)
             lstrcpynW(sizeRaw, L"<DIR>", 40);
         else
-            U64ToWide(sizeRaw, cbSize);
+            FormatU64Locale(sizeRaw, 40, cbSize);         // 9.06: same regional grouping as the Lister's Size column
         ListerPadLeft(sizeField, kSize, sizeRaw);        // right-aligned sizes, like the Lister
         listing.append(L"  ", 2);                          // 9.05: appends, not a wsprintfW per row
         listing.append(nameField, kName);
@@ -20213,6 +20676,25 @@ static void ZipViewSibling(int delta)
     ZipFree();
     lstrcpynW(g_szCurrentFile, szArc, MAX_PATH);
     ViewSiblingFile(delta);
+    // 9.06: Backspace past the FIRST member of an archive is the mirror of
+    // Space past the last: the PREVIOUS sibling of the .zip opens, and when
+    // that sibling is itself an archive its list must come up with the LAST
+    // file member selected (Enter/Bksp from there keeps walking backwards).
+    // Before, EnterZipMode always selected member 0, so walking backwards
+    // through archives restarted at the TOP of each previous one.
+    if (delta < 0 && g_bZipMode && g_pZip != nullptr)
+    {
+        const unsigned nSib = ZipCount(g_pZip);
+        for (unsigned k = nSib; k > 0; k--)
+        {
+            if (!ZipEntryIsDir(g_pZip, k - 1))
+            {
+                g_iZipSel = (int)k - 1;
+                ZipFocusSel();
+                break;
+            }
+        }
+    }
 }
 
 static void ZipReturnFromEntry(void)
@@ -21517,11 +21999,10 @@ static long ProfileLong(LPCWSTR pszKey, long lDefault)
     int c = 0;
     while (*v >= L'0' && *v <= L'9')
     {
-        ul = ul * 10u + (unsigned long)(*v - L'0');
-        if (ul > 0x7FFFFFFFu)
-        {
-            ul = 0x7FFFFFFFu;
-        }
+        // 9.05: saturate BEFORE the multiply. unsigned long is 32 bits on Windows: "99999999999" wrapped
+        // modulo 2^32 to a small number (the clamp after the multiply never saw it).
+        const unsigned long d = (unsigned long)(*v - L'0');
+        ul = (ul > (0x7FFFFFFFul - d) / 10ul) ? 0x7FFFFFFFul : ul * 10ul + d;
         v++;
         c++;
     }
@@ -21700,6 +22181,7 @@ void LoadSettings(void)
     if (g_iHexGroup != 1 && g_iHexGroup != 2 && g_iHexGroup != 4 && g_iHexGroup != 8) g_iHexGroup = 8;
     if (g_iTabWidth < 1 || g_iTabWidth > 16) g_iTabWidth = 8;
     g_bRegexFind = (ProfileLong(L"RegexFind", 0) != 0);
+    g_bCsvHeader = (ProfileLong(L"CsvHeader", 1) != 0);                       // 9.05: First Row is Header survives a restart
     // 6.22: the new keys (defaults keep the shipped behavior: highlight on,
     // watcher on, no reopen, whole word off)
     g_bHiliteAll = (ProfileLong(L"HighlightAll", 1) != 0);
@@ -21809,6 +22291,7 @@ void SaveSettings(void)
     p += wsprintfW(p, L"HexBpl=%d", g_iHexBpl) + 1;
     p += wsprintfW(p, L"HexGroup=%d", g_iHexGroup) + 1;                   // 6.08
     p += wsprintfW(p, L"RegexFind=%d", g_bRegexFind ? 1 : 0) + 1;
+    p += wsprintfW(p, L"CsvHeader=%d", g_bCsvHeader ? 1 : 0) + 1;              // 9.05
     // 6.22: the new toggles
     p += wsprintfW(p, L"HighlightAll=%d", g_bHiliteAll ? 1 : 0) + 1;
     p += wsprintfW(p, L"SyntaxLang=%d", g_iSyntaxLang) + 1;

@@ -30,7 +30,7 @@ Inspired by the classic V File Viewer, 4More delivers the essential large-file e
 
 ---
 
-## Limits (Build 9.05)
+## Limits (Build 9.06)
 
 4More never tries to load an entire huge file into memory. Everything is paged.
 
@@ -86,6 +86,7 @@ The program is fully DPI-aware and works correctly on multi-monitor setups, incl
 
 ### Views & encodings
 - Text, Hexadecimal, CSV/TSV table (`.csv` / `.tsv` files open as a table automatically)
+- Syntax highlighting for 17 languages (View > Syntax; auto by extension): comments (line/block, per-language), strings & char literals (CR/LF-bounded), numbers (hex `0x`, binary `0b`, octal `0o`, exponents, separators, suffixes `UL`/`f`/`n`/`j`/`u8`, Pascal `$FF`/`#13`, VB `&HFF`), keywords per language, C preprocessor lines, HTML attributes & entities, ISO timestamps in logs
 - ANSI (system or any of 21 extra code pages), UTF-8, UTF-16 LE/BE, UTF-32 LE/BE, EBCDIC
 - Automatic BOM + statistical detection; manual override at any time
 - Configurable hex layout (bytes/line + grouping)
@@ -102,7 +103,7 @@ The program is fully DPI-aware and works correctly on multi-monitor setups, incl
 - Highlight all matches on the visible page
 
 ### File tools
-- **ZIP browse** (9.00; Space/Bksp walk members — past ends open next/prev sibling of the `.zip`; ESC from a member returns to the archive list, ESC from the list closes the ZIP and returns to the parent Lister with the archive selected; miniz via `miniz_build.c` + `miniz_config.h`, `miniz.c` untouched): open `.zip` / `.jar` / Office Open XML / …, list entries, view a member in memory (no extract to disk, no DLL)
+- **ZIP browse** (9.00; Space/Bksp walk members — past the last member Space opens the next sibling `.zip`; past the first member Bksp opens the previous sibling `.zip` with its LAST member selected; ESC from a member returns to the archive list, ESC from the list closes the ZIP and returns to the parent Lister with the archive selected; miniz via `miniz_build.c` + `miniz_config.h`, `miniz.c` untouched): open `.zip` / `.jar` / Office Open XML / …, list entries, view a member in memory (no extract to disk, no DLL)
 - **Lister** (directory browser, `Ctrl+L`): coloured title, key hints, sortable column header (▲/▼), folder / archive / tag markers, ISO dates, thousands separators, footer summary. `F6` / `F7` / `F8` sort by Name / Size / Date (same key again reverses), `F5` refreshes, `F` filters the files by mask (`*.cpp;*.h`, or plain text to match anywhere; folders always show), the key hints are drawn in bold, the Lister never shows a line-number column, `Enter` / `Space` open, `Ins` tags (and steps down), `/` tags by regex, `Bksp` or the `..` row goes to the parent folder (which stays selected), `PgUp`/`PgDn` move one screen. Names are kept in one pool, so a folder with 100 000 entries needs a few MB, not 50 Archives (`.zip`, `.jar`, `.apk`, `.cbz`, `.nupkg`, `.whl`, `.wsz`, `.zipx`) are marked and grouped like folders (`<ZIP>`)
 - **CSV / TSV table**: real field parser (quotes, `""`, line breaks inside quotes), coloured header row, rule line, column separators, numeric columns right-aligned. The column under the caret drives the commands: `F6` sorts (ascending, descending, off; numeric-aware), `F7` filters (case-insensitive substring, `!text` excludes), `F8` clears both. *View > CSV Columns* also has *First Row is Header*
 - Tail File (follow growing logs)
@@ -128,8 +129,9 @@ The program is fully DPI-aware and works correctly on multi-monitor setups, incl
 
 ```
 4More [file] [/hex] [/utf8] [/unicode] [/utf16be] [/utf32] [/utf32be]
-      [/ebcdic] [/ansi] [/cp:N] [/tail] [/wrap] [/lines] [/ws]
-      [/dark] [/light]
+      [/ebcdic] [/ansi] [/cp:N] [/tail] [/wrap] [/lines] [/ws] [/csv]
+      [/freeze:N] [/find:text] [/regex] [/goto:N] [+N]
+      [/dark] [/light] [/borland]
 ```
 
 | Switch          | Effect |
@@ -141,7 +143,13 @@ The program is fully DPI-aware and works correctly on multi-monitor setups, incl
 | `/wrap`         | Start with word wrap on |
 | `/lines`        | Start with line-number gutter on |
 | `/ws`           | Show whitespace |
-| `/dark` `/light`| Force theme |
+| `/csv`          | Format the page as a CSV/TSV table after load |
+| `/freeze:N`     | Keep N columns fixed while scrolling (0–200) |
+| `/find:text`    | Seed the Find pattern |
+| `/regex`        | Find uses regular expressions |
+| `/goto:N`       | Go to absolute byte offset after load (decimal or `0x` hex) |
+| `+N`            | Go to line N after load (`4More +120 app.log`) |
+| `/dark` `/light` `/borland` | Force theme |
 
 Switches also accept a leading `-`.
 
@@ -170,7 +178,7 @@ Switches also accept a leading `-`.
 | `F4` / `Shift+F4`      | Next / previous Compare difference |
 | `Ctrl++` / `Ctrl+-`    | Font size |
 | `Home` / `End`         | Start / end of the file (same as Ctrl+Home / Ctrl+End) |
-| `Space` / `Backspace`  | Next / previous sibling file; inside a ZIP member: next/prev member (past ends → sibling of `.zip`) |
+| `Space` / `Backspace`  | Next / previous sibling file; inside a ZIP member: next/prev member (past the last → next `.zip`; past the first → previous `.zip` with its last member selected) |
 | `Esc`                  | Cancel long op; ZIP member → archive list; ZIP list → parent Lister; else Lister/exit |
 
 ---

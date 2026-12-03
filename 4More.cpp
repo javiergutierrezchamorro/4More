@@ -1,6 +1,219 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
-   Build 9.09
+   Build 9.17
+
+   Version 9.17 (perceived performance — repaint only what changed):
+
+   - STUDY: the latency paths a user FEELS were read end to end — erase
+     handling, caret movement, lister/ZIP selection moves, wheel scrolling,
+     page flips, the current-line band, and the paint's per-row work.
+   - MAIN WIN (Lister / ZIP list): a focus move changed TWO rows, but
+     TvFocusRow invalidated the WHOLE control — every arrow key paid a full
+     listing-page repaint (header, every row's runs, footer). The selection
+     is widened AFTER TV_ScrollCaret's delta, so that delta never saw the
+     highlight: TvFocusRow now runs the same delta again for just the
+     widened span. Hammering DOWN a big directory now repaints 2 rows per
+     key instead of ~60. ZipFocusSel delegates to TvFocusRow, so both lists
+     get it. Scroll changes still blit (TV_ScrollRows) and repaint only the
+     exposed strip, as before.
+   - COMPANION FIX: the 9.09 in-place tag patch (ListerToggleTag) rode the
+     full invalidate to refresh the patched footer digit — it now
+     invalidates the footer line explicitly through the new
+     TvInvalidateTextRow (one-row rect; wrap/missing metrics fall back to
+     a full repaint). The patched ROW itself repaints through the
+     selection delta.
+   - AUDITED ALREADY-OPTIMAL (left untouched): both WndProcs answer
+     WM_ERASEBKGND with 1 and every InvalidateRect passes FALSE (no
+     background erase anywhere); text-view caret moves use the 5.5
+     selection delta plus the row-scoped current-line band (5.8), and
+     invalidate NOTHING when the selection is empty; wheel scrolling blits
+     with the cached lines-per-notch (6.21); TV_LineFromChar is memoized;
+     brushes, fonts, locale and key-repeat stages are all cached; loads
+     are async with the first page painted on WM_APP_LOADDONE.
+
+   Version 9.16 (keyboard audit — one ESC chain, F3 routes final):
+
+   - AUDIT: every keyboard route re-read end to end (message loop,
+     TextViewProc WM_KEYDOWN Lister/ZIP/general branches, WM_CHAR, the
+     frame's WM_KEYDOWN, the accelerator table).
+   - FIX (ESC): the subclass carried its own copy of the frame's ESC chain
+     and it had DRIFTED — it was missing the export / hash / FIF / compare
+     cancel branches, so ESC in the viewer (where this control eats the
+     key first) closed the whole program while those jobs ran. The chains
+     are now ONE: the control forwards VK_ESCAPE to the frame, whose
+     cancel-first chain (byte search → export → hash → FIF → compare →
+     find dialog → ZIP extract → Lister/ZIP returns → "ESC to Exit") is
+     the single owner. ~40 duplicated lines gone; ZIP-list and Lister ESC
+     behaviour unchanged.
+   - F3 FINAL ARCHITECTURE (all builds, no double-fire):
+     * Lister / ZIP list: the message-loop pre-translate (9.15) opens the
+       selection BEFORE any accelerator or proc can touch the key. The
+       keydown VK_F3 cases (9.14) were provably unreachable — removed.
+     * Text view: the ID_FINDNEXT accelerator handles plain F3 in table
+       builds; the keydown's plain-F3 case (NEW, 9.16) is the table-less
+       fallback. Ctrl+F3 / Shift+F3 unchanged.
+     * The Find Next MENU item keeps opening the selection in Lister/ZIP
+       mode (9.12 routing, reachable by mouse).
+   - FIX (ZIP list): BACKSPACE now mirrors the Lister's "one level up" —
+     out of the archive to the directory Lister — instead of falling
+     through to the general handler, which only beeped.
+   - Verified clean: TV_KeyStage needs no WM_KEYUP bookkeeping (pure
+     timestamp state); ViewSiblingFile already guards ZIP modes; Ctrl+C /
+     Ctrl+A keydown fallbacks stay reachable in table-less builds; the
+     census stays at 0 unused symbols.
+
+   Version 9.15 (F3, third report — loop-level pre-translate):
+
+   - FIX: F3 in the Lister / ZIP list now opens the selected entry from THE
+     MESSAGE LOOP ITSELF: the pre-translate step runs BEFORE
+     TranslateAccelerator, so it beats whatever the binary's accelerator
+     table does with VK_F3 — including a stale .res that swallows the key
+     into a command id this source never sees. Zero dependence on resource
+     vintage; Enter and Space are untouched. This restores the loop-level
+     interception that 9.01 removed (the 9.01 assumption — "the .rc always
+     delivers F3 as ID_FINDNEXT" — is falsified by three field reports).
+   - The other two routes stay: WM_COMMAND ID_FINDNEXT (table-equipped
+     builds) and the control's WM_KEYDOWN VK_F3 case (no-table builds).
+     Only one path can fire per keypress. A find dialog keeps the key
+     first, exactly as before.
+
+   Version 9.14 (F3, second report — layered fix):
+
+   - FIX: F3 STILL opened nothing in one real build. The 9.12 routing in
+     WM_COMMAND(ID_FINDNEXT) is correct, but it presumes the accelerator
+     table actually delivers VK_F3 — that build's resources did not (a
+     stale .res / a build without the current .rc), and 9.12 had REMOVED
+     the keyboard fallback that would have covered it. Defense in depth
+     now: BOTH paths exist. WM_COMMAND ID_FINDNEXT opens the selection in
+     Lister / ZIP mode (table-equipped builds), AND the control's WM_KEYDOWN
+     keeps case VK_F3 -> ListerOpenSelected / ZipOpenSelected (and F5-F6-F7-
+     F8 -> rescan / sort) for builds without the table. They cannot double-
+     fire: TranslateAccelerator consumes the key before the control sees it.
+     Enter and Space were always unaffected (no accelerator involved).
+   - If F3 still does nothing after rebuilding BOTH 4More.cpp AND 4More.rc
+     (or relinking the .res), the key never reaches the program: check that
+     the running exe is the new build (About shows 9.14).
+
+   Version 9.13 (deep dead-code sweep + simplification):
+
+   - DEAD-CODE CENSUS (new scripts/deadscan.py): every file-scope macro,
+     variable and function is counted against its real call sites —
+     0 dead macros, 0 never-read / write-only file-scope variables, 0
+     uncalled functions (the scan's only candidates were the entry point
+     and two calls it mis-read: BuildLocaleInfo runs once under its lock;
+     CmpByteFiles is the byte-compare fallback). The compiler census
+     (-Wunused-function / -variable / -but-set-variable) was already clean.
+   - SIMPLIFIED: the two hex row-shade helpers (TV_HexAsciiBg 93%/+18 and
+     TV_HexCaretBg 88%/+34) collapse into one TV_HexShade(c, lightPct,
+     darkAdd) — identical colors, one derivation, both tints documented
+     together.
+   - PERFORMANCE AUDIT (Win32/Win64, x86, x64, ARM64): no GDI object is
+     created per paint (every CreateSolidBrush / CreatePen / CreateFont
+     site is a cache or a one-time init), ThBrush's 24-slot cache covers
+     the per-frame palette (face / zebra / ASCII / caret tints), the paint
+     paths stay O(1) per row, and -O2 syntax builds pass for x86, x64 and
+     ARM64.
+
+   Version 9.12 (the real F3 fix + dead-key cleanup + audit polish):
+
+   - FIX (the 9.11 F3 never fired): F3 is an ACCELERATOR — "VK_F3
+     ID_FINDNEXT" in 4More.rc — so TranslateAccelerator answers it in the
+     message loop and a WM_KEYDOWN case can never see it. The Lister / ZIP
+     behaviour now lives in the WM_COMMAND ID_FINDNEXT handler (the same
+     mode-first pattern the F5-F8 handlers already use): in the Lister or
+     ZIP list F3 views the selected entry, exactly like Enter and Space.
+   - DEAD CODE: the unreachable VK_F3 / VK_F5 / VK_F6 / VK_F7 / VK_F8 cases
+     in the WM_KEYDOWN Lister and ZIP branches are gone (the accelerator
+     table owns those keys; their handlers live in WM_COMMAND). Ctrl+F3 /
+     Shift+F3 stay (not accelerators, reachable).
+   - AUDIT: the 4 remaining sign-compare warnings were stub artifacts —
+     DragQueryFileW / GetMenuItemID / HeapSize in the test rig now return
+     what the real Windows headers return (UINT / SIZE_T); the census is
+     clean (0 warnings beyond the known constexpr-artifact set).
+   - Lister: the rows zebra like the CSV table (the same quiet per-theme
+     tint on every second entry); the selected row's band still wins.
+   - No text-model change; all paint paths remain O(1) per row.
+
+   Version 9.11 (Lister usability + viewer polish):
+
+   - NEW: F3 opens/views the selection in the Lister and in the ZIP list,
+     exactly like Enter and Space (the classic "view" key); the hint lines
+     say so.
+   - Lister: the SELECTED entry sits on the header band with its name in
+     bold — the caret row was easy to lose in a long listing.
+   - CSV: zebra striping on the data rows (a quiet per-theme tint; the
+     header row and rule unchanged), so dense tables track across columns.
+   - Hex: the byte under a collapsed caret gets a soft highlight on its 2
+     hex digits AND on its ASCII twin — the 6.24 inspector and the status
+     bar read exactly that byte; until now a 2-pixel caret bar was the only
+     indicator. Paint-time only (O(1) per row), a real selection keeps its
+     own colors, scrolled-out cells are skipped.
+   - Gutter: the caret row's line number / offset is drawn once more in an
+     accent colour after the batch paint, so the row the inspector reads is
+     findable at a glance (the column itself stays the quiet 5.9.6 gray).
+   - No change to the text model: everything here is paint-time or key
+     routing, so the caching and dirty-clip systems are untouched.
+
+   Version 9.10 (function-by-function audit of the whole file — every line re-read):
+
+   - FIX: the whole-file REGEX scan dereferenced one WCHAR BEFORE the chunk
+     buffer: on a chunk whose start is not a proven line break the anchored
+     path passed match_prev_avail with first == the allocation start, and the
+     engine read pT[-1] (heap under-read + wrong anchors). The flag stays off
+     at the buffer start; the non-anchored path suppresses the phantom \b
+     there with match_not_bow instead.
+   - FIX: WfDecodeChunk KEPT a leading lone low surrogate that the byte/char
+     walkers drop — every whole-file hit on a chunk that starts mid-astral-
+     pair landed 2 bytes off. The UTF-32 walkers counted a unit above 0x10FFFF
+     as 2 chars where the decoder emits ONE U+FFFD: hits shifted after it.
+   - FIX: RunLoadJob leaked the file handle when the 64 KB head allocation
+     failed (the bad_alloc path closes it; the early return did not).
+   - FIX: the three OOM paths of ApplyFilterToPage returned with g_bFilter
+     still true — Go To / Char Inspector demanded "Turn the filter off first"
+     while the FULL page was on screen. Same fix in SetView's SEH fallback to
+     hex (it kept the stale filter; the direct hex path already cleared it).
+   - FIX: IniSplitSection overshot the next INI line by one WCHAR per trimmed
+     leading space: a space-indented line silently dropped every entry after
+     it (positions, recents, settings).
+   - FIX: TV_PaintChunkText re-derives the block-comment carry where
+     synthesis resumes past a raw-drawn selection — a block comment opened
+     or closed inside the selected span mis-colored the row tail and
+     poisoned every following row's carry (the pre-selection run left the
+     state at iSelLo).
+   - FIX: SynTokenize's Pascal '%' number opener admitted any char <= '1'
+     (0/1 were already covered by the digit alternative): "50% done" in a
+     .pas painted as a number token.
+   - FIX: GutterWidth sized the line-number column for the FILTERED count
+     while the labels print ORIGINAL numbers — 7-digit labels clipped in a
+     4-digit column. ListerTagMatching's status flash could write past its
+     160-char buffer (pattern up to 127 + 5-digit count) — sized for both.
+   - FIX: ViewClipboardAsFile did not sync g_iLastTextView (the 6.16
+     hex-to-text toggle returned to the previous file's stale encoding).
+   - FIX: an invalid Find regex no longer launches the whole-file worker
+     (it just fails there a second time); Find All no longer steals focus
+     from the Find dialog (the 5.8 rule SelectHit already followed).
+   - SPEED: Find Next / Find All / Highlight Matches / Filter Lines share one
+     SIMD candidate scan (FxScanOne/FxScanPair — the TV_HasWChar technique,
+     16 chars per pass, both first-char spellings in one compare). The plain
+     whole-word walk lost its per-rejection NUL probe, which was quadratic on
+     NUL-heavy pages, and returns directly once the scan covered the page.
+   - SPEED: Ctrl+C / Copy writes the selection DIRECTLY into the clipboard
+     block (one copy instead of a growing wstring plus a second memcpy; the
+     appended existing text is bounded by GlobalSize). The ruler paints all
+     its ticks with ONE FillRgn (was one FillRect per visible column per
+     scroll tick). The compare listbox fill batches (WM_SETREDRAW +
+     LB_INITSTORAGE). Find in Files folds the pattern once per file; the
+     filter hoists the pattern length out of its per-line loop.
+   - PORT: the SIMD gates (SSE2 / NEON) are Windows-only now — they assume
+     the 2-byte WCHAR of Windows UTF-16; a 4-byte-wchar_t platform compiles
+     the scalar twins instead (found by the behavior harness).
+   - Dead code removed: the unreachable CharLowerW fallback in FifLower (c is
+     a 2-byte WCHAR), the always-true cExpand > 0 gate, a duplicate ZIP-cancel
+     exchange, the never-false cchChunk guard, a dead cchPat clamp, a dead
+     filter re-apply after FilterClear, the write-only g_genBytesDone, a
+     never-indexed +1 allocation. HexCaretOffset's formula is extracted once
+     (HexCharOffsetUnclamped) so the inspector and hex-selection copies
+     cannot drift from it again (both also gain the iLS<0 guard).
 
    Version 9.09 (full-code sweep: correctness, memory and performance):
 
@@ -564,14 +777,17 @@
 // 128 MB: the CR/LF count is 2.6x faster (66 -> 25 ms on CRLF text, 44 -> 25 ms on LF text), the tab scan 2x.
 // Everything else that was tried (64-bit loads in the hex builder, SSE2 line-index scan) gained under 15%
 // and stayed as it was: the loads are memory bound.
-#if defined(_M_X64) || defined(_M_AMD64) || defined(__x86_64__)
+// 9.10: the SIMD paths below also assume the 2-byte WCHAR of Windows UTF-16
+// (16-bit vector compares walk WCHAR-sized steps): the gates are Windows-only
+// so a 4-byte-wchar_t platform compiles the scalar twins instead.
+#if (defined(_M_X64) || defined(_M_AMD64) || defined(__x86_64__)) && (defined(_WIN32) || defined(_WIN64))
 #include <emmintrin.h>
 #define TV_HAVE_SSE2 1
 #endif
 // 8.12: ARM64 NEON (baseline on every Windows-on-ARM CPU) + CRC32 hardware.
 // Mirrors the SSE2 paths so x64 keeps its measured wins and ARM64 stops
 // falling back to scalar memchr loops on 128 MB pages.
-#if defined(_M_ARM64) || defined(__aarch64__)
+#if (defined(_M_ARM64) || defined(__aarch64__)) && (defined(_WIN32) || defined(_WIN64))
 #include <arm64_neon.h>
 #include <intrin.h>                             // __crc32b / __crc32w / __crc32d
 #define TV_HAVE_NEON 1
@@ -885,7 +1101,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"9.09"
+#define APP_VERSION L"9.17"
 
 // Posted by the load worker when the job is done; lParam = LoadJob* that the
 // UI thread adopts (and frees). WM_APP keeps it clear of system messages.
@@ -993,7 +1209,6 @@ bool g_bWFActive = false;                      // WM_APP_SEARCHDONE / PROGRESS b
 // stale globals; an unknown generation is now dropped wholesale.
 static unsigned g_uSearchGen = 0;              // bumped on every search launch (UI thread only)
 static unsigned g_genWFDone = 0;               // generation of the last whole-file find launch
-static unsigned g_genBytesDone = 0;            // generation of the last Find Bytes launch
 ULONGLONG g_qwWFHit = (ULONGLONG)-1;           // whole-file find result: file offset of the hit
 int g_cchWFHit = 0;                            // hit length in characters (the selection width)
 ULONGLONG g_qwWFRange = (ULONGLONG)-1;         // where the scan started (caret offset): the wrap pass stops there
@@ -1966,8 +2181,8 @@ struct FifFoldTable
         // 0xFF (Cyrillic, Greek, CJK...) used to hit CharLowerW per char per
         // line per file on case-insensitive scans. Same call with the same
         // input produces the same result — the table is just a memo of it,
-        // built once on the first insensitive scan. Astral chars (> 0xFFFF)
-        // stay on the API (vanishingly rare).
+        // built once on the first insensitive scan. (An astral char is a
+        // surrogate PAIR: both halves are BMP units and fold here.)
         for (unsigned w = 0x80; w < 0x10000; w++)
         {
             ab[w] = (WCHAR)(ULONG_PTR)CharLowerW((LPWSTR)(ULONG_PTR)w);
@@ -1989,11 +2204,9 @@ static inline WCHAR FifLower(WCHAR c)
     }
     // 9.05: the case-insensitive search folded ASCII only, so "caf\u00E9" never matched "CAF\u00C9".
     // CharLowerW with a value below 0x10000 in the pointer slot lowers that single character.
-    if (c < 0x10000)
-    {
-        return FifFoldBmp(c);       // 9.09 (3rd pass): BMP-wide table lookup
-    }
-    return (WCHAR)(ULONG_PTR)CharLowerW((LPWSTR)(ULONG_PTR)c);
+    // 9.10: the fallback below is gone — c is a 2-byte WCHAR, so after the
+    // ASCII early-out c is always < 0x10000 and the BMP table answers it.
+    return FifFoldBmp(c);       // 9.09 (3rd pass): BMP-wide table lookup
 }
 
 static bool FifLineHas(const WCHAR* p, int n, const WCHAR* pat, int m, bool bMatchCase)
@@ -2019,7 +2232,10 @@ static bool FifLineHas(const WCHAR* p, int n, const WCHAR* pat, int m, bool bMat
         }
         return false;
     }
-    const WCHAR c0 = FifLower(pat[0]);
+    // 9.10: pat arrives PRE-FOLDED from FifScanFile (one fold pass per file,
+    // not one BMP lookup per candidate position of every line): the loop
+    // folds only the TEXT character.
+    const WCHAR c0 = pat[0];
     for (const WCHAR* q = p; q <= pLast; q++)
     {
         if (FifLower(*q) != c0)
@@ -2027,7 +2243,7 @@ static bool FifLineHas(const WCHAR* p, int n, const WCHAR* pat, int m, bool bMat
             continue;
         }
         int k = 1;
-        while (k < m && FifLower(q[k]) == FifLower(pat[k]))
+        while (k < m && FifLower(q[k]) == pat[k])
         {
             k++;
         }
@@ -2063,6 +2279,19 @@ static void FifScanFile(const WCHAR* pszPath, const WCHAR* pszPat, int cchPat, b
     if (pW == nullptr)
     {
         return;
+    }
+    // 9.10: fold the pattern ONCE per file (was: FifLower per candidate per
+    // line — the BMP table lookup repeated at every position of every line).
+    WCHAR patFold[257];
+    if (!bMatchCase)
+    {
+        int i = 0;
+        for (; i < cchPat && i < 256; i++)
+        {
+            patFold[i] = FifLower(pszPat[i]);
+        }
+        patFold[i] = L'\0';
+        pszPat = patFold;
     }
     int iLine = 1;
     const WCHAR* pLine = pW;
@@ -2380,12 +2609,22 @@ static void CmpRefillList(HWND hDlg)
         return;
     }
     SendMessageW(hList, LB_RESETCONTENT, 0, 0);
+    // 9.10: batch the fill — WM_SETREDRAW off plus one LB_INITSTORAGE
+    // reservation. A capped compare used to invalidate the list for each of
+    // up to 10,000 LB_ADDSTRING inserts (one wnsprintfW + one add per hit).
+    SendMessageW(hList, WM_SETREDRAW, FALSE, 0);
+    if (g_cCmpHits > 0)
+    {
+        SendMessageW(hList, LB_INITSTORAGE, (WPARAM)g_cCmpHits, (WPARAM)((DWORD)g_cCmpHits * 160));
+    }
     WCHAR sz[160];
     for (int i = 0; i < g_cCmpHits; i++)
     {
         CmpFormatHit(i, sz, (int)_countof(sz));
         SendMessageW(hList, LB_ADDSTRING, 0, (LPARAM)sz);
     }
+    SendMessageW(hList, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(hList, nullptr, TRUE);
     if (g_cCmpHits > 0)
     {
         if (g_iCmpCur < 0 || g_iCmpCur >= g_cCmpHits)
@@ -2845,7 +3084,7 @@ static int HexLineChars(void);
 void WatchTick(void);
 static bool OffsetToCharPos(ULONGLONG qwOff, int* piChar);       // file offset -> char of the page text (hit selection)
 static bool CharToFileOffset(int iChar, ULONGLONG* pqwOff);      // char of the page text -> file offset (inspector)
-static bool FilterIsLineMatch(const WCHAR* p, int cch);          // the Find pattern against one line
+static bool FilterIsLineMatch(const WCHAR* p, int cch, int nPat);          // the Find pattern against one line
 static void ApplyFilterToPage(void);                             // rebuild the view with the matching lines only
 static void FilterClear(bool bRebuild);                          // leave filter mode (bRebuild: restore the full page)
 static int TvCollectMatches(const WCHAR* pText, int iLS, int iLE, int* pOutLo, int* pOutHi, int cMax,
@@ -3096,7 +3335,25 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
         // 9.01: the Lister's F3/F4/F5 interception is gone: sorting moved to F6/F7/F8, which are
         // ordinary accelerators (ID_CSV_SORT/FILTER/CLEAR) routed by WM_COMMAND; F5 refreshes via
         // ID_VIEW_REFRESH.
-        if ((hDlgFind == nullptr || !IsDialogMessage(hDlgFind, &msg)) && !TranslateAccelerator(hWndMain, hAccelTable, &msg))
+        //
+        // 9.15: F3 IS BACK AT LOOP LEVEL — field reports 9.11-9.14: F3 did
+        // NOTHING in the Lister on a real machine while Enter/Space worked.
+        // The loop pre-translate runs BEFORE TranslateAccelerator and opens
+        // the selection directly, with ZERO dependence on the binary's
+        // resource vintage (a stale .res can swallow VK_F3 into a command
+        // id this source never sees). The keydown (9.14) and WM_COMMAND
+        // (9.12) routes stay for the other builds; only one path can fire
+        // per keypress. A find dialog keeps the key first (bDlg), exactly
+        // as the accelerator table did.
+        bool bDlg = (hDlgFind != nullptr && IsDialogMessage(hDlgFind, &msg));
+        if (!bDlg && msg.message == WM_KEYDOWN && msg.wParam == VK_F3
+            && (g_bListerMode || g_bZipMode))
+        {
+            if (g_bListerMode) { ListerOpenSelected(); }
+            else               { ZipOpenSelected(); }
+            continue;
+        }
+        if (!bDlg && !TranslateAccelerator(hWndMain, hAccelTable, &msg))
         {
             TranslateMessage(&msg);
             DispatchMessage(&msg);
@@ -3323,6 +3580,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             OpenFindDialog(hWnd);
             break;
         case ID_FINDNEXT:
+            // 9.12: F3 is an ACCELERATOR ("VK_F3 ID_FINDNEXT" in 4More.rc), so
+            // it lands HERE, never in WM_KEYDOWN — in the Lister / ZIP list it
+            // views the selected entry, exactly like Enter and Space. This is
+            // the same mode-first pattern the F5-F8 handlers already use.
+            if (g_bListerMode) { ListerOpenSelected(); break; }
+            if (g_bZipMode)    { ZipOpenSelected();    break; }
             SearchNext(hWnd, true);
             break;
         case ID_FIND_PREV:                    // 7.04
@@ -3818,7 +4081,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         // closes the Find dialog if it is still open (5.8: the dialog owns
         // the key, not the window); with the "ESC to Exit" option on (the
         // default) it closes the program, as before.
-        // The edit control covers its own ESC via the subclass.
+        // 9.16: the subclass no longer carries its own ESC chain — it
+        // FORWARDS the key here, so this chain is the single owner.
         if (wParam == VK_ESCAPE)
         {
             if (g_bInByteSearch)
@@ -3957,7 +4221,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         // fit: a cut path fails to open with a misleading error,
         // or can point at a DIFFERENT file. Ask for the length
         // first and refuse what cannot be represented.
-        if (DragQueryFileW(hDrop, 0, nullptr, 0) >= _countof(szFile))
+        if (DragQueryFileW(hDrop, 0, nullptr, 0) >= (UINT)_countof(szFile))
         {
             AppMsgBox(hWndMain, L"The file path is too long (the limit is 259 characters).", szTitle, MB_OK | MB_ICONWARNING);
         }
@@ -4411,7 +4675,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         KillTimer(hWnd, 1);            // tail watcher: never fire into a dying window
         KillTimer(hWnd, IDT_LOADPROG);      // 3.12: the load-bar poll dies with the window
         HideLoadProgress();                 // 3.08: stop the marquee timer; the bar dies with the status bar
-        InterlockedExchange(&g_bZipExtractCancel, 1);  // 9.00: abandon in-flight ZIP extract
         g_hProgress = nullptr;
         ClearBookmarks();
         if (hDlgFind != nullptr)
@@ -4838,6 +5101,108 @@ static inline bool FxFoldEq(WCHAR a, WCHAR b)
 
 
 // --------------------------------------------------------------------------------------------
+// 9.10 SIMD CANDIDATE SCANS. Find Next / Find All / Highlight Matches / Filter
+// Lines share one shape: jump to the next position whose character equals the
+// pattern's first character (either case spelling), then confirm the rest with
+// the FxFoldEq loop. The walk used to test every character one by one
+// (~1-2 chars per cycle); these helpers scan 16 per pass with the TV_HasWChar
+// technique (8.12), so a multi-megabyte find pays one vector compare per 16
+// characters and the confirm loop runs only on real candidates.
+// --------------------------------------------------------------------------------------------
+static inline const WCHAR* FxScanOne(const WCHAR* p, const WCHAR* pEnd, WCHAR c)
+{
+#ifdef TV_HAVE_SSE2
+    const __m128i vc = _mm_set1_epi16((short)c);
+    while ((size_t)(pEnd - p) >= 16)
+    {
+        const __m128i m = _mm_or_si128(_mm_cmpeq_epi16(_mm_loadu_si128((const __m128i*)p), vc),
+                                       _mm_cmpeq_epi16(_mm_loadu_si128((const __m128i*)(p + 8)), vc));
+        if (_mm_movemask_epi8(m) != 0)
+        {
+            break;                              // a hit is inside this block: find it scalar
+        }
+        p += 16;
+    }
+    for (; p < pEnd; p++)
+    {
+        if (*p == c) return p;
+    }
+    return nullptr;
+#elif defined(TV_HAVE_NEON)
+    const uint16x8_t vc = vdupq_n_u16((uint16_t)c);
+    while ((size_t)(pEnd - p) >= 16)
+    {
+        const uint16x8_t a = vld1q_u16((const uint16_t*)p);
+        const uint16x8_t b = vld1q_u16((const uint16_t*)(p + 8));
+        const uint16x8_t m = vorrq_u16(vceqq_u16(a, vc), vceqq_u16(b, vc));
+        if (vmaxvq_u16(m) != 0)
+        {
+            break;
+        }
+        p += 16;
+    }
+    for (; p < pEnd; p++)
+    {
+        if (*p == c) return p;
+    }
+    return nullptr;
+#else
+    for (; p < pEnd; p++)
+    {
+        if (*p == c) return p;
+    }
+    return nullptr;
+#endif
+}
+
+// the first position in [p, pEnd) equal to either spelling; nullptr when none
+static inline const WCHAR* FxScanPair(const WCHAR* p, const WCHAR* pEnd, WCHAR cLo, WCHAR cUp)
+{
+    if (cLo == cUp)                             // match case, or a non-letter first character
+    {
+        return FxScanOne(p, pEnd, cLo);
+    }
+#ifdef TV_HAVE_SSE2
+    const __m128i vLo = _mm_set1_epi16((short)cLo);
+    const __m128i vUp = _mm_set1_epi16((short)cUp);
+    while ((size_t)(pEnd - p) >= 16)
+    {
+        const __m128i m = _mm_or_si128(
+            _mm_or_si128(_mm_cmpeq_epi16(_mm_loadu_si128((const __m128i*)p), vLo),
+                         _mm_cmpeq_epi16(_mm_loadu_si128((const __m128i*)p), vUp)),
+            _mm_or_si128(_mm_cmpeq_epi16(_mm_loadu_si128((const __m128i*)(p + 8)), vLo),
+                         _mm_cmpeq_epi16(_mm_loadu_si128((const __m128i*)(p + 8)), vUp)));
+        if (_mm_movemask_epi8(m) != 0)
+        {
+            break;
+        }
+        p += 16;
+    }
+#elif defined(TV_HAVE_NEON)
+    const uint16x8_t vLo = vdupq_n_u16((uint16_t)cLo);
+    const uint16x8_t vUp = vdupq_n_u16((uint16_t)cUp);
+    while ((size_t)(pEnd - p) >= 16)
+    {
+        const uint16x8_t a = vld1q_u16((const uint16_t*)p);
+        const uint16x8_t b = vld1q_u16((const uint16_t*)(p + 8));
+        const uint16x8_t m = vorrq_u16(vorrq_u16(vceqq_u16(a, vLo), vceqq_u16(a, vUp)),
+                                       vorrq_u16(vceqq_u16(b, vLo), vceqq_u16(b, vUp)));
+        if (vmaxvq_u16(m) != 0)
+        {
+            break;
+        }
+        p += 16;
+    }
+#endif
+    for (; p < pEnd; p++)
+    {
+        if (*p == cLo || *p == cUp) return p;
+    }
+    return nullptr;
+}
+
+
+// --------------------------------------------------------------------------------------------
 // 6.22 PURE ENCODING WALKS. They answer, for the ACTIVE view's decoding rules:
 //   WfCharsOfBytes  — how many characters the bytes [p, p+cb) decode to
 //   WfBytesOfChars  — how many bytes the first iChar characters consumed
@@ -4885,7 +5250,9 @@ static int WfCharsOfBytes(int iView, UINT uCP, const BYTE* p, DWORD cb, ULONGLON
         {
             const DWORD uc = bBE ? (((DWORD)p[k] << 24) | ((DWORD)p[k + 1] << 16) | ((DWORD)p[k + 2] << 8) | (DWORD)p[k + 3])
                                  : (((DWORD)p[k + 3] << 24) | ((DWORD)p[k + 2] << 16) | ((DWORD)p[k + 1] << 8) | (DWORD)p[k]);
-            c += (uc >= 0x10000) ? 2 : 1;
+            // 9.10: a unit above 0x10FFFF decodes as ONE U+FFFD (the decoder
+            // rule below); counting it as 2 chars shifted every later hit.
+            c += (uc >= 0x10000 && uc <= 0x10FFFF) ? 2 : 1;
         }
         return c;
     }
@@ -4957,7 +5324,8 @@ static DWORD WfBytesOfChars(int iView, UINT uCP, const BYTE* p, DWORD cb, int iC
         {
             const DWORD uc = bBE ? (((DWORD)p[i] << 24) | ((DWORD)p[i + 1] << 16) | ((DWORD)p[i + 2] << 8) | (DWORD)p[i + 3])
                                  : (((DWORD)p[i + 3] << 24) | ((DWORD)p[i + 2] << 16) | ((DWORD)p[i + 1] << 8) | (DWORD)p[i]);
-            c += (uc >= 0x10000) ? 2 : 1;
+            // 9.10: mirror WfCharsOfBytes — an invalid unit is ONE decoded char.
+            c += (uc >= 0x10000 && uc <= 0x10FFFF) ? 2 : 1;
             i += 4;
         }
         return i;
@@ -5106,23 +5474,48 @@ static bool FxPlainScan(const WCHAR* p, int cchLine, int* piLo, int* piHi,
         if (c0 >= L'A' && c0 <= L'Z') c0Lo = (WCHAR)(c0 + 32);
         if (c0 >= L'a' && c0 <= L'z') c0Up = (WCHAR)(c0 - 32);
     }
+    const bool bFoldC0 = !bCase && (unsigned)c0 >= 0x80;
+    if (!bFoldC0)
+    {
+        // 9.10: the candidate walk is SIMD — FxScanPair jumps from first-char
+        // hit to first-char hit (match case: the exact spelling; fold: either
+        // spelling) instead of testing every character. The fold-confirm and
+        // the whole-word check are unchanged. The locale-fold first character
+        // (>= 0x80, no fixed spellings) keeps the scalar walk below.
+        const WCHAR* const pAfter = p + (cchLine - n + 1);   // starts end at cchLine - n
+        const WCHAR* pCand = FxScanPair(p, pAfter, c0Lo, c0Up);
+        while (pCand != nullptr)
+        {
+            const int i = (int)(pCand - p);
+            bool bEq = true;
+            for (int k = 1; k < n; k++)
+            {
+                const WCHAR a = p[i + k];
+                const WCHAR b = szPat[k];
+                if (bCase)
+                {
+                    if (a != b) { bEq = false; break; }
+                }
+                else if (!FxFoldEq(a, b))
+                {
+                    bEq = false;
+                    break;
+                }
+            }
+            if (bEq && (!bWord || FxWordBounds(p, i, n, cchLine, bAtLineStart)))
+            {
+                *piLo = i;
+                *piHi = i + n;
+                return true;
+            }
+            pCand = (pCand + 1 < pAfter) ? FxScanPair(pCand + 1, pAfter, c0Lo, c0Up) : nullptr;
+        }
+        return false;
+    }
     for (int i = 0; i + n <= cchLine; i++)
     {
         const WCHAR t = p[i];
-        bool bFirst;
-        if (bCase)
-        {
-            bFirst = (t == c0);
-        }
-        else if ((unsigned)c0 < 0x80)       // unsigned: see the fast path below (MinGW wchar_t is signed)
-        {
-            bFirst = (t == c0Lo || t == c0Up);
-        }
-        else
-        {
-            bFirst = FxFoldEq(t, c0);
-        }
-        if (!bFirst)
+        if (!FxFoldEq(t, c0))
         {
             continue;
         }
@@ -5131,27 +5524,18 @@ static bool FxPlainScan(const WCHAR* p, int cchLine, int* piLo, int* piHi,
         {
             const WCHAR a = p[i + k];
             const WCHAR b = szPat[k];
-            if (bCase)
-            {
-                if (a != b) { bEq = false; break; }
-            }
-            else if (!FxFoldEq(a, b))
+            if (!FxFoldEq(a, b))
             {
                 bEq = false;
                 break;
             }
         }
-        if (!bEq)
+        if (bEq && (!bWord || FxWordBounds(p, i, n, cchLine, bAtLineStart)))
         {
-            continue;
+            *piLo = i;
+            *piHi = i + n;
+            return true;
         }
-        if (bWord && !FxWordBounds(p, i, n, cchLine, bAtLineStart))
-        {
-            continue;
-        }
-        *piLo = i;
-        *piHi = i + n;
-        return true;
     }
     return false;
 }
@@ -5257,7 +5641,7 @@ static int TvCollectMatches(const WCHAR* pText, int iLS, int iLE, int* pOutLo, i
 // (their lines mean nothing in the subset) and TailAppend falls back to a full
 // reload so the splice never lands on filtered text.
 // --------------------------------------------------------------------------------------------
-static bool FilterIsLineMatch(const WCHAR* p, int cch)
+static bool FilterIsLineMatch(const WCHAR* p, int cch, int nPat)
 {
     if (cch <= 0)
     {
@@ -5298,7 +5682,7 @@ static bool FilterIsLineMatch(const WCHAR* p, int cch)
         return false;
     }
     int lo = -1, hi = -1;
-    return FxPlainScan(p, cch, &lo, &hi, szFind, fr.Flags);
+    return FxPlainScan(p, cch, &lo, &hi, szFind, fr.Flags, true, nPat);
 }
 
 static void FilterFreeOrig(void)
@@ -5318,12 +5702,14 @@ static void ApplyFilterToPage(void)
     }
     const WCHAR* pText = g_tv.pText;
     const int cLines = g_tv.cLines;
+    const int nPatF = lstrlenW(szFind);     // 9.10: hoisted out of the filter loop (was: lstrlenW per line)
     // Pass 1: which lines match (each line is tested ONCE: a regex filter made this the slow part, and
     // pass 2 used to test every line again), and how big the filtered text becomes. pHit is one byte per
     // line (a line-number array would cost 4 bytes per LINE of the page, on Win32 too).
-    BYTE* pHit = new (std::nothrow) BYTE[(size_t)cLines + 1];
+    BYTE* pHit = new (std::nothrow) BYTE[(size_t)cLines];
     if (pHit == nullptr)
     {
+        g_bFilter = false;                      // 9.10: mirror the no-match path — the toggle set the flag, the failure must not keep it
         StatusFlash(L"Not enough memory for the filter.");
         return;
     }
@@ -5334,7 +5720,7 @@ static void ApplyFilterToPage(void)
         const int iLS = g_tv.pLineStarts[i];
         const int iLE = (i + 1 < cLines) ? g_tv.pLineStarts[i + 1] : g_tv.cch;
         const int iDispEnd = TV_DispEnd(pText, iLS, iLE);    // excludes the line break
-        pHit[i] = FilterIsLineMatch(pText + iLS, iDispEnd - iLS) ? 1 : 0;
+        pHit[i] = FilterIsLineMatch(pText + iLS, iDispEnd - iLS, nPatF) ? 1 : 0;
         if (pHit[i] != 0)
         {
             cbTotal += iLE - iLS;
@@ -5359,6 +5745,7 @@ static void ApplyFilterToPage(void)
         if (pNew != nullptr) FreeViewText(pNew);
         delete[] pOrig;
         delete[] pHit;
+        g_bFilter = false;                      // 9.10: same rule — the page stays unfiltered, the flag must agree
         StatusFlash(L"Not enough memory for the filter.");
         return;
     }
@@ -5388,6 +5775,7 @@ static void ApplyFilterToPage(void)
     {
         FreeViewText(pNew);
         delete[] pOrig;
+        g_bFilter = false;                      // 9.10: same rule — the page stays unfiltered, the flag must agree
         StatusFlash(L"Not enough memory for the filter.");
         return;
     }
@@ -5538,13 +5926,21 @@ static void WatchResetBaseline(void)
 // 9.03: one formula for the three "which FILE byte is the dump caret on" call
 // sites (the status bar, the whole-file find anchor, the data inspector) —
 // three copies of the same arithmetic that could only drift apart.
-static ULONGLONG HexCaretOffset(DWORD dwChar)
+// 9.03 consolidated the formula; 9.10 extracts the UNCLAMPED core so the
+// data-inspector and hex-selection copies (which range-check afterwards
+// instead of clamping) cannot drift from it again.
+static ULONGLONG HexCharOffsetUnclamped(DWORD dwChar)
 {
     const int iLine = TV_LineFromChar((int)dwChar);
     int iLS = TV_LineIndex((iLine < 0) ? 0 : iLine);
     if (iLS < 0) iLS = 0;
-    ULONGLONG qwOff = g_qwBase + (ULONGLONG)((iLine < 0) ? 0 : iLine) * (ULONGLONG)HexBpl() +
+    return g_qwBase + (ULONGLONG)((iLine < 0) ? 0 : iLine) * (ULONGLONG)HexBpl() +
         (ULONGLONG)HexByteOfCol((int)(dwChar - (DWORD)iLS));
+}
+
+static ULONGLONG HexCaretOffset(DWORD dwChar)
+{
+    ULONGLONG qwOff = HexCharOffsetUnclamped(dwChar);
     if (g_cbFileTotal > 0 && qwOff >= g_cbFileTotal)
     {
         qwOff = g_cbFileTotal - 1;
@@ -5802,28 +6198,42 @@ static bool WfDecodeChunk(int iView, UINT uCP, const BYTE* p, DWORD cb, ULONGLON
     if (iView == VIEW_UTF16 || iView == VIEW_UTF16BE)
     {
         const bool bBE = (iView == VIEW_UTF16BE);
-        const int cwch = (int)(cb / 2);
+        int cwch = (int)(cb / 2);
+        // 9.10: mirror the walkers and the page decoder — a chunk whose base
+        // splits an astral pair starts with a lone LOW surrogate: 2 bytes
+        // that decode to no character. WfBytesOfChars already drops them
+        // (9.09 3rd pass); keeping them here shifted every hit's byte offset.
+        int iSkip = 0;
+        if (qwAbsBase > 0 && cwch > 0)
+        {
+            const WORD w0 = bBE ? (WORD)(((WORD)p[0] << 8) | (WORD)p[1])
+                                : (WORD)((WORD)p[0] | ((WORD)p[1] << 8));
+            if (w0 >= 0xDC00 && w0 <= 0xDFFF)
+            {
+                iSkip = 1;
+            }
+        }
 #if WCHAR_MAX <= 0xFFFF
         if (!bBE)
         {
-            CopyMemory(pText, p, (size_t)cwch * 2);
+            CopyMemory(pText, p + (size_t)iSkip * 2, (size_t)(cwch - iSkip) * 2);
         }
         else
         {
-            for (int i = 0; i < cwch; i++)
+            for (int i = iSkip; i < cwch; i++)
             {
-                pText[i] = (WCHAR)(((WCHAR)p[(DWORD)i * 2] << 8) | (WCHAR)p[(DWORD)i * 2 + 1]);
+                pText[i - iSkip] = (WCHAR)(((WCHAR)p[(DWORD)i * 2] << 8) | (WCHAR)p[(DWORD)i * 2 + 1]);
             }
         }
 #else
-        for (int i = 0; i < cwch; i++)
+        for (int i = iSkip; i < cwch; i++)
         {
             const WORD w = bBE ? (WORD)(((WORD)p[(DWORD)i * 2] << 8) | (WORD)p[(DWORD)i * 2 + 1])
                                : (WORD)((WORD)p[(DWORD)i * 2] | ((WORD)p[(DWORD)i * 2 + 1] << 8));
-            pText[i] = (WCHAR)w;
+            pText[i - iSkip] = (WCHAR)w;
         }
 #endif
-        cch = cwch;
+        cch = cwch - iSkip;
     }
     else if (iView == VIEW_UTF32 || iView == VIEW_UTF32BE)
     {
@@ -5926,9 +6336,15 @@ static bool WfScanChunkText(const WfChunk* pChunk, int iView, UINT uCP, const st
                         // ReadFile cut report phantom ^ / whole-word hits
                         // mid-line at the boundary.
                         const bool bAtLineStart = (pL == pT) ? bChunkAtLineStart : (pL[-1] == L'\n');
+                        // 9.10: match_prev_avail makes --first a valid
+                        // position — at the chunk buffer's start (pL == pT)
+                        // there is nothing before pT, so the flag must stay
+                        // off there even when the boundary is unproven (the
+                        // engine used to dereference pT[-1]: a heap under-read).
                         if (pLineEnd > pL &&
                             std::regex_search(pL, pLineEnd, m, *pre,
-                                bAtLineStart ? std::regex_constants::match_default : std::regex_constants::match_prev_avail))
+                                ((pL > pT && !bAtLineStart) ? std::regex_constants::match_prev_avail
+                                                            : std::regex_constants::match_default)))
                         {
                             iHit = (int)(m[0].first - pT);
                             cchHit = (int)m.length(0);
@@ -5943,8 +6359,14 @@ static bool WfScanChunkText(const WfChunk* pChunk, int iView, UINT uCP, const st
                 }
                 else
                 {
+                    // 9.10: mirror the anchored path — at an UNPROVEN chunk
+                    // start (no proven line break before pT) the range begin
+                    // is not a word boundary: suppress the phantom \b there
+                    // (match_prev_avail is impossible: pT[-1] is unreadable).
                     if (std::regex_search(pSeg, segEnd, m, *pre,
-                        (pSeg > pT) ? std::regex_constants::match_prev_avail : std::regex_constants::match_default))
+                        (pSeg > pT) ? std::regex_constants::match_prev_avail
+                                    : ((pSeg == pT && !bChunkAtLineStart) ? std::regex_constants::match_not_bow
+                                                                          : std::regex_constants::match_default)))
                     {
                         iHit = (int)(m[0].first - pT);
                         cchHit = (int)m.length(0);
@@ -6950,12 +7372,8 @@ void ShowCharInspector(void)
             DWORD dwLo = (dwS < dwE) ? dwS : dwE, dwHi = (dwS < dwE) ? dwE : dwS;
             if (dwHi > dwLo && pFileBytes != nullptr)
             {
-                const int iL0 = TV_LineFromChar((int)dwLo);
-                const int iL1 = TV_LineFromChar((int)dwHi);
-                ULONGLONG q0 = g_qwBase + (ULONGLONG)((iL0 < 0) ? 0 : iL0) * (ULONGLONG)bpl +
-                    (ULONGLONG)HexByteOfCol((int)(dwLo - (DWORD)TV_LineIndex((iL0 < 0) ? 0 : iL0)));
-                ULONGLONG q1 = g_qwBase + (ULONGLONG)((iL1 < 0) ? 0 : iL1) * (ULONGLONG)bpl +
-                    (ULONGLONG)HexByteOfCol((int)(dwHi - (DWORD)TV_LineIndex((iL1 < 0) ? 0 : iL1)));
+                ULONGLONG q0 = HexCharOffsetUnclamped(dwLo);    // 9.10: one formula (the copy lacked the iLS<0 guard)
+                ULONGLONG q1 = HexCharOffsetUnclamped(dwHi);
                 if (q0 > q1) { ULONGLONG t = q0; q0 = q1; q1 = t; }
                 if (q0 >= g_qwBase && q1 < g_qwBase + (ULONGLONG)cbFile)
                 {
@@ -7061,12 +7479,8 @@ static bool FxHexSelBytes(const BYTE** ppBytes, DWORD cbMax, DWORD* pcbOut)
     }
     const int iLineLo = TV_LineFromChar((int)((dwS < dwE) ? dwS : dwE));
     const int iLineHi = TV_LineFromChar((int)((dwS > dwE) ? dwS : dwE));
-    const int iLSLo = TV_LineIndex((iLineLo < 0) ? 0 : iLineLo);
-    const int iLSHi = TV_LineIndex((iLineHi < 0) ? 0 : iLineHi);
-    const int iColLo = (int)((dwS < dwE) ? dwS : dwE) - iLSLo;
-    const int iColHi = (int)((dwS > dwE) ? dwS : dwE) - iLSHi;
-    ULONGLONG qwFirst = g_qwBase + (ULONGLONG)((iLineLo < 0) ? 0 : iLineLo) * (ULONGLONG)HexBpl() + (ULONGLONG)HexByteOfCol(iColLo);
-    ULONGLONG qwLast = g_qwBase + (ULONGLONG)((iLineHi < 0) ? 0 : iLineHi) * (ULONGLONG)HexBpl() + (ULONGLONG)HexByteOfCol(iColHi);
+    ULONGLONG qwFirst = HexCharOffsetUnclamped((dwS < dwE) ? dwS : dwE);    // 9.10: one formula (the copy lacked the iLS<0 guard)
+    ULONGLONG qwLast = HexCharOffsetUnclamped((dwS > dwE) ? dwS : dwE);
     if (qwFirst > qwLast)
     {
         const ULONGLONG t = qwFirst; qwFirst = qwLast; qwLast = t;
@@ -7099,8 +7513,8 @@ static int FxBase64Encode(const BYTE* p, DWORD cb, WCHAR* pszOut, int cchOut, in
     const bool bMime = (iStyle == 2);
     int w = 0, col = 0;
     #define FXB64_EMIT(ch) do { \
-        if (bMime && col == 76) { if (w + 2 >= cchOut) return -1; pszOut[w++] = L'\r'; pszOut[w++] = L'\n'; col = 0; } \
-        if (w + 1 >= cchOut) return -1; pszOut[w++] = (ch); col++; \
+        if (bMime && col == 76) { if (w + 2 >= cchOut) { return -1; } pszOut[w++] = L'\r'; pszOut[w++] = L'\n'; col = 0; } \
+        if (w + 1 >= cchOut) { return -1; } pszOut[w++] = (ch); col++; \
     } while (0)
     DWORD i = 0;
     while (i + 3 <= cb)
@@ -7979,7 +8393,7 @@ WCHAR* NormalizeNewlines(WCHAR* pacText, int cch, int* pcchOut, int cExpandKnown
     // write index is never below the read index), moving the runs between line
     // breaks with memmove. A block without room (or one that is not a
     // GlobalAlloc block, GlobalSize answers 0) takes the copy path below.
-    if (cExpand > 0 && GlobalSize((HGLOBAL)pacText) / sizeof(WCHAR) >= (size_t)cch + (size_t)cExpand + 1)
+    if (GlobalSize((HGLOBAL)pacText) / sizeof(WCHAR) >= (size_t)cch + (size_t)cExpand + 1)
     {
         ExpandNewlinesInPlace(pacText, cch, cExpand);
         *pcchOut = cch + cExpand;
@@ -9012,6 +9426,10 @@ void RunLoadJob(LoadJob* pJob)
         pJob->pBytes = new (std::nothrow) BYTE[cbHead ? cbHead : 1];
         if (pJob->pBytes == nullptr)
         {
+            if (!pJob->bStdin)
+            {
+                CloseHandle(hFile);         // 9.10: the catch path closes it; this early return used to leak the handle
+            }
             pJob->bOOM = true;
             return;
         }
@@ -11785,8 +12203,9 @@ static void TV_SyncState(void)
     // 5.9.9: the frame change above (SWP_FRAMECHANGED with SWP_NOSIZE) does
     // NOT fire WM_SIZE, so the SB_VERT page kept the client height measured
     // BEFORE the HSCROLL style came or went: after toggling wrap the thumb
-    // was one line off until the next resize. Refresh the ranges here;
-    // idempotent (TV_SetText calls it again after its own sync).
+    // was one line off until the next resize. Refresh the ranges here
+    // (TV_SetText no longer calls this: its own delivery sync already
+    // refreshed the ranges, so this call is the only one on this path).
     TV_UpdateScrollRanges();
     g_tv.iPaintedCurLine = -1;   // 5.8: no band on screen yet after any state sync
 }
@@ -12212,29 +12631,65 @@ static bool ClipboardSetText(HWND hOwner, const WCHAR* psz, int cch, bool bAppen
     bool bOk = false;
     try
     {
-        std::wstring out;
+        // 9.10: no intermediate std::wstring — a large Ctrl+C used to travel
+        // through a geometrically-growing buffer and then a second memcpy
+        // into the HGLOBAL. The selection now lands directly in the block
+        // (one copy). The appended existing text is bounded by GlobalSize:
+        // assign used to trust the terminator and could read past the block.
+        SIZE_T cchOld = 0;
+        SIZE_T cchSep = 0;
+        HANDLE hExisting = nullptr;
+        const WCHAR* pOld = nullptr;
         if (bAppend)
         {
-            HANDLE hExisting = GetClipboardData(CF_UNICODETEXT);
+            hExisting = GetClipboardData(CF_UNICODETEXT);
             if (hExisting != nullptr)
             {
-                const WCHAR* pOld = (const WCHAR*)GlobalLock(hExisting);
+                pOld = (const WCHAR*)GlobalLock(hExisting);
                 if (pOld != nullptr)
                 {
-                    out.assign(pOld);
-                    GlobalUnlock(hExisting);
+                    const SIZE_T cchMax = GlobalSize(hExisting) / sizeof(WCHAR);
+                    while (cchOld < cchMax && pOld[cchOld] != L'\0')
+                    {
+                        cchOld++;
+                    }
+                    if (cchOld > 0 && pOld[cchOld - 1] != L'\n')
+                    {
+                        cchSep = 2;
+                    }
                 }
             }
-            if (!out.empty() && out.back() != L'\n')
-                out += L"\r\n";
         }
-        out.append(psz, psz + cch);
-        hMem = GlobalAlloc(GMEM_MOVEABLE, (out.size() + 1) * sizeof(WCHAR));
-        if (hMem == nullptr) { CloseClipboard(); return false; }
+        hMem = GlobalAlloc(GMEM_MOVEABLE, (cchOld + cchSep + (SIZE_T)cch + 1) * sizeof(WCHAR));
+        if (hMem == nullptr)
+        {
+            if (pOld != nullptr) GlobalUnlock(hExisting);
+            CloseClipboard();
+            return false;
+        }
         WCHAR* pDst = (WCHAR*)GlobalLock(hMem);
-        if (pDst == nullptr) { GlobalFree(hMem); CloseClipboard(); return false; }
-        memcpy(pDst, out.c_str(), (out.size() + 1) * sizeof(WCHAR));
+        if (pDst == nullptr)
+        {
+            GlobalFree(hMem);
+            if (pOld != nullptr) GlobalUnlock(hExisting);
+            CloseClipboard();
+            return false;
+        }
+        if (cchOld > 0)
+        {
+            memcpy(pDst, pOld, cchOld * sizeof(WCHAR));
+        }
+        if (cchSep > 0)
+        {
+            memcpy(pDst + cchOld, L"\r\n", 2 * sizeof(WCHAR));
+        }
+        memcpy(pDst + cchOld + cchSep, psz, (SIZE_T)cch * sizeof(WCHAR));
+        pDst[cchOld + cchSep + (SIZE_T)cch] = L'\0';
         GlobalUnlock(hMem);
+        if (pOld != nullptr)
+        {
+            GlobalUnlock(hExisting);
+        }
         EmptyClipboard();
         bOk = (SetClipboardData(CF_UNICODETEXT, hMem) != nullptr);
         if (!bOk)
@@ -13291,9 +13746,12 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
             pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_NUM; c++; continue;
         }
         // 9.06: Pascal number openers: $FF (hex), %1010 (bin), #13 (char code)
+        // 9.10: the "p[i+1] <= L'1'" clause for '%' is gone — 0/1 were already
+        // covered by the digit alternative, so the clause only admitted every
+        // other char <= 0x31 and painted "50% done" in a .pas as a number.
         if (bPas && (ch == L'$' || ch == L'%') && i + 1 < iHi &&
             ((p[i + 1] >= L'0' && p[i + 1] <= L'9') || (p[i + 1] >= L'a' && p[i + 1] <= L'f') ||
-             (p[i + 1] >= L'A' && p[i + 1] <= L'F') || (ch == L'%' && p[i + 1] <= L'1')))
+             (p[i + 1] >= L'A' && p[i + 1] <= L'F')))
         {
             const int a = i++;
             while (i < iHi && ((p[i] >= L'0' && p[i] <= L'9') ||
@@ -13423,41 +13881,62 @@ static inline bool TvIsDecoSep(WCHAR c)
     return c == 0x2502 || c == 0x2500 || c == 0x253C || c == 0x2534;
 }
 
-// Text colour of a whole line; *pBand = paint the row on the "face" background (header rows).
-static COLORREF TvDecoLineColor(int iLine, COLORREF clrText, bool* pBand)
+// 9.11: the CSV zebra tint — one theme constant, like the other Th* colours:
+// a quiet row tint that still separates dense tables (light/dark/Borland).
+static COLORREF TvZebraClr(void)
 {
-    *pBand = false;
+    if (g_bBorland) return RGB(0, 0, 110);
+    return g_bDark ? RGB(38, 40, 44) : RGB(0xF2, 0xF5, 0xF9);
+}
+
+// Text colour of a whole line; *pBand = the row's background: 0 none, 1 the
+// "face" band (header rows and, since 9.11, the Lister's selected entry),
+// 2 the CSV zebra tint (9.11: was a plain bool).
+static COLORREF TvDecoLineColor(int iLine, COLORREF clrText, int* pBand)
+{
+    *pBand = 0;
     if (g_bListerMode)
     {
         if (iLine < LISTER_HDR_LINES)
         {
             if (iLine == 0) return SynColor(SYN_KW);                    // title
             if (iLine <= 2) return GutterColor();                       // key hints (the keys themselves are bold)
-            if (iLine == 3) { *pBand = true; return SynColor(SYN_KW); } // column header
+            if (iLine == 3) { *pBand = 1; return SynColor(SYN_KW); }    // column header
             return GutterColor();                                       // rule
         }
         const int i = iLine - LISTER_HDR_LINES;
         if (g_pLister == nullptr || i >= g_cLister) return GutterColor();   // footer
         const ListerEntry& e = g_pLister[i];
+        // 9.11: the SELECTED entry sits on the header band (and its name is
+        // bold — see TV_PaintDecoRuns): the caret row was easy to lose in a
+        // long listing now that the keys hold still while the page scrolls.
+        if (i == g_iListerSel) { *pBand = 1; }
+        // 9.12: the Lister rows zebra like the CSV table (the same quiet
+        // per-theme tint on every second entry) — a dense directory tracks
+        // across its columns more easily; the selected row's band still wins.
+        else if ((i & 1) != 0) { *pBand = 2; }
         if (e.tagged) return SynColor(SYN_STR);
         if (e.isDir || e.isZip) return SynColor(SYN_KW);
         return clrText;
     }
-    if (iLine == 0) { *pBand = true; return SynColor(SYN_KW); }         // CSV header row
+    if (iLine == 0) { *pBand = 1; return SynColor(SYN_KW); }            // CSV header row
     if (iLine == 1) return GutterColor();                               // CSV rule
+    // 9.11: zebra striping on the data rows (the second, fourth, ... row).
+    if ((iLine & 1) != 0) { *pBand = 2; }
     return clrText;
 }
 
 static void TV_PaintDecoRuns(HDC hdc, const WCHAR* pText, int xBase, int y, int iA, int iB,
     COLORREF clrText, int cxClient)
 {
-    bool bBand = false;
+    int bBand = 0;
+    (void)bBand;                                        // 9.11: the caller paints the band background (TV_PaintChunkText)
     const int iLine = s_iPaintLine;
     const COLORREF clrLine = TvDecoLineColor(iLine, clrText, &bBand);
     const COLORREF clrSep = GutterColor();
 
     // Which characters are bold (hFontHexBold: same family and size, so the cell grid does not move):
-    //  BOLD_ALL  whole line (Lister column header, CSV header row)
+    //  BOLD_ALL  whole line (Lister column header, CSV header row, and — 9.11 — the selected entry's row)
     //  BOLD_KEYS the key words of the Lister's hint lines: the first word of every segment, segments
     //            being separated by two or more blanks ("F6 Name   F7 Size" -> F6, F7)
     //  BOLD_NUMS the numbers of the Lister's summary line (counts, bytes, with their thousands separators)
@@ -13467,6 +13946,7 @@ static void TV_PaintDecoRuns(HDC hdc, const WCHAR* pText, int xBase, int y, int 
         if (iLine == 3) bm = BOLD_ALL;
         else if (iLine == 1 || iLine == 2) bm = BOLD_KEYS;
         else if (iLine == LISTER_HDR_LINES + g_cLister + 2) bm = BOLD_NUMS;
+        else if (iLine >= LISTER_HDR_LINES && iLine - LISTER_HDR_LINES == g_iListerSel) bm = BOLD_ALL;   // 9.11
     }
     else if (iLine == 0)
         bm = BOLD_ALL;
@@ -13631,9 +14111,11 @@ static void TV_PaintChunkText(HDC hdc, const WCHAR* pText, int xBase, int y, int
         : ((iView != VIEW_HEX && g_iSyntaxLang > SYN_LANG_NONE && g_iSyntaxLang < SYN_LANG_COUNT) ? g_iSyntaxLang : SYN_LANG_NONE);
     if (bDeco)
     {
-        bool bBand = false;
+        int bBand = 0;
         (void)TvDecoLineColor(s_iPaintLine, clrText, &bBand);
-        if (bBand) { hbrBg = ThBrushFace(); clrBg = ThFaceClr(); }   // header rows sit on a tinted band
+        // 9.11: band 1 = the header band (face), band 2 = the CSV zebra tint.
+        if (bBand == 1) { hbrBg = ThBrushFace(); clrBg = ThFaceClr(); }   // header rows sit on a tinted band
+        else if (bBand == 2) { const COLORREF clrZ = TvZebraClr(); hbrBg = ThBrush(clrZ); clrBg = clrZ; }
     }
     int x = xBase;
     if (iSelLo < iSelHi && iChunkEnd > iSelLo && iPos < iSelHi)
@@ -13658,6 +14140,14 @@ static void TV_PaintChunkText(HDC hdc, const WCHAR* pText, int xBase, int y, int
             SetTextColor(hdc, clrText);
             x += cchSel * iHexCharW;
         }
+        // 9.10: the selection was drawn RAW (no tokenization), so the block-
+        // comment state inside it is invisible to the tokenizer. Re-derive the
+        // carry at the resume point: the pre-selection run left the state at
+        // iSelLo (or at iPos), not past the selection — a /* ... */ inside the
+        // selected span used to mis-color the row tail and poison the carry
+        // of every following row. When the chunk ends inside the selection,
+        // the row carries the state at the chunk end.
+        s_bSynInBlock = SynBlockStateAt(pText, (iChunkEnd <= iSelHi) ? iChunkEnd : iSelHi, iLang);
         if (iChunkEnd > iSelHi)
             TV_PaintSynRuns(hdc, pText, x, y, iSelHi, iChunkEnd, clrText, cxClient, iLang);
     }
@@ -13709,8 +14199,7 @@ static void TV_PaintChunkTabs(HDC hdc, const TextViewState* pState, int xBase, i
     WCHAR ex[EX_MAX];
     const WCHAR* pText = pState->pText;
     const int colA = colA0;                                                  // first visible column
-    int colB = colA + cxClient / iHexCharW + 3;                              // exclusive, a little past the edge
-    if (colB - colA > EX_MAX) colB = colA + EX_MAX;
+    const int colB = colB0;                  // 9.10: the probe bound already computed this formula + cap
     int nEx = 0;
     int col = 0;
     for (int i = iPos; i < iChunkEnd && col < colB; i++)
@@ -13870,15 +14359,23 @@ static void TV_PaintWhitespace(HDC hdc, const TextViewState* pState, int xBase, 
 // bookmark), the text colour follows the theme (blue on light, light blue on dark). Each part is drawn with
 // its own clip rectangle by the same painters (selection, tabs, frozen columns all keep working).
 
-static COLORREF TV_HexAsciiBg(COLORREF c)
+// 6.16 + 9.13: ONE shading helper for the hex view's derived row colours —
+// the ASCII tint and the 9.11 current-byte highlight both follow whatever
+// background the row carries (plain, green bar, bookmark): darker on light
+// themes, lighter on dark. lightPct/100 is the channel share kept on light,
+// darkAdd the channel step on dark (93/18 = ASCII tint, 88/34 = current byte).
+static COLORREF TV_HexShade(COLORREF c, int lightPct, int darkAdd)
 {
     const int r = GetRValue(c), g = GetGValue(c), b = GetBValue(c);
     if ((r * 299 + g * 587 + b * 114) / 1000 >= 128)
     {
-        return RGB(r * 93 / 100, g * 93 / 100, b * 93 / 100);                       // light: a touch darker
+        return RGB(r * lightPct / 100, g * lightPct / 100, b * lightPct / 100);     // light: a touch darker
     }
-    return RGB((r + 18 > 255) ? 255 : r + 18, (g + 18 > 255) ? 255 : g + 18, (b + 18 > 255) ? 255 : b + 18);   // dark: a touch lighter
+    return RGB((r + darkAdd > 255) ? 255 : r + darkAdd, (g + darkAdd > 255) ? 255 : g + darkAdd, (b + darkAdd > 255) ? 255 : b + darkAdd);   // dark: a touch lighter
 }
+
+static COLORREF TV_HexAsciiBg(COLORREF c)  { return TV_HexShade(c, 93, 18); }       // 6.16: the ASCII block tint
+static COLORREF TV_HexCaretBg(COLORREF c)  { return TV_HexShade(c, 88, 34); }       // 9.11: the current-byte highlight
 
 static COLORREF TV_HexAsciiText(COLORREF clrBg)
 {
@@ -14034,6 +14531,57 @@ static void TV_PaintChunk(HDC hdc, const TextViewState* pState, int xBase, int y
         SetTextColor(hdc, clrAscTx);
         TV_PaintChunkTabs(hdc, pState, xSplit, y, iSplit, iChunkEnd, iSelLo, iSelHi, hbrAsc, clrAscBg, clrAscTx, clrSelBg, clrSelTx, cxClient);
         RestoreDC(hdc, iSaved);
+    }
+    // 9.11: the byte under a COLLAPSED caret — a soft highlight on its 2 hex
+    // digits AND on its ASCII twin (the 6.24 data inspector and the status bar
+    // read exactly this byte; until now a 2-pixel caret bar was the only
+    // indicator of which one it is). O(1) per row, paint-time only, no new
+    // state; a real selection keeps its own colors. Cells scrolled out of the
+    // window are skipped, and the freeze strip (painted after the row) simply
+    // covers a highlighted cell inside its zone.
+    if (iSelLo == iSelHi && iSelLo >= iPos && iSelLo < iChunkEnd)
+    {
+        const int bplC = HexBpl();
+        const int iAsciiC = HexAsciiCol();
+        int iByte = -1;
+        if (iSelLo - iPos < iAsciiC)
+        {
+            iByte = HexByteOfCol(iSelLo - iPos);            // hex digits or a separator: the byte they belong to
+        }
+        else if (iSelLo - iPos < iAsciiC + bplC)
+        {
+            iByte = (iSelLo - iPos) - iAsciiC;              // caret inside the ASCII block: the echoed byte
+        }
+        if (iByte >= 0 && iByte < bplC)
+        {
+            const COLORREF clrCur = TV_HexCaretBg(clrBg);
+            HBRUSH hbrCur = ThBrush(clrCur);
+            if (hbrCur != nullptr)
+            {
+                const int c0 = 3 * iByte + iByte / HexGrp();    // inverse of HexByteOfCol's walk (b < bpl)
+                const int cAsc = iAsciiC + iByte;
+                const int xHex0 = xBase + c0 * iHexCharW;
+                const int xAsc = xBase + cAsc * iHexCharW;      // == xSplit + iByte * iHexCharW
+                const int yEnd = y + iHexLineH;
+                if (xHex0 >= 0 && xHex0 + 2 * iHexCharW <= cxClient)
+                {
+                    RECT rcHex = { xHex0, y, xHex0 + 2 * iHexCharW, yEnd };
+                    FillRect(hdc, &rcHex, hbrCur);
+                    SetBkColor(hdc, clrCur);
+                    SetTextColor(hdc, clrText);
+                    ExtTextOutW(hdc, xHex0, y, ETO_OPAQUE, &rcHex, pState->pText + iPos + c0, 2, nullptr);
+                }
+                if (xAsc >= 0 && xAsc + iHexCharW <= cxClient)
+                {
+                    RECT rcA = { xAsc, y, xAsc + iHexCharW, yEnd };
+                    FillRect(hdc, &rcA, hbrCur);
+                    SetBkColor(hdc, clrCur);
+                    SetTextColor(hdc, clrAscTx);
+                    ExtTextOutW(hdc, xAsc, y, ETO_OPAQUE, &rcA, pState->pText + iSplit + iByte, 1, nullptr);
+                }
+                SetBkMode(hdc, TRANSPARENT);
+            }
+        }
     }
 }
 
@@ -14515,6 +15063,7 @@ static int IniSplitSection(WCHAR* pSec, IniLine* aLn, int cMax)
     for (WCHAR* p = pSec; p[0] != L'\0' && n < cMax; )
     {
         const size_t cchLine = lstrlenW(p);
+        WCHAR* const pLine = p;                               // 9.10: the advance needs the LINE start — the key trim moves p
         // The search stays INSIDE the line: a line without '=' (a hand-edited
         // INI can hold one) must never reach into the next line's '='.
         WCHAR* pEq = (WCHAR*)wmemchr(p, L'=', cchLine);
@@ -14530,7 +15079,7 @@ static int IniSplitSection(WCHAR* pSec, IniLine* aLn, int cMax)
             aLn[n].pszVal = v;
             n++;
         }
-        p += cchLine + 1;
+        p = pLine + cchLine + 1;      // 9.10: was p += cchLine + 1 — each trimmed space overshot the next line by one WCHAR
     }
     return n;
 }
@@ -15213,7 +15762,6 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                     int iChunkEnd = (pState->bWrap && iMaxChars > 0) ? TV_WrapBreak(pState->pText, iPos, iDispEnd, iMaxChars) : iDispEnd;
                     if (iChunkEnd > iDispEnd) iChunkEnd = iDispEnd;
                     if (iChunkEnd <= iPos) iChunkEnd = iPos + 1;   // safety: always advance
-                    int cchChunk = iChunkEnd - iPos;
 
                     // 5.4: rows fully above the dirty rect are only walked
                     if (y + iHexLineH <= yTop) { iPos = iChunkEnd; y += iHexLineH; bSkippedRows = true; continue; }
@@ -15248,8 +15796,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                     // which drew the same pixels in two ExtTextOutW calls).
                     // Rows that overlap a real selection keep the three-part
                     // path below, because their background is not uniform.
-                    if (cchChunk > 0)
-                    {
+                    {   // 9.10: was if (cchChunk > 0) — the safety advance above guarantees a non-empty chunk
                         if (iFreezePx > 0 && iScrollX > 0)
                         {
                             // 6.01: Freeze Columns — paint the row twice under two clips.
@@ -15416,19 +15963,25 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                 g_iListerSel = (g_cLister > 0) ? g_cLister - 1 : 0;
                 ListerFocusSel();
                 return 0;
+            // 9.16 keyboard architecture (final):
+            // - F3: the main loop pre-translates VK_F3 in Lister/ZIP mode
+            //   BEFORE the key is dispatched (9.15), so this proc can never
+            //   see it — in ANY build, table or not. Its other route is the
+            //   Find Next MENU item via WM_COMMAND ID_FINDNEXT (9.12). No
+            //   VK_F3 case here (the 9.14 one was provably unreachable).
+            // - ESC: forwarded to the frame's single cancel/exit chain (one
+            //   source of truth; the copy that lived here had drifted).
+            // - F5-F8: table builds answer them as commands (ID_VIEW_REFRESH,
+            //   ID_CSV_SORT/FILTER/CLEAR); these cases remain as the
+            //   table-less fallback and are reachable in such builds.
             case VK_RETURN:
             case VK_SPACE:  ListerOpenSelected(); return 0;  // Space also opens (LIST.COM style)
             case VK_BACK:   ListerGoParent(); return 0;
             case VK_INSERT: ListerToggleTag(); return 0;
             case VK_F5:     ListerRescan(); return 0;
-            case VK_F6:     ListerSort(0); return 0;   // normally eaten by the accelerator table
+            case VK_F6:     ListerSort(0); return 0;
             case VK_F7:     ListerSort(1); return 0;
             case VK_F8:     ListerSort(2); return 0;
-            case VK_ESCAPE:
-                // Lister respects "ESC to Exit". If off, ESC does nothing here.
-                if (g_bEscExit)
-                    PostMessage(hWndMain, WM_CLOSE, 0, 0);
-                return 0;
             default:
                 break;
             }
@@ -15470,20 +16023,16 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                 }
                 ZipFocusSel();
                 return 0;
+            // 9.16: no VK_F3 here (the loop pre-translate owns it — see the
+            // Lister branch), no VK_ESCAPE (forwarded to the frame chain
+            // below, which cancels an in-flight extract FIRST, as 9.05
+            // required, and then exits to this archive's parent Lister).
+            // 9.16: BACK mirrors the Lister's "one level up": out of the
+            // archive, back to the directory Lister — it used to fall
+            // through to the general handler and just beep.
             case VK_RETURN:
             case VK_SPACE:  ZipOpenSelected(); return 0;
-            case VK_ESCAPE:
-                // 9.05: an extract in flight is cancelled FIRST (the same order as the general ESC
-                // below). This branch used to close the whole archive underneath the worker.
-                if (g_pZipJob != nullptr)
-                {
-                    InterlockedExchange(&g_bZipExtractCancel, 1);
-                    StatusFlash(L"Cancelling ZIP extract\x2026");
-                    return 0;
-                }
-                // Leave ZIP list → parent directory Lister (archive selected).
-                ZipExitToLister();
-                return 0;
+            case VK_BACK:   ZipExitToLister(); return 0;
             default:
                 break;
             }
@@ -15494,18 +16043,15 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         switch (wParam)
         {
         case VK_ESCAPE:
-            // 5.8 + 8.13: byte search → Find dlg → return to Lister → ESC to Exit
-            if (g_pZipJob != nullptr)
-            {
-                InterlockedExchange(&g_bZipExtractCancel, 1);
-                StatusFlash(L"Cancelling ZIP extract…");
-            }
-            else if (g_bInByteSearch) { InterlockedExchange(&g_bSearchCancel, 1); ReapSearchThread(); }
-            else if (hDlgFind != nullptr) { PostMessage(hDlgFind, WM_CLOSE, 0, 0); }
-            else if (g_bListerReturn && !g_bListerMode) { ListerReturnFromFile(); }
-            else if (g_bZipReturn && !g_bZipMode) { ZipReturnFromEntry(); }
-            else if (g_bZipMode) { ZipExitToLister(); }
-            else if (g_bEscExit) { PostMessage(hWndMain, WM_CLOSE, 0, 0); }
+            // 9.16: ONE ESC chain, in the frame. The subclass used to carry
+            // its own copy of this chain and it had drifted: it was missing
+            // the export / hash / FIF / compare cancels the frame has, so
+            // ESC in the viewer closed the whole program while those jobs
+            // ran (the frame never got the key — this control eats ESC
+            // first). Forward the key; the frame cancels in its order
+            // (byte search → export → hash → FIF → compare → find dlg →
+            // ZIP extract → returns → exit) and respects "ESC to Exit".
+            SendMessage(hWndMain, WM_KEYDOWN, wParam, lParam);
             return 0;
         case VK_LEFT:
             if (bCtrl) TV_MoveCaretWord(pState, -1, bShift);                 // 6.17: Ctrl+Left = previous word
@@ -15516,7 +16062,10 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             else TV_MoveCaretChars(pState, 1, kKeyChars[iStage], bShift);
             return 0;
         case VK_F3:
-            // (plain F3 and Ctrl+Shift+F3 are accelerators: Find Next / Find All)
+            // 9.16: plain F3 is only an accelerator in builds WITH the
+            // table ("VK_F3 ID_FINDNEXT") — there the key never reaches this
+            // proc. In table-less builds the loop pre-translate covers the
+            // Lister/ZIP modes and THIS branch is the text-view route.
             if (bCtrl && !bShift)
             {
                 if (TV_SelectionOrWordToFind(true)) SearchNext(hWndMain, true);      // 6.17: Ctrl+F3 = find the selection / the word under the caret
@@ -15524,6 +16073,10 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             else if (bShift && !bCtrl)
             {
                 SearchPrev(true);                                                    // 6.17: Shift+F3 = Find Previous
+            }
+            else
+            {
+                SearchNext(hWndMain, true);                                          // 9.16: plain F3 = Find Next (table-less builds)
             }
             return 0;
         case VK_UP:
@@ -16154,7 +16707,7 @@ static bool MenuEnablePopupHolding(HMENU hMenu, UINT uCmd, bool bOn)
         const int cSub = GetMenuItemCount(hSub);
         for (int j = 0; j < cSub; j++)
         {
-            if (GetMenuItemID(hSub, j) == uCmd)
+            if (GetMenuItemID(hSub, j) == (UINT)uCmd)
             {
                 EnableMenuItem(hMenu, (UINT)i, MF_BYPOSITION | (bOn ? MF_ENABLED : MF_GRAYED));
                 return(true);
@@ -16353,6 +16906,10 @@ void SetView(int iNewView)
     if (iView != VIEW_HEX)
     {
         iView = VIEW_HEX;
+        if (g_bFilter)
+        {
+            FilterClear(false);         // 9.10: the hex fallback must drop the stale filter (same rule as the direct hex path)
+        }
         UpdateViewMenu();
         if (ShowViewSafely())
         {
@@ -17129,15 +17686,31 @@ static const WCHAR* FindPatternFrom(const WCHAR* pszText, DWORD dwFrom)
         }
         else
         {
-            for (const WCHAR* pScan = p; *pScan != L'\0'; pScan++)
+            // 9.10: the candidate walk is SIMD — FxScanPair jumps from spelling
+            // match to spelling match (the TV_HasWChar technique) instead of
+            // testing every character of the page. The 8.08 FxFoldEq confirm
+            // loop is unchanged; wcLo/wcUp cover both first-char spellings,
+            // so the candidate set is exactly the old one. The walk runs to
+            // pEnd with NO per-iteration NUL probe: the confirm loop already
+            // stops at an embedded NUL, the whole-word check treats a NUL as
+            // a boundary, and FxScanPair never matches one (the first pattern
+            // char cannot be NUL). The old per-rejection wmemchr made every
+            // whole-word rejection pay a full O(remaining) scan — quadratic.
+            const WCHAR* pScan = p;
+            for (;;)
             {
-                if (*pScan != wcLo && *pScan != wcUp)
+                if (pScan >= pEnd)
                 {
-                    continue;
+                    break;
+                }
+                const WCHAR* pCand = FxScanPair(pScan, pEnd, wcLo, wcUp);
+                if (pCand == nullptr)
+                {
+                    break;
                 }
                 // 8.08: ASCII-heavy patterns fold without ChrCmpIW (Find Next
                 // on multi-megabyte pages paid a locale call per character).
-                const WCHAR* t = pScan + 1;
+                const WCHAR* t = pCand + 1;
                 const WCHAR* s = szFind + 1;
                 while (*s != L'\0' && *t != L'\0' && FxFoldEq(*t, *s))
                 {
@@ -17146,13 +17719,23 @@ static const WCHAR* FindPatternFrom(const WCHAR* pszText, DWORD dwFrom)
                 }
                 if (*s == L'\0')
                 {
-                    pHit = pScan;
+                    pHit = pCand;
                     break;
                 }
-                if (*t == L'\0')
-                {
-                    break;                  // the segment ended inside the candidate: no later start fits in it
-                }
+                // Reject (fold mismatch, or the candidate ran into a NUL or
+                // the page end): keep walking from the next position — a NUL
+                // inside the candidate only ends the confirm early, and the
+                // scan continues into the next segment the same way.
+                pScan = pCand + 1;
+            }
+            // 9.10: the walk covered [p, pEnd) and found no confirmable
+            // candidate (it crosses segment NULs, so there is nothing in the
+            // REST of the page either): return directly. The outer segment
+            // advance would re-walk this same candidate-free region once per
+            // embedded NUL — quadratic on NUL-heavy pages.
+            if (pHit == nullptr)
+            {
+                return nullptr;
             }
         }
         if (pHit != nullptr)
@@ -17241,7 +17824,8 @@ void SearchNext(HWND hWnd, bool bShowError)
     {
         SelectHit(iPos, true);
     }
-    else if (g_szCurrentFile[0] != L'\0' && bShowError && !g_bInByteSearch && iView != VIEW_HEX)
+    else if (g_szCurrentFile[0] != L'\0' && bShowError && !g_bInByteSearch && iView != VIEW_HEX
+        && !(g_bRegexFind && GetCachedRegex() == nullptr))    // 9.10: an invalid regex cannot be found in the whole file either
     {
         // 6.22: the page does not hold the pattern — the WHOLE FILE continues
         // the search in a worker (ESC cancels, progress in the status bar).
@@ -17468,6 +18052,17 @@ static LRESULT CALLBACK FindDlgSubclassProc(HWND hDlg, UINT message, WPARAM wPar
 
 void FindAllMatches(void)
 {
+    // Count every match on the CURRENT PAGE (plain or regex, with the Find
+    // dialog's match-case / whole-word flags), flash "N match(es)" / "N+
+    // matches (count capped)" and jump to the FIRST one — a counter with
+    // first-hit select, not a results list. It does not wrap and does not
+    // continue into the whole file the way Find Next does (for files within
+    // the page cap the page IS the whole file). Boundary semantics shared
+    // with Find Next / Find Previous: an empty regex match at the very END
+    // of the text is not enumerated, and the next search from that end finds
+    // nothing — count and walk agree. The empty-match advance keeps
+    // pathological patterns ("x*") bounded; the cap is honest (one extra
+    // probe, exactly N matches never claim "N+").
     if (szFind[0] == L'\0')
     {
         OpenFindDialog(hWndMain);
@@ -17565,7 +18160,6 @@ void FindAllMatches(void)
     {
         DWORD from = 0;
         int cchPat = lstrlenW(szFind);
-        if (cchPat < 1) cchPat = 1;
         while (cHits < kMaxCount)
         {
             const WCHAR* hit = FindPatternFrom(g_tv.pText, from);
@@ -17595,7 +18189,10 @@ void FindAllMatches(void)
         int cchHit = g_bRegexFind ? ((cchFirst > 1) ? cchFirst : 1) : lstrlenW(szFind);
         TV_SetSel(iFirst, iFirst + cchHit);
         TV_ScrollCaret();
-        SetFocus(hEdit);
+        if (hDlgFind == nullptr)        // 9.10: the 5.8 rule from SelectHit — do not steal focus from the Find dialog
+        {
+            SetFocus(hEdit);
+        }
     }
 }
 
@@ -20094,7 +20691,6 @@ void RunByteSearch(const BYTE* pPat, DWORD cbPat)
     g_qwSearchResult = (ULONGLONG)-1;
     g_bInByteSearch = true;                // blocks loads and the tail timer
     g_uSearchGen++;                        // 9.09: this launch owns a new generation
-    g_genBytesDone = g_uSearchGen;
     uintptr_t uThread = _beginthreadex(nullptr, 0, SearchThreadProc, nullptr, 0, nullptr);
     if (uThread == 0)
     {
@@ -20502,6 +21098,7 @@ void ViewClipboardAsFile(void)
     cbFile = cbClip;
     g_cbFileTotal = cbClip;
     iView = VIEW_UTF16;
+    g_iLastTextView = VIEW_UTF16;          // 9.10: sync the 6.16 hex→text return target (every sibling content-swap path does)
     UpdateViewMenu();
     EnsureEditControlType();   // 5.4: only creates the control if it does not exist yet
                                // (5.3 fixed the stale hex dump under "CLIPBOARD":
@@ -20678,7 +21275,12 @@ int GutterWidth(void)
     }
     if (g_bLineNums)
     {
-        int cLines = TV_LineCount();   // V5: works for custom control and EDIT
+        // 9.10: under a filter the labels print ORIGINAL line numbers
+        // (g_pFilterOrig[iLine] + 1, ascending): size the column for the
+        // largest one, not the kept count, or 7-digit labels clip in a
+        // 4-digit column.
+        int cLines = (g_bFilter && g_pFilterOrig != nullptr && g_cFilterShown > 0)
+            ? g_pFilterOrig[g_cFilterShown - 1] + 1 : TV_LineCount();   // V5: works for custom control and EDIT
         int cDigits = 4;                        // minimum column: 4 digits
         while (cLines >= 10000)
         {
@@ -20953,6 +21555,11 @@ void PaintGutter(void)
     // clavado al recuento de filas del WM_PAINT del control.
     int yGutBottom = iRulerH + rcEdit.bottom;
     int y = iRulerH;   // 5.4: labels start where the control starts
+    // 9.11: the caret row's label gets an accent colour after the batch paint
+    // (the column is chrome — muted gray-blue, 5.9.6 — but the row the
+    // inspector/status bar is reading should be findable at a glance).
+    const int iCaretLine = TV_LineFromChar(g_tv.iSelEnd);
+    int iCaretTxt = -1;
     for (int iLine = iFirst; iLine < cLines && y < yGutBottom && ctxt < 512; iLine++)
     {
         WCHAR* szLabel = szLabels[ctxt];
@@ -21022,6 +21629,13 @@ void PaintGutter(void)
         atxt[ctxt].rcl.bottom = 0;
         atxt[ctxt].pdx = nullptr;      // default spacing: ExtTextOut's own metrics
         ctxt++;
+        // 9.11: remember the caret row's entry (its buffer szLabels[ctxt-1]
+        // stays valid until the next refresh — the accent repaint below reads
+        // it after PolyTextOutW).
+        if (iLine == iCaretLine)
+        {
+            iCaretTxt = ctxt - 1;
+        }
         if (bWrapGut)
         {
             // 5.9.8: skip the line's remaining visual rows (the same
@@ -21055,6 +21669,14 @@ void PaintGutter(void)
     if (ctxt > 0)
     {
         PolyTextOutW(hdc, atxt, ctxt);           // one GDI call for the whole column
+        // 9.11: the caret row's number, one accent draw on top (same cell:
+        // right-aligned on the grid; the clip region still holds).
+        if (iCaretTxt >= 0 && iCaretTxt < ctxt)
+        {
+            SetTextColor(hdc, g_bBorland ? RGB(255, 255, 255) : (g_bDark ? RGB(0x8F, 0xD0, 0xFF) : RGB(0x1F, 0x5F, 0x9F)));
+            ExtTextOutW(hdc, atxt[iCaretTxt].x, atxt[iCaretTxt].y, 0, nullptr,
+                atxt[iCaretTxt].lpstr, atxt[iCaretTxt].n, nullptr);
+        }
     }
     SelectClipRgn(hdc, nullptr);   // 5.5: restore the default clip before releasing
     SelectObject(hdc, hOldFont);
@@ -21306,6 +21928,30 @@ static void ZipUtf8ToWide(const char* utf8, WCHAR* dst, int cchDst)
 // 9.02: one row-focus helper for both synthetic listings (ZIP list / Lister).
 // Caret on the entry line first so ScrollCaret brings it into view, then the
 // whole line selected so Highlight Current Line paints the row band.
+// 9.17: invalidate ONE text row's client rect (no-wrap). Wrap mode (one line
+// spans several visual rows) and missing metrics fall back to a full repaint.
+static void TvInvalidateTextRow(HWND hWnd, int iLine)
+{
+    if (hWnd == nullptr)
+        return;
+    if (g_tv.bWrap || iHexLineH <= 0 || g_tv.pLineStarts == nullptr ||
+        iLine < 0 || iLine >= g_tv.cLines)
+    {
+        InvalidateRect(hWnd, nullptr, FALSE);       // safe fallback: full repaint
+        return;
+    }
+    RECT rc;
+    if (!GetClientRect(hWnd, &rc))
+        return;
+    const int y = (iLine - g_tv.iFirstVisible) * iHexLineH;
+    if (y >= rc.bottom)
+        return;                                     // below the client: nothing to repaint
+    RECT rcRow = { 0, (y < 0) ? 0 : y, rc.right, y + iHexLineH };
+    if (rcRow.bottom > rc.bottom) rcRow.bottom = rc.bottom;   // partial last row
+    if (rcRow.bottom > rcRow.top)
+        InvalidateRect(hWnd, &rcRow, FALSE);
+}
+
 static void TvFocusRow(int iLine)
 {
     if (g_tv.pLineStarts == nullptr || g_tv.cLines <= 0 || iLine < 0 || iLine >= g_tv.cLines)
@@ -21318,8 +21964,16 @@ static void TvFocusRow(int iLine)
     TV_ScrollCaret();
     g_tv.iSelStart = iStart;
     g_tv.iSelEnd = iEnd;
+    // 9.17: a focus move changes TWO rows — the old selection row (cleared
+    // by the delta inside TV_ScrollCaret) and this one. The selection is
+    // widened AFTER ScrollCaret, so its delta never saw the highlight: run
+    // the same delta again for just the widened span. The old code
+    // invalidated the WHOLE control per arrow key — a full listing-page
+    // repaint (header, every row's runs, footer) for a 2-row change — so
+    // hammering DOWN a big directory felt heavy. Wrap mode still gets a
+    // full repaint through TV_InvalidateSelPainted's own fallback.
     if (hEdit != nullptr)
-        InvalidateRect(hEdit, nullptr, FALSE);
+        TV_InvalidateSelPainted(hEdit, &g_tv);
 }
 
 static void ZipFocusSel(void)
@@ -21386,7 +22040,7 @@ static void ZipRefreshView(void)
     listing += L"\x25A0 ZIP archive\r\n";
     listing += g_szZipPath;
     listing += L"\r\n\r\n";
-    listing += L"  Enter/Space opens a member in memory (no extract to disk). ESC closes ZIP to Lister.\r\n";
+    listing += L"  F3/Enter/Space opens a member in memory (no extract to disk). ESC closes ZIP to Lister.\r\n";
     listing += L"  ";
     listing.append(kName, L'-');
     listing += L' ';
@@ -21792,8 +22446,9 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
     {
         ApplyCsvMode(true);
     }
-    if (g_bFilter && iView != VIEW_HEX)
-        ApplyFilterToPage();
+    // 9.10: the old "if (g_bFilter && iView != VIEW_HEX) ApplyFilterToPage()"
+    // here was dead — FilterClear(false) above guarantees g_bFilter is false
+    // (the parallel load path clears without a re-apply too).
 
     if (hWndMain != nullptr)
     {
@@ -22149,8 +22804,8 @@ static void ListerRefreshView(void)
 
     // 1-2: key hints (the key words are painted bold: TV_PaintDecoRuns, BOLD_KEYS)
     listing += L"  F6 Name   F7 Size   F8 Date   F5 Refresh   F Mask   Ins Tag   / Tag regex   U Untag\r\n";
-    listing += g_bEscExit ? L"  Enter/Space Open   Bksp Parent   Home/End First/Last   PgUp/PgDn Page   ESC Exit\r\n"
-                          : L"  Enter/Space Open   Bksp Parent   Home/End First/Last   PgUp/PgDn Page   ESC Stay\r\n";
+    listing += g_bEscExit ? L"  F3/Enter/Space Open   Bksp Parent   Home/End First/Last   PgUp/PgDn Page   ESC Exit\r\n"
+                          : L"  F3/Enter/Space Open   Bksp Parent   Home/End First/Last   PgUp/PgDn Page   ESC Stay\r\n";
 
     // 3: column header (built with the same pad helpers as the rows)
     {
@@ -22361,7 +23016,11 @@ static void ListerToggleTag(void)
     }
     else
     {
-        ListerFocusSel();                   // caret steps down; its full invalidation repaints the patched rows
+        ListerFocusSel();                   // caret steps down; the selection delta repaints the patched ROW
+        // 9.17: the patched footer digit used to ride TvFocusRow's full
+        // invalidate; that is a 2-row delta now — repaint the footer line
+        // explicitly (this is exactly the bPatched case: the count fits).
+        TvInvalidateTextRow(hEdit, g_tv.cLines - 1);
     }
     StatusFlash(bOn ? L"Lister: tagged." : L"Lister: untagged.");
 }
@@ -22410,7 +23069,7 @@ static void ListerTagMatching(void)
         }
     }
     ListerRefreshView();
-    WCHAR flash[160];
+    WCHAR flash[320];               // 9.10: 160 could overflow — the pattern is up to 127 chars and n up to 5 digits
     wsprintfW(flash, L"Lister: tagged %d matching \"%s\".", n, g_szListerTagPat);
     StatusFlash(flash);
 }
@@ -22981,6 +23640,10 @@ void PaintRuler(HDC hdc, RECT rcRuler)
     const int iFirstCol = iScrollXPx / iHexCharW;
     const int iRulerH = rcRuler.bottom - rcRuler.top;
     const int y = rcRuler.top;
+    // 9.10: the ticks land in ONE region and one FillRgn paints them — a
+    // 2K/4K window used to issue a FillRect per visible column on every
+    // horizontal-scroll tick (~90% of the columns, hundreds of GDI draws).
+    HRGN hTicks = CreateRectRgn(0, 0, 0, 0);
     for (int pass = 0; pass < 2; pass++)
     {
         // pass 0: the frozen prefix (fixed); pass 1: the scrolling part
@@ -23003,10 +23666,17 @@ void PaintRuler(HDC hdc, RECT rcRuler)
             else
             {
                 RECT rcTick = { x, y + iRulerH - 4, x + 1, y + iRulerH };
-                FillRect(hdc, &rcTick, ThBrushShadow());
+                HRGN hTick = CreateRectRgnIndirect(&rcTick);
+                if (hTick != nullptr)
+                {
+                    CombineRgn(hTicks, hTicks, hTick, RGN_OR);
+                    DeleteObject(hTick);
+                }
             }
         }
     }
+    FillRgn(hdc, hTicks, ThBrushShadow());
+    DeleteObject(hTicks);
     RulerStripEnd(hdc, rcRuler, hOld);
 }
 
@@ -23449,7 +24119,7 @@ void LoadSettings(void)
     long lFont = ProfileLong(L"FontSize", 12);
     int iBest = 0;
     long lBestDist = 0x7FFFFFFF;
-    for (int i = 0; i < _countof(g_iFontSizes); i++)
+    for (int i = 0; i < (int)_countof(g_iFontSizes); i++)
     {
         long lDist = lFont - (0 - (long)g_iFontSizes[i]);
         if (lDist < 0)

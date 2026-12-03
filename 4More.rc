@@ -1,5 +1,50 @@
-// 4More.rc — recursos del visor (Build 9.09)
+// 4More.rc — recursos del visor (Build 9.17)
 //
+// 9.17: sin cambios de recursos. El .cpp 9.17 mejora el rendimiento
+// percibido: los movimientos de selección del Lister/ZIP repintan 2 filas
+// por pulsación (antes repintaban la página entera), y el parche de tags
+// refresca el dígito del footer con un invalidado de una fila
+// (TvInvalidateTextRow). Compilar junto al 4More.cpp 9.17.
+// 9.16: sin cambios de recursos. El .cpp 9.16 unifica el teclado: UNA cadena
+// de ESC (la del frame, a la que el control reenvía la tecla — la copia del
+// control había derivado y se perdía la cancelación de export/hash/FIF/
+// compare), rutas de F3 definitivas (pre-translate del bucle para Lister/ZIP,
+// ID_FINDNEXT + fallback de keydown para texto), y BACKSPACE en la lista ZIP
+// sale al Lister padre como el BACKSPACE del Lister. Compilar junto al
+// 4More.cpp 9.16.
+// 9.15: sin cambios de recursos. El fix definitivo de F3 (tercer informe de
+// campo) es un PRE-TRANSLATE a nivel de bucle de mensajes en el .cpp 9.15:
+// corre ANTES de TranslateAccelerator y abre la selección del Lister/ZIP con
+// cero dependencia del vintage de recursos del binario (un .res viejo puede
+// tragarse VK_F3 hacia un id que este fuente nunca ve). Compilar junto al
+// 4More.cpp 9.15; verificar en Ayuda > Acerca de que dice 9.15.
+// 9.14: sin cambios de recursos, PERO el .rc debe recompilarse SIEMPRE junto
+// al .cpp: el informe de campo de F3 (9.12/9.13) apunta a un binario cuyo
+// .res no tenía la tabla IDC_MY4MORE ACCELERATORS al día (VK_F3 ID_FINDNEXT
+// está en esta tabla desde hace muchas versiones). El .cpp 9.14 conserva el
+// fix por WM_COMMAND Y el fallback de teclado en el Lister/ZIP, así que F3
+// abre la selección con o sin tabla. Compilar .cpp + .rc juntos.
+// 9.13: sin cambios de recursos. El .cpp 9.13 es una batida de código
+// muerto (censo sistemático: 0 macros, 0 variables y 0 funciones muertas;
+// el compilador ya daba cero en estáticos/locales), simplificación de los
+// sombreadores hex en un único TV_HexShade, y auditoría de rendimiento
+// para x86/x64/ARM64 (sin creación de GDI por pintado, cachés intactas).
+// Compilar junto al 4More.cpp 9.13.
+// 9.12: sin cambios de recursos PERO es la clave del fix de F3: la tabla
+// IDC_MY4MORE ACCELERATORS lleva "VK_F3 ID_FINDNEXT", así que F3 llega al
+// programa como WM_COMMAND y NUNCA como WM_KEYDOWN — el handler de
+// ID_FINDNEXT en el .cpp 9.12 abre la selección en Lister y ZIP (el patrón
+// modo-primero que ya usan F5-F8). Además, cebra en el Lister y censo de
+// warnings limpio (stubs del rig con UINT/SIZE_T reales). Compilar junto
+// al 4More.cpp 9.12.
+// 9.10: sin cambios de recursos. El .cpp 9.10 es una auditoría función a
+// función de todo el archivo (6 agentes en paralelo, 30 hallazgos triados):
+// sublectura de heap en el regex de archivo entero, desalineo de hits en
+// chunks partidos a mitad de par astral, fuga de handle en carga bajo OOM,
+// desync del filtro en 4 rutas de fallo, overshoot del parser INI, carry de
+// sintaxis tras selección, columna de gutter filtrada, y más (ver el
+// changelog del 4More.cpp).
+// Compilar junto al 4More.cpp 9.10.
 // 9.09: sin cambios de recursos (solo el número de versión en el manifiesto). El .cpp 9.09 es una
 // batida completa del código: corrupción de heap en RunLoadJob bajo OOM, fugas (copia de export,
 // chunk decodificado en fault), generación de búsqueda para el done cruzado, guard de F4 en compare,
@@ -29,7 +74,8 @@
 // los anunciaba y no existían). Sin cambios de menús ni de diálogos. El .cpp 7.01 abre por fin el
 // diálogo IDD_COMPARE al terminar la comparación. resource.h pierde tres IDs sin uso
 // (IDD_MY4MORE_DIALOG, IDR_MAINFRAME, ID_VIEW_HEXCOLS). Manifest 7.01.0.0.
-// MENÚ Edit: submenús "Find More" (Find Next / Find with Regex / Find All) y "Bookmarks"
+// MENÚ Edit: submenús "Find More" (Find Next / Find with Regex / Find All /
+// Highlight Matches) y "Bookmarks"
 // (Next / Previous Bookmark); "Bookmark" (F2) sigue directo en Edit. Mismos IDs y aceleradores.
 // Compilar junto al 4More.cpp 7.01.
 //
@@ -391,6 +437,8 @@ BEGIN
             MENUITEM "Find Pre&vious\tShift+F3",        ID_FIND_PREV
             MENUITEM "Find with &Regex",                ID_FIND_REGEX
             MENUITEM "Find &All\tCtrl+Shift+F3",        ID_FIND_ALL
+            MENUITEM SEPARATOR
+            MENUITEM "&Highlight Matches",              ID_OPTIONS_HILITEALL
         END
         MENUITEM SEPARATOR
         MENUITEM "&Bookmark\tF2",                       ID_EDIT_BOOKMARK
@@ -399,8 +447,6 @@ BEGIN
             MENUITEM "&Next Bookmark\tShift+F2",        ID_EDIT_NEXTBOOKMARK
             MENUITEM "&Previous Bookmark\tCtrl+F2",     ID_EDIT_PREVBOOKMARK
         END
-        MENUITEM SEPARATOR
-        MENUITEM "&Highlight Matches",                  ID_OPTIONS_HILITEALL
     END
     POPUP "&Search"
     BEGIN

@@ -1,8 +1,271 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
-   Build 9.17
+   Build 10.35 (perf: load/view/CSV — CsvRender reserve + filter + parse):
 
-   Version 9.17 (perceived performance — repaint only what changed):
+   - PERF: CsvRender reserves output from real column widths (was *80, far
+     too small for wide tables → repeated geometric reallocs of the table text).
+   - PERF: CsvParse estimates rows with a wmemchr chain and reserves that many.
+   - PERF: CsvContainsI has an all-ASCII needle fast path (no FifLower/BMP on
+     the hot probe) for typical F7 filters.
+   - Load/text path already had parallel decode (2 MB), pre-norm skip, worker
+     line index; left intact.
+   - Keeps 10.34 single-append Lister/ZIP rows, hex memcpy, U64ToWide sizes.
+
+      Version 10.34 (perf: single-append Lister/ZIP rows):
+
+   - PERF: ListerRefreshView builds each entry into a stack buffer and does
+     ONE wstring::append (was ~12 small appends + digit loops per row).
+     Date is written as fixed YYYY-MM-DD HH:MM into that buffer.
+   - PERF: ZIP list rows use the same one-append pattern.
+   - Keeps 10.33 hex partial memcpy, CSV reserve, U64ToWide sizes,
+     PAR_DECODE_MIN 2 MB, archive Enter/F3 routing.
+
+      Version 10.33 (perf: hex partial rows, CSV reserve, ZIP footer):
+
+   - PERF: BuildHexText partial (last) row also memcpy's "XX " triples.
+   - PERF: CsvParse reserves row/cell capacity up front (fewer geometric
+     reallocs on mid-size tables).
+   - HARDEN: ZIP list footer uses wnsprintfW.
+   - Keeps 10.32 Lister/ZIP U64ToWide sizes, full-row hex memcpy,
+     PAR_DECODE_MIN 2 MB, archive Enter/F3 routing.
+
+      Version 10.32 (perf: Lister/ZIP sizes, hex dump, parallel decode):
+
+   - PERF: Lister and ZIP list size columns use U64ToWide (no GetNumberFormatW
+     per row). Fat folders were spending tens of thousands of API calls on
+     locale grouping the user barely notices in a fixed-width column.
+   - PERF: BuildHexText full-row path memcpy's the precomputed "XX " triple
+     instead of three scalar WCHAR stores per byte.
+   - PERF: parallel text decode threshold PAR_DECODE_MIN 4 MB → 2 MB so
+     medium pages also split across cores.
+   - Keeps 10.31 Lister footer bounds, entry cap, archive Enter/F3 routing.
+
+      Version 10.31 (full-project: Lister footer bounds + F3 comment):
+
+   - HARDEN: ListerRefreshView footer builds with remaining-space checks
+     (optional mask/cap clauses no longer chain unbounded wsprintfW into
+     footer[300]).
+   - DOC: ID_FINDNEXT comment corrected — F3 opens as file, not like Enter.
+   - Keeps 10.30 Lister entry cap, Open filter, Session INI double-NUL,
+     archive Enter/F3 routing, extract resilience.
+
+      Version 10.30 (full-project: Lister entry cap + title bound):
+
+   - PERF/UX: ListerLoadDir stops at kListerMax (20000), same order as the
+     ZIP list cap — huge folders no longer freeze qsort + RefreshView.
+     Footer notes when the list is capped.
+   - HARDEN: Lister title uses wnsprintfW.
+   - Keeps 10.29 Open filter, bounded shell/titles, Session INI double-NUL,
+     IsBinaryData early-out, archive Enter/F3 routing, extract resilience.
+
+      Version 10.29 (full-project: Open filter + more bounded formats):
+
+   - UX: Open dialog filter lists Text/logs, Archives (aligned with ZipExt
+     tables), and Office/ODF — not only archives-first.
+   - HARDEN: title bar, ZIP error flash, Explorer /select, context-menu
+     command line use wnsprintfW with explicit buffer sizes.
+   - Keeps 10.28 Session INI double-NUL, IsBinaryData early-out, ADS bounds,
+     export cancel/NUL, archive Enter/F3 routing, extract resilience.
+
+      Version 10.28 (full-project: Session INI double-NUL + prior harden):
+
+   - FIX: SaveSettings [Session] WritePrivateProfileSectionW lacked the
+     required double-NUL terminator (only [4More]/[Recent]/[Positions]
+     terminated correctly). Could read past the stack buffer or write
+     garbage keys into the INI on some layouts.
+   - Keeps 10.27 IsBinaryData early-out, bounded titles/flash, ADS bounds,
+     export cancel/NUL, archive Enter/F3 routing, extract resilience.
+
+      Version 10.27 (full-project: binary detect early-out + bounded titles):
+
+   - PERF: IsBinaryData returns as soon as the NUL (0.5%) or control-byte
+     (10%) threshold is crossed — PE/images no longer scan the full detection
+     window after the verdict is already known.
+   - HARDEN: archive/ZIP error titles and Lister mask/tag flash strings use
+     wnsprintfW with explicit buffer sizes (was unbounded wsprintfW).
+   - Keeps 10.26 ADS list bounds, 10.25 export cancel/NUL, archive Enter/F3
+     routing, UTF-8 name truncate, GzInflate realloc, extract resilience.
+
+      Version 10.26 (full-project pass: ADS list bounds + export hygiene):
+
+   - FIX: ListAlternateStreams formats stream lines with wnsprintfW (bounded)
+     and only appends the "omitted" / open-hint footers when room remains in
+     the 4 KB list buffer — long stream names could stress szLine[420] and
+     the final lstrcatW had no remaining-space check.
+   - Keeps 10.25 export Interlocked cancel peek and page-export NUL snapshot,
+     plus archive routing / UTF-8 / GzInflate / extract fixes (10.15–10.24).
+
+      Version 10.25 (full-project pass: export cancel + page export NUL):
+
+   - FIX: ExportThreadProc page/selection path peeks g_bExportCancel with
+     InterlockedCompareExchange (was a bare volatile read; inconsistent with
+     the whole-file export path and the project's cancel convention).
+   - FIX: page-export snapshot null-terminates the private buffer and skips
+     CopyMemory when the view text is empty/null.
+   - Keeps 10.24 TAR size clamp, truncated ZIP extract resilience, archive
+     Enter/F3 routing, UTF-8 name truncate, GzInflate realloc.
+
+      Version 10.24 (TAR extract size clamp on x86):
+
+   - FIX: ZipExtract (TAR/GZ synthetic entries) clamps e->size against maxBytes
+     in ULONGLONG before casting to size_t — on x86 a >4GB size truncated and
+     could under-allocate the output buffer.
+   - Keeps 10.23 truncated ZIP extract resilience, extension simplify, UTF-8
+     name truncate, GzInflate realloc, Enter/F3 routing.
+
+      Version 10.23 (truncated ZIP extract resilience):
+
+   - FIX: ZipExtract capped (member > maxBytes) accepts any got > 0 from the
+     streaming reader. Requiring got == need failed when the central-directory
+     uncompressed size was overstated but decompression otherwise succeeded.
+   - Keeps 10.22 extension-helper simplify, gz name safety, UTF-8 truncate,
+     GzInflate realloc, Enter/F3 routing.
+
+      Version 10.22 (extension-helper simplify + gz name safety):
+
+   - SIMP: ZipExtIsArchive / ZipExtIsOpenable / ExtIsGzFamily no longer call
+     ExtIsTarGz (.tar.gz already matches via extension ".gz" in kArchiveExts).
+     ExtIsTarGz remains only for ZipOpen's inflate→TAR vs single-file choice.
+   - FIX: ZipOpenGzSingle only strips .gz/.tgz/.svgz when WideCharToMultiByte
+     succeeds (avoids using an uninitialized stack buffer on conversion failure).
+   - Keeps 10.21 UTF-8 name truncate, GzInflate realloc, Enter/F3 routing.
+
+      Version 10.21 (UTF-8 name truncate + GzInflate realloc):
+
+   - FIX: ZipCopyName drops the lead byte of a truncated multi-byte UTF-8
+     sequence (was leaving an incomplete character → invalid UTF-8 in the
+     archive list for long non-ASCII names).
+   - Keeps 10.20 GzInflate realloc clip, full Enter/F3/sibling routing.
+
+      Version 10.20 (GzInflate clip without peak alloc):
+
+   - PERF: GzInflate oversize clip uses realloc in place (tinfl/malloc heap)
+     instead of malloc+memcpy+free — lower peak RAM on huge .gz payloads.
+   - Keeps 10.19 nested ZipExtIsOpenable, full Enter/F3/sibling routing,
+     sticky-flag hygiene, single ZipEntryStat.
+
+      Version 10.19 (nested-member Openable + archive routing complete):
+
+   - FIX: nested archive detection (Space inside a member) uses
+     ZipExtIsOpenable so a nested Office container is listed, not shown raw.
+   - Keeps 10.18 ZipExtIsOpenable API, Lister Enter → EnterZipMode for
+     archives+Office, LoadFile gate = ZipLooksLikeZip, sticky-flag hygiene,
+     single ZipEntryStat, F3 = always raw text/hex/CSV.
+
+      Version 10.18 (archive API cleanup + Enter for Office containers):
+
+   - API: ZipExtIsOpenable (archives + .docx/.xlsx/… by extension, no I/O).
+   - FIX: Lister Enter uses ZipExtIsOpenable → EnterZipMode also for Office
+     containers (was only ZipExtIsArchive).
+   - SIMP: LoadFile archive gate is just ZipLooksLikeZip (already does
+     extension + magic; dropped redundant ZipExtIsArchive OR).
+   - Keeps 10.17 sibling-nav flag clears, sticky-flag hygiene, single
+     ZipEntryStat, F3 = always raw text/hex/CSV.
+
+      Version 10.17 (sibling-nav + full archive-routing sweep):
+
+   - FIX: ViewSiblingFile (Space/Bksp across directory files) clears
+     g_bLoadSkipArchive / g_bZipOpenAsFile so a prior F3 cannot force the
+     next sibling archive into raw Hex instead of its member list.
+   - Keeps 10.16: Lister Enter → EnterZipMode for known archive extensions;
+     ZipFree clears flags; sticky clears on cancel/fail/ResetViewer; single
+     ZipEntryStat in ZipStartExtract; F3 = always raw text/hex/CSV.
+
+      Version 10.16 (full archive-routing sweep):
+
+   - FIX: Lister Enter/Space on a known archive extension calls EnterZipMode
+     directly (never goes through LoadFile's skip-flag path).
+   - FIX: ZipFree clears g_bZipOpenAsFile / g_bLoadSkipArchive.
+   - Keeps 10.15 sticky-flag clears on cancel/fail/early-exit/ResetViewer/
+     Enter/Space/sibling-nav, single ZipEntryStat in ZipStartExtract, and
+     F3 = always raw text/hex/CSV (never list / never nest).
+
+      Version 10.15 (Enter/Space/F3 archive routing + sticky-flag fix):
+
+   - FIX: Enter/Space on ZIP/GZ/TAR from the Lister always enter the archive
+     list. A leftover F3 "view as file" flag (cancelled/failed F3) no longer
+     forces raw Hex instead of the member list.
+   - FIX: F3 always views text/hex/CSV of the raw bytes; never enters the
+     archive list and never nests a member that looks like another archive.
+   - FIX: g_bZipOpenAsFile / g_bLoadSkipArchive cleared on every early-exit,
+     cancel, fail, ResetViewer, Enter/Space and sibling-nav path.
+   - PERF: ZipStartExtract uses one ZipEntryStat (name + size) instead of
+     ZipEntryName + ZipEntryStat.
+   - Keeps 10.14 compound .csv.gz / DBF width polish.
+
+      Version 10.14 (archives + tables polish):
+
+   - FIX: CsvExtKind recognizes compound names (file.csv.gz, file.json.gz).
+   - FIX: DBF column widths use declared field lengths as a floor (schema-
+     aligned grid; short samples no longer collapse columns).
+   - Keeps auto-table for ZIP/GZ members and leave-HEX for DBF tables.
+
+      Version 10.07 (.csv.gz table + DBF view polish):
+
+   - FIX: archive members (.csv inside .gz/.zip, .dbf, …) auto-enable the
+     table view by leaf name (CsvExtKindAny).
+   - FIX: after DBF table, UpdateStatusBar so the bar is not stuck on Hex.
+   - Keeps 10.06 field trim / leave-HEX / CsvStats trimmed widths.
+
+      Version 10.06 (DBF column widths + text view):
+
+   - FIX: DBF N/C/F fields trim leading and trailing spaces (leading pads
+     inflated widths and broke grid alignment).
+   - FIX: after a DBF table is built, leave HEX for a text encoding so the
+     gutter shows line numbers and the bar is not "Hex (CSV)".
+   - PERF: CsvStats measures width on trimmed cell content.
+
+      Version 10.05 (table/archive polish):
+
+   - SIMPLIFY: NdjsonParse reuses JsonParseObject (less code, nested keys work).
+   - PERF/CLEAN: drop redundant g_csvPrn resets inside parsers.
+   - Keeps 10.04 DBF-on-hex auto-table fix.
+
+      Version 10.04 (DBF opens as table, not hex):
+
+   - FIX: after load, "hex page never CSV" cleared g_bCsvMode for .dbf/.dbk
+     even when auto-table had just been armed. Detector correctly picks HEX
+     for binary DBF; ApplyCsvMode(true) must still run for kind 6.
+
+      Version 10.03 (post-C2181 polish):
+
+   - FIX: ApplyCsvMode off-path indentation (harmless leftover from dead-flag removal).
+   - PERF: one CsvExtKind() for the whole ApplyCsvMode entry (hex gate + parse).
+   - PERF: JSON flatten pads prior rows only when new keys appeared.
+   - PERF: ZipOpen resolves .tgz extension once.
+   - TAR zero-block remains ARM-safe (memcpy of 8-byte words).
+
+      Version 10.02 (full-project review):
+
+   - DEAD: removed g_csvNdjson (write-only flag never read).
+   - README updated for TAR/gzip archives, PRN/NDJSON/JSON/DBF tables.
+   - Keeps 10.01 fixes (export selection, DBF empty, JSON depth, gzip retry,
+     SynIsKeyword length filter, single CsvExtKind on load).
+
+      Version 10.01 (review of 9.18 → 10.00):
+
+   - FIX: Export selection (mode 3) wrote the whole file (ExportThreadProc only
+     treated mode 1 as page text). Modes 1 and 3 both use the page snapshot.
+   - FIX: empty DBF (header only) is a valid table; hdrLen == file size allowed.
+   - FIX: JSON flatten depth-limited (32) to avoid stack blow on hostile input.
+   - PERF: SynIsKeyword fold path skips by length before SynCmpFold.
+   - PERF: one CsvExtKind() call on load (was two).
+   - Gzip inflate: retry with trailer present if body-without-trailer fails.
+
+      Version 10.00 (DBF / JSON tables):
+
+   - Table view: dBase .dbf / .dbk (memo via sibling .dbt / .fpt when present).
+   - Table view: .json flattened with path notation (a.b[0].c → columns).
+   - Keeps 9.19 archives (TAR/gzip) and PRN / NDJSON table support.
+
+      Version 9.19 (TAR / gzip archives + PRN / NDJSON tables):
+
+   - Archives: .tar, .gz, .tgz, .tar.gz, .svgz open in the same list mode as
+     ZIP (512-byte TAR headers; gzip via tinfl). Members extract to memory.
+   - CSV table: .prn (space columns, collapsed runs), .ndjson / .jsonl
+     (flat JSON objects → columns from keys, header row).
+
+      Version 9.17 (perceived performance — repaint only what changed):
 
    - STUDY: the latency paths a user FEELS were read end to end — erase
      handling, caret movement, lister/ZIP selection moves, wheel scrolling,
@@ -1101,7 +1364,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"9.17"
+#define APP_VERSION L"10.35"
 
 // Posted by the load worker when the job is done; lParam = LoadJob* that the
 // UI thread adopts (and frees). WM_APP keeps it clear of system messages.
@@ -1243,6 +1506,10 @@ int g_iListerSel = 0;                          // selected entry index (0-based 
 bool g_bZipMode = false;                       // listing entries of an open ZIP
 bool g_bZipReturn = false;                     // viewing a member; ESC returns to the list
 ZipArc* g_pZip = nullptr;
+// 10.11: nested archives (ZIP-in-ZIP, ZIP inside .gz). ESC pops one level.
+enum { kZipStackMax = 4 };
+static struct { ZipArc* z; WCHAR path[MAX_PATH]; int sel; } g_zipStack[kZipStackMax];
+static int g_zipDepth = 0;
 WCHAR g_szZipPath[MAX_PATH] = {};
 int g_iZipSel = 0;
 enum { ZIP_HDR_LINES = 5 };
@@ -1257,6 +1524,10 @@ enum { kZipListMax = 20000 };
 // starts at its LAST file member (Bksp from there keeps walking back); Space
 // forward keeps starting at the top, as before.
 static bool g_bZipEnterBackwards = false;
+// 10.10: F3 opens the file with normal view detection (text or hex by type);
+// Space/Enter open archives as member lists. Never list ZIP/GZ on F3.
+static bool g_bLoadSkipArchive = false;   // next LoadFile skips EnterZipMode
+static bool g_bZipOpenAsFile = false;     // next ZIP member: normal detect, no auto-table push from F3
 
 // 9.00: background extract of one ZIP member (mirrors LoadJob, separate so a
 // normal file load and a ZIP extract never share the same job pointer).
@@ -1285,6 +1556,7 @@ static volatile LONG g_bZipFreePending = 0;    // ZipFree deferred until worker 
 int g_iListerSort = 0;                         // 0=name, 1=size, 2=date
 bool g_bListerSortDesc = false;                // false=ascending, true=descending
 enum { LISTER_HDR_LINES = 5 };                 // fixed header lines before the first entry (title, 2 key lines, column header, rule)
+enum { kListerMax = 20000 };                   // 10.30: hard cap (same order as kZipListMax) — huge folders must not freeze the UI
 struct ListerEntry                             // 9.01: 40 bytes (was 560): the names live in one pool
 {
     DWORD nameOff;                             // offset of the NUL-terminated name in g_listerPool
@@ -1340,6 +1612,7 @@ bool g_bCsvMode = false;                        // 6.00: reformat current page a
 // 9.01: the parsed table behind the CSV view (sort / filter act on it and re-render)
 static std::vector<std::vector<std::wstring>> g_csvRows;   // every record; row 0 is the header when g_bCsvHeader
 static std::vector<int>  g_csvW;                           // widest cell per column (capped)
+static std::vector<int>  g_csvMinW;                        // 10.08: DBF declared field lengths
 static std::vector<char> g_csvNum;                         // column holds only numbers: right-aligned, numeric sort
 static int   g_csvNCols = 0;
 static bool  g_csvValid = false;                           // the model matches the text on screen
@@ -1347,18 +1620,49 @@ static bool  g_csvCut = false;                             // the row cap stoppe
 static bool  g_bCsvAuto = false;                           // CSV came from the .csv/.tsv extension, not from the user
 static bool  g_bCsvHeader = true;                          // first record is the header
 static WCHAR g_csvDelim = L',';
+static bool  g_csvPrn = false;     // 9.19: consecutive spaces collapse to one column break
 static int   g_csvSortCol = -1;
 static bool  g_csvSortDesc = false;
 static int   g_csvFilCol = -1;
 static WCHAR g_csvFilPat[128] = {};
-static int CsvExtKind(const WCHAR* pszPath)            // 1 = .csv, 2 = .tsv, 0 = neither
+static int CsvExtKindOne(const WCHAR* ext)  // 1..6 or 0; ext includes the dot
+{
+    if (ext == nullptr || ext[0] == L'\0') return 0;
+    if (lstrcmpiW(ext, L".csv") == 0) return 1;
+    if (lstrcmpiW(ext, L".tsv") == 0) return 2;
+    if (lstrcmpiW(ext, L".prn") == 0) return 3;
+    if (lstrcmpiW(ext, L".ndjson") == 0 || lstrcmpiW(ext, L".jsonl") == 0) return 4;
+    if (lstrcmpiW(ext, L".json") == 0) return 5;
+    if (lstrcmpiW(ext, L".dbf") == 0 || lstrcmpiW(ext, L".dbk") == 0) return 6;
+    return 0;
+}
+static int CsvExtKind(const WCHAR* pszPath)  // 1 csv 2 tsv 3 prn 4 ndjson 5 json 6 dbf  0 none
 {
     if (pszPath == nullptr || pszPath[0] == L'\0' || pszPath[0] == L'(')
         return 0;
     const WCHAR* ext = PathFindExtensionW(pszPath);
     if (ext == nullptr) return 0;
-    if (lstrcmpiW(ext, L".csv") == 0) return 1;
-    if (lstrcmpiW(ext, L".tsv") == 0) return 2;
+    int k = CsvExtKindOne(ext);
+    if (k != 0) return k;
+    // Compound: file.csv.gz / file.json.gz — PathFindExtension only sees ".gz".
+    if (lstrcmpiW(ext, L".gz") == 0 || lstrcmpiW(ext, L".svgz") == 0)
+    {
+        WCHAR tmp[MAX_PATH];
+        lstrcpynW(tmp, pszPath, MAX_PATH);
+        PathRemoveExtensionW(tmp);
+        return CsvExtKindOne(PathFindExtensionW(tmp));
+    }
+    return 0;
+}
+// Kind from full path or its leaf (ZIP/GZ members: "archive\file.csv").
+static int CsvExtKindAny(const WCHAR* pszPath)
+{
+    int k = CsvExtKind(pszPath);
+    if (k != 0) return k;
+    if (pszPath == nullptr) return 0;
+    const WCHAR* leaf = PathFindFileNameW(pszPath);
+    if (leaf != nullptr && leaf != pszPath)
+        return CsvExtKind(leaf);
     return 0;
 }
 // 6.00: optional custom colors (0xFFFFFFFF = use system / built-in defaults)
@@ -1949,6 +2253,7 @@ static void ListerTagMatching(void);           // / : regex tag by name
 static void ListerClearTags(void);
 static int  ListerTaggedCount(void);
 static void ListerOpenSelected(void);
+static void ListerViewSelected(void);  // 10.10/10.13: F3 — open as file (text/hex), skip archive list
 static void ListerGoParent(void);
 static void ListerReturnFromFile(void);        // ESC from a file opened via Lister
 static void ListerFree(void);
@@ -3349,8 +3654,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
         if (!bDlg && msg.message == WM_KEYDOWN && msg.wParam == VK_F3
             && (g_bListerMode || g_bZipMode))
         {
-            if (g_bListerMode) { ListerOpenSelected(); }
-            else               { ZipOpenSelected(); }
+            // 10.10: F3 = view file (text/hex by type); Space = archive list / member.
+            if (g_bListerMode) { ListerViewSelected(); }
+            else               { g_bZipOpenAsFile = true; ZipOpenSelected(); }
             continue;
         }
         if (!bDlg && !TranslateAccelerator(hWndMain, hAccelTable, &msg))
@@ -3580,12 +3886,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             OpenFindDialog(hWnd);
             break;
         case ID_FINDNEXT:
-            // 9.12: F3 is an ACCELERATOR ("VK_F3 ID_FINDNEXT" in 4More.rc), so
-            // it lands HERE, never in WM_KEYDOWN — in the Lister / ZIP list it
-            // views the selected entry, exactly like Enter and Space. This is
-            // the same mode-first pattern the F5-F8 handlers already use.
-            if (g_bListerMode) { ListerOpenSelected(); break; }
-            if (g_bZipMode)    { ZipOpenSelected();    break; }
+            // 9.12: F3 is an ACCELERATOR ("VK_F3 ID_FINDNEXT" in 4More.rc).
+            // Loop pre-translate may already have handled Lister/ZIP. 10.10/10.15:
+            // F3 in Lister/ZIP always opens as raw file (text/hex) — never the
+            // archive list (Enter/Space). Elsewhere: Find Next.
+            if (g_bListerMode) { ListerViewSelected(); break; }
+            if (g_bZipMode)    { g_bZipOpenAsFile = true; ZipOpenSelected(); break; }
             SearchNext(hWnd, true);
             break;
         case ID_FIND_PREV:                    // 7.04
@@ -3720,7 +4026,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                     if (hEdit != nullptr) InvalidateRect(hEdit, nullptr, FALSE);
                     static const WCHAR* kNames[] = {
                         L"Syntax: None", L"Syntax: ASM", L"Syntax: Basic/VB", L"Syntax: C/C++",
-                        L"Syntax: C#", L"Syntax: Go", L"Syntax: HTML/XML", L"Syntax: Java",
+                        L"Syntax: C#", L"Syntax: Go", L"Syntax: HTML / XML", L"Syntax: Java",
                         L"Syntax: JavaScript", L"Syntax: JSON", L"Syntax: Kotlin", L"Syntax: Log",
                         L"Syntax: Pascal", L"Syntax: PHP", L"Syntax: Python", L"Syntax: Ruby",
                         L"Syntax: Rust", L"Syntax: SQL", L"Syntax: Swift"
@@ -6763,15 +7069,18 @@ unsigned __stdcall WFSearchThreadProc(void* pParameter)
     HANDLE hMap = CreateFileMappingW(hFile, nullptr, PAGE_READONLY, 0, 0, nullptr);
     const BYTE* pView = nullptr;
     ULONGLONG cbSearch = 0;
-    if (hMap != nullptr)
     {
+        // 9.18: the file size no longer depends on the mapping. WfScanBody bounds BOTH
+        // of its loops with cbSearch: when the view was refused (Win32 address space
+        // for a multi-GB file, the very case the ReadFile fallback exists for) it
+        // stayed 0 and the fallback never scanned a byte: a false "not found".
         LARGE_INTEGER liSize;
         if (GetFileSizeEx(hFile, &liSize) && liSize.QuadPart > 0)
         {
-            pView = (const BYTE*)MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, 0);
-            if (pView != nullptr)
+            cbSearch = (ULONGLONG)liSize.QuadPart;
+            if (hMap != nullptr)
             {
-                cbSearch = (ULONGLONG)liSize.QuadPart;
+                pView = (const BYTE*)MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, 0);
             }
         }
     }
@@ -7956,7 +8265,7 @@ static int FxNormalizeExportChunk(const WCHAR* pSrc, int cch, WCHAR* pDst, bool*
 
 unsigned __stdcall ExportThreadProc(void* pParameter)
 {
-    const int iMode = (int)(intptr_t)pParameter;   // 1 = page text copy, 2 = whole file
+    const int iMode = (int)(intptr_t)pParameter;   // 1 = page, 2 = whole file, 3 = selection
     UINT uResult = 0xFFFFFFFF;
     HANDLE hFile = CreateFileW(g_szExportPath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     ULONGLONG qwWritten = 0;
@@ -7967,11 +8276,15 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
         if (WriteFile(hFile, kBom, 3, &cbWrote, nullptr))
         {
             qwWritten += 3;
-            if (iMode == 1)
+            // 10.01: mode 1 = current page, mode 3 = selection — both use the
+            // private UTF-16 snapshot prepared on the UI thread. Mode 2 alone
+            // maps the source file. (9.18 regression: mode 3 fell into whole-file.)
+            if (iMode == 1 || iMode == 3)
             {
-                // the private copy of the page text (UTF-16, CRLF-normalized already)
-                uResult = (FxWriteUtf8Chunk(hFile, g_pExportCopy, g_cchExportCopy, &qwWritten) && !g_bExportCancel)
-                    ? 1 : (g_bExportCancel ? 0 : 0xFFFFFFFF);
+                // 10.25: peek cancel with Interlocked (same as the whole-file path).
+                const bool bOk = FxWriteUtf8Chunk(hFile, g_pExportCopy, g_cchExportCopy, &qwWritten);
+                const bool bCan = (InterlockedCompareExchange(&g_bExportCancel, 0, 0) != 0);
+                uResult = (bOk && !bCan) ? 1 : (bCan ? 0 : 0xFFFFFFFF);
             }
             else
             {
@@ -8254,8 +8567,10 @@ void ExportViewDialog(HWND hWnd, bool bPreferSel)
                 AppMsgBox(hWndMain, L"Not enough memory for the export.", L"Export", MB_OK | MB_ICONWARNING);
                 return;
             }
-            CopyMemory(g_pExportCopy, g_tv.pText, (size_t)g_tv.cch * sizeof(WCHAR));
+            if (g_tv.cch > 0 && g_tv.pText != nullptr)
+                CopyMemory(g_pExportCopy, g_tv.pText, (size_t)g_tv.cch * sizeof(WCHAR));
             g_cchExportCopy = g_tv.cch;
+            g_pExportCopy[g_tv.cch] = L'\0';
         }
     }
     (void)lstrcpynW(g_szExportPath, szFile, MAX_PATH);
@@ -8453,6 +8768,8 @@ void ResetViewer(void)
     FilterClear(false);          // 6.22: the subset dies with the page too
     if (g_bListerMode) { g_bListerMode = false; ListerFree(); }  // 8.13
     if (g_bZipMode || g_pZip != nullptr) { g_bZipMode = false; g_bZipReturn = false; ZipFree(); }  // 9.00
+    g_bLoadSkipArchive = false;  // 10.15: never carry F3/Enter intent across a full reset
+    g_bZipOpenAsFile = false;
     delete[] pFileBytes;
     pFileBytes = nullptr;
     cbFile = 0;
@@ -8531,9 +8848,17 @@ void LoadFile(const WCHAR* pacFilename)
         AppMsgBox(hWndMain, L"The file path is too long (the limit is 259 characters).", szTitle, MB_OK | MB_ICONWARNING);
         return;
     }
-    // 9.00: ZIP → list entries in memory (no extract-to-disk).
+    // 9.00: ZIP/TAR/GZ → list entries in memory (no extract-to-disk).
     // Never re-enter ZIP mode for a synthetic member path (g_bZipReturn).
-    if (!g_bZipReturn
+    // 10.10/10.15: F3 sets g_bLoadSkipArchive so the file opens with normal
+    // detection (text or hex by content/type) instead of the member list —
+    // F3 must never decompress or enter the archive UI.
+    // Enter/Space leave bSkipArc false so known archives always list.
+    const bool bSkipArc = g_bLoadSkipArchive;
+    g_bLoadSkipArchive = false;
+    // ZipLooksLikeZip: extension first (no I/O), then a 4-byte magic probe.
+    if (!bSkipArc
+        && !g_bZipReturn
         && wcschr(pacFilename, L'|') == nullptr
         && ZipLooksLikeZip(pacFilename))
     {
@@ -9918,15 +10243,20 @@ void ApplyLoadResult(LoadJob* pJob)
         g_csvValid = false;
         g_csvSortCol = -1; g_csvSortDesc = false;
         g_csvFilCol = -1;  g_csvFilPat[0] = L'\0';
-        if (!pJob->bStdin && !pJob->bOpenFailed && iView != VIEW_HEX && CsvExtKind(pJob->szPath) != 0)
+        // 10.00/10.02: DBF is binary — auto-table even when the detector chose hex.
         {
-            g_bCsvMode = true;
-            g_bCsvAuto = true;
-        }
-        else if (g_bCsvAuto)
-        {
-            g_bCsvMode = false;
-            g_bCsvAuto = false;
+            const int kind = CsvExtKind(pJob->szPath);
+            if (!pJob->bStdin && !pJob->bOpenFailed && kind != 0
+                && (iView != VIEW_HEX || kind == 6))
+            {
+                g_bCsvMode = true;
+                g_bCsvAuto = true;
+            }
+            else if (g_bCsvAuto)
+            {
+                g_bCsvMode = false;
+                g_bCsvAuto = false;
+            }
         }
     }
     // The loaded file becomes "the current file": pages, refresh, tail and the
@@ -9960,7 +10290,7 @@ void ApplyLoadResult(LoadJob* pJob)
     if (hWndMain != nullptr && !pJob->bOpenFailed && (!pJob->bStdin || pJob->cbFile > 0))
     {
         WCHAR szFull[MAX_LOADSTRING + MAX_PATH + 8];
-        wsprintfW(szFull, L"%s - %s", szTitle, pJob->bStdin ? L"STDIN" : pJob->szPath);
+        wnsprintfW(szFull, (int)_countof(szFull), L"%s - %s", szTitle, pJob->bStdin ? L"STDIN" : pJob->szPath);
         SetWindowTextW(hWndMain, szFull);
     }
 
@@ -10082,9 +10412,11 @@ void ApplyLoadResult(LoadJob* pJob)
                 }
             }
         }
-        if (g_bCsvMode && iView == VIEW_HEX)
+        // 6.16: a hex page is never formatted as CSV (the dump bytes as a table).
+        // 10.04: DBF/DBK is the exception — binary on disk, table from raw bytes.
+        if (g_bCsvMode && iView == VIEW_HEX && CsvExtKindAny(g_szCurrentFile) != 6)
         {
-            g_bCsvMode = false;         // 6.16: a hex page is never formatted as CSV (it showed the dump's bytes as a table)
+            g_bCsvMode = false;
             UpdateViewMenu();
         }
         else if (g_bCsvMode)
@@ -10240,19 +10572,25 @@ static bool IsBinaryData(const BYTE* pBytes, DWORD cb)
     };
     static const CtrlMap cm;
     DWORD cCtrl = 0, cNul = 0;
+    // 10.27: early-out as soon as either threshold is already exceeded —
+    // PE/images hit the NUL rule within the first few KB; no need to walk
+    // the rest of the detection window.
     for (DWORD i = 0; i < cb; i++)
     {
         if (cm.bCtrl[pBytes[i]])
         {
             cCtrl++;
-            if (pBytes[i] == 0) cNul++;
+            if (pBytes[i] == 0)
+            {
+                cNul++;
+                if ((unsigned long long)cNul * 200 > cb)
+                    return true;
+            }
+            if ((unsigned long long)cCtrl * 10 > cb)
+                return true;
         }
     }
-    if (cNul != 0 && (unsigned long long)cNul * 200 > cb)
-    {
-        return(true);
-    }
-    return((unsigned long long) cCtrl * 10 > cb);
+    return false;
 }
 
 
@@ -10711,14 +11049,13 @@ static WCHAR* BuildHexText(const BYTE* pBytes, DWORD cb, ULONGLONG cbAll, ULONGL
             // group end?" tests of the generic loop below: one inner loop per group, the gap after each
             // group but the last. Same text as the generic path (grp divides bpl: 1/2/4/8 into 8/16/32).
             const BYTE* const pb = pBytes + off;
+            // 10.32: memcpy the precomputed "XX " triple (3 WCHAR) — fewer
+            // dependent stores than three scalar writes per byte.
             for (DWORD i = 0; i < (DWORD)bpl; i += (DWORD)grp)
             {
                 for (DWORD k = 0; k < (DWORD)grp; k++)
                 {
-                    const WCHAR* szB = hd.sz[pb[i + k]];
-                    p[0] = szB[0];
-                    p[1] = szB[1];
-                    p[2] = szB[2];
+                    memcpy(p, hd.sz[pb[i + k]], 3 * sizeof(WCHAR));
                     p += 3;
                 }
                 if (i + (DWORD)grp < (DWORD)bpl)
@@ -10742,16 +11079,13 @@ static WCHAR* BuildHexText(const BYTE* pBytes, DWORD cb, ULONGLONG cbAll, ULONGL
         {
             if (i < n)
             {
-                const WCHAR* szB = hd.sz[pBytes[off + i]];
-                *p++ = szB[0];
-                *p++ = szB[1];
-                *p++ = szB[2];
+                memcpy(p, hd.sz[pBytes[off + i]], 3 * sizeof(WCHAR));  // 10.33: same as full-row path
+                p += 3;
             }
             else
             {
-                *p++ = L' ';
-                *p++ = L' ';
-                *p++ = L' ';
+                p[0] = p[1] = p[2] = L' ';
+                p += 3;
             }
             if (grp > 0 && ((int)(i + 1) % grp) == 0 && (int)(i + 1) < bpl)
             {
@@ -10824,7 +11158,7 @@ static WCHAR* BuildHexText(const BYTE* pBytes, DWORD cb, ULONGLONG cbAll, ULONGL
 //   (main)   compaction: only text with multi-byte characters leaves gaps; pure ASCII needs no move at all
 // The result is the text BuildViewText used to produce plus the caller's NormalizeNewlines, byte for byte
 // (fuzzed against that sequence). Used by the load worker only (pbNormalized != nullptr), above 4 MB.
-#define PAR_DECODE_MIN (4u << 20)
+#define PAR_DECODE_MIN (2u << 20)               // 10.32: was 4 MB — medium pages benefit from parallel decode too
 #define PAR_CELL_BYTES (1u << 20)
 #define PAR_MAX_THREADS 8
 
@@ -13324,6 +13658,10 @@ static bool SynIsKeyword(int iLang, const WCHAR* p, int n) {
     for (int i = 0; i < tb.c; i++) {
         const WCHAR* kw = tb.p[i];
         if (!FxFoldEq(c0, kw[0])) continue;
+        // 10.01: length filter before the fold compare (keywords are short ASCII).
+        int klen = 0;
+        while (kw[klen]) klen++;
+        if (klen != n) continue;
         if (SynCmpFold(p, n, kw) == 0) return true;
     }
     return false;
@@ -13351,8 +13689,21 @@ static int SynLangFromExt(const WCHAR* pszPath)
         return SYN_LANG_CPP;
     if (!lstrcmpW(e, L"cs")) return SYN_LANG_CSHARP;
     if (!lstrcmpW(e, L"go")) return SYN_LANG_GO;
-    if (!lstrcmpW(e, L"html") || !lstrcmpW(e, L"htm") || !lstrcmpW(e, L"xml") ||
-        !lstrcmpW(e, L"xhtml") || !lstrcmpW(e, L"svg")) return SYN_LANG_HTML;
+    // HTML / XML and derived markup (same tokenizer: tags, attrs, CDATA, PI).
+    if (!lstrcmpW(e, L"html") || !lstrcmpW(e, L"htm") || !lstrcmpW(e, L"xhtml") ||
+        !lstrcmpW(e, L"xml") || !lstrcmpW(e, L"xsl") || !lstrcmpW(e, L"xslt") ||
+        !lstrcmpW(e, L"xsd") || !lstrcmpW(e, L"dtd") || !lstrcmpW(e, L"svg") ||
+        !lstrcmpW(e, L"xaml") || !lstrcmpW(e, L"axaml") || !lstrcmpW(e, L"fxml") ||
+        !lstrcmpW(e, L"csproj") || !lstrcmpW(e, L"vbproj") || !lstrcmpW(e, L"fsproj") ||
+        !lstrcmpW(e, L"vcxproj") || !lstrcmpW(e, L"props") || !lstrcmpW(e, L"targets") ||
+        !lstrcmpW(e, L"resx") || !lstrcmpW(e, L"plist") || !lstrcmpW(e, L"storyboard") ||
+        !lstrcmpW(e, L"xib") || !lstrcmpW(e, L"wsdl") || !lstrcmpW(e, L"rss") ||
+        !lstrcmpW(e, L"atom") || !lstrcmpW(e, L"rdf") || !lstrcmpW(e, L"nuspec") ||
+        !lstrcmpW(e, L"config") || !lstrcmpW(e, L"iml") || !lstrcmpW(e, L"gpx") ||
+        !lstrcmpW(e, L"kml") || !lstrcmpW(e, L"musicxml") || !lstrcmpW(e, L"opf") ||
+        !lstrcmpW(e, L"ncx") || !lstrcmpW(e, L"ui") || !lstrcmpW(e, L"glade") ||
+        !lstrcmpW(e, L"policy") || !lstrcmpW(e, L"manifest"))
+        return SYN_LANG_HTML;
     if (!lstrcmpW(e, L"java")) return SYN_LANG_JAVA;
     if (!lstrcmpW(e, L"js") || !lstrcmpW(e, L"mjs") || !lstrcmpW(e, L"cjs") ||
         !lstrcmpW(e, L"ts") || !lstrcmpW(e, L"tsx") || !lstrcmpW(e, L"jsx")) return SYN_LANG_JS;
@@ -13521,6 +13872,7 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
         const WCHAR ch = p[i];
         if (ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n') { i++; continue; }
 
+                // <!-- comment -->
         if (bHtml && ch == L'<' && i + 3 < iHi && p[i + 1] == L'!' && p[i + 2] == L'-' && p[i + 3] == L'-')
         {
             const int a = i; i += 4;
@@ -13528,38 +13880,61 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
             if (i + 2 < iHi) i += 3; else i = iHi;
             pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_COMMENT; c++; continue;
         }
+        // <![CDATA[ ... ]]> — opaque text (string colour)
+        if (bHtml && ch == L'<' && i + 8 < iHi && p[i + 1] == L'!' && p[i + 2] == L'[' &&
+            (p[i + 3] == L'C' || p[i + 3] == L'c') &&
+            (p[i + 4] == L'D' || p[i + 4] == L'd') &&
+            (p[i + 5] == L'A' || p[i + 5] == L'a') &&
+            (p[i + 6] == L'T' || p[i + 6] == L't') &&
+            (p[i + 7] == L'A' || p[i + 7] == L'a') && p[i + 8] == L'[')
+        {
+            const int a = i; i += 9;
+            while (i + 2 < iHi && !(p[i] == L']' && p[i + 1] == L']' && p[i + 2] == L'>')) i++;
+            if (i + 2 < iHi) i += 3; else i = iHi;
+            pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_STR; c++; continue;
+        }
+        // <?xml ...?> / <?php ...?> processing instruction
+        if (bHtml && ch == L'<' && i + 1 < iHi && p[i + 1] == L'?')
+        {
+            const int a = i; i += 2;
+            while (i + 1 < iHi && !(p[i] == L'?' && p[i + 1] == L'>')) i++;
+            if (i + 1 < iHi) i += 2; else i = iHi;
+            pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_KW; c++; continue;
+        }
+        // <tag attr="..." attr2='...'> / </tag> / <tag/>
         if (bHtml && ch == L'<')
         {
-            // 9.06: the tag AND its attribute names. "<a href=x>" paints the
-            // tag name as a keyword and every attribute name (identifiers up
-            // to '=' or '>') as a number; the quoted values keep the string
-            // colour of the '"' branch below. One scan of the whole tag: the
-            // row painter never re-walks it.
+            // Tag name as keyword; attribute names as numbers; quoted values as strings.
+            // Supports namespaces (prefix:name), single- and double-quoted attrs.
             const int a = i++;
             if (i < iHi && (p[i] == L'/' || p[i] == L'!')) i++;
-            while (i < iHi && p[i] != L'>' && p[i] != L' ' && p[i] != L'\t') i++;
+            while (i < iHi && p[i] != L'>' && p[i] != L' ' && p[i] != L'\t' &&
+                   p[i] != L'\r' && p[i] != L'\n') i++;
             pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_KW; c++;
             while (c < cMax && i < iHi && p[i] != L'>')
             {
                 while (i < iHi && (p[i] == L' ' || p[i] == L'\t' || p[i] == L'\r' || p[i] == L'\n' ||
                     p[i] == L'=' || p[i] == L'/')) i++;
                 if (i >= iHi || p[i] == L'>') break;
-                if (p[i] == L'"')                          // a quoted value: the string branch's rule
+                if (p[i] == L'"' || p[i] == L'\'')
                 {
+                    const WCHAR q = p[i];
                     const int v = i++;
-                    while (i < iHi && p[i] != L'"') i++;
-                    if (i < iHi) i++;
+                    while (i < iHi && p[i] != q && p[i] != L'\r' && p[i] != L'\n') i++;
+                    if (i < iHi && p[i] == q) i++;
                     pStart[c] = v; pEnd[c] = i; pKind[c] = SYN_STR; c++;
                     continue;
                 }
-                const int v = i;                            // an attribute name
-                while (i < iHi && p[i] != L'=' && p[i] != L'>' && p[i] != L' ' && p[i] != L'\t' && p[i] != L'/') i++;
+                const int v = i;                            // attribute name (may include ':')
+                while (i < iHi && p[i] != L'=' && p[i] != L'>' && p[i] != L' ' &&
+                       p[i] != L'\t' && p[i] != L'/' && p[i] != L'\r' && p[i] != L'\n') i++;
                 if (i > v) { pStart[c] = v; pEnd[c] = i; pKind[c] = SYN_NUM; c++; }
             }
             if (i < iHi && p[i] == L'>') i++;
             continue;
         }
         // 9.06: HTML entities (&amp; &#123; &nbsp;) paint as strings
+// 9.06: HTML entities (&amp; &#123; &nbsp;) paint as strings
         if (bHtml && ch == L'&')
         {
             const int a = i++;
@@ -14563,7 +14938,10 @@ static void TV_PaintChunk(HDC hdc, const TextViewState* pState, int xBase, int y
                 const int xHex0 = xBase + c0 * iHexCharW;
                 const int xAsc = xBase + cAsc * iHexCharW;      // == xSplit + iByte * iHexCharW
                 const int yEnd = y + iHexLineH;
-                if (xHex0 >= 0 && xHex0 + 2 * iHexCharW <= cxClient)
+                // 9.18: both cells must lie inside the chunk: a caret in the padding of a PARTIAL last row names a byte
+                // that does not exist, and its ASCII twin (iSplit + iByte) read past the row end (the CR/LF, the next
+                // row or, on the last row, the end of the text buffer)
+                if (xHex0 >= 0 && xHex0 + 2 * iHexCharW <= cxClient && iPos + c0 + 2 <= iChunkEnd)
                 {
                     RECT rcHex = { xHex0, y, xHex0 + 2 * iHexCharW, yEnd };
                     FillRect(hdc, &rcHex, hbrCur);
@@ -14571,7 +14949,7 @@ static void TV_PaintChunk(HDC hdc, const TextViewState* pState, int xBase, int y
                     SetTextColor(hdc, clrText);
                     ExtTextOutW(hdc, xHex0, y, ETO_OPAQUE, &rcHex, pState->pText + iPos + c0, 2, nullptr);
                 }
-                if (xAsc >= 0 && xAsc + iHexCharW <= cxClient)
+                if (xAsc >= 0 && xAsc + iHexCharW <= cxClient && iSplit + iByte < iChunkEnd)
                 {
                     RECT rcA = { xAsc, y, xAsc + iHexCharW, yEnd };
                     FillRect(hdc, &rcA, hbrCur);
@@ -15402,7 +15780,7 @@ static void TV_ShowContextMenu(HWND hWnd, int x, int y)
     else if (iCmd == CTX_EXPLORER)
     {
         WCHAR szArg[MAX_PATH + 16];
-        wsprintfW(szArg, L"/select,\"%s\"", g_szCurrentFile);
+        wnsprintfW(szArg, (int)_countof(szArg), L"/select,\"%s\"", g_szCurrentFile);
         ShellExecuteW(hWndMain, L"open", L"explorer.exe", szArg, nullptr, SW_SHOWNORMAL);
     }
     else if (iCmd != 0)
@@ -16031,7 +16409,12 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             // archive, back to the directory Lister — it used to fall
             // through to the general handler and just beep.
             case VK_RETURN:
-            case VK_SPACE:  ZipOpenSelected(); return 0;
+            case VK_SPACE:
+                // Enter/Space: enter member (list nested archives, auto-table).
+                // Never inherit a leftover F3 "view only" flag.
+                g_bZipOpenAsFile = false;
+                ZipOpenSelected();
+                return 0;
             case VK_BACK:   ZipExitToLister(); return 0;
             default:
                 break;
@@ -16390,6 +16773,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                 {
                     g_iZipSel = i;
                     ZipFocusSel();
+                    g_bZipOpenAsFile = false;   // double-click = Enter, not F3
                     ZipOpenSelected();
                 }
             }
@@ -18444,7 +18828,7 @@ void OpenFreezeColsDialog(HWND hWnd)
 //     Apple     |   3 |  1.20        <- numeric columns are right-aligned
 // ============================================================================================
 static const int kCsvMaxRows = 5000;
-static const int kCsvMaxCols = 64;
+static const int kCsvMaxCols = 128;  // 10.00: JSON paths need more columns
 static const int kCsvMaxW = 64;
 
 static void CsvAddChar(std::wstring& cell, WCHAR ch)
@@ -18455,17 +18839,42 @@ static void CsvAddChar(std::wstring& cell, WCHAR ch)
 }
 
 // RFC 4180-ish: "..." quotes protect the delimiter and line breaks, "" is a literal quote.
+// 9.19: g_csvPrn collapses runs of spaces to one column break (fixed-width PRN dumps).
 static void CsvParse(const WCHAR* p, int cch, WCHAR delim)
 {
     g_csvRows.clear();
     g_csvCut = false;
+    // 10.35: estimate row count with a wmemchr chain (SIMD in the CRT) so
+    // reserve matches the table; a fixed 256 still forced geometric growth
+    // on multi-thousand-row CSVs.
+    {
+        size_t est = 0;
+        const WCHAR* q = p;
+        const WCHAR* end = p + cch;
+        while (q < end && est < (size_t)kCsvMaxRows)
+        {
+            const WCHAR* nl = (const WCHAR*)wmemchr(q, L'\n', (size_t)(end - q));
+            if (nl == nullptr) break;
+            est++;
+            q = nl + 1;
+        }
+        if (est < 16) est = 16;
+        g_csvRows.reserve(est);
+    }
     int i = 0;
     while (i < cch)
     {
         if ((int)g_csvRows.size() >= kCsvMaxRows) { g_csvCut = true; break; }
         std::vector<std::wstring> row;
+        row.reserve(16);                    // typical CSV width; avoids per-column realloc
         std::wstring cell;
+        cell.reserve(32);
         bool bQuote = false;
+        if (g_csvPrn)
+        {
+            while (i < cch && (p[i] == L' ' || p[i] == L'\t' || p[i] == L'\r')) i++;
+            if (i < cch && p[i] == L'\n') { i++; continue; }
+        }
         for (; i < cch; i++)
         {
             const WCHAR ch = p[i];
@@ -18480,26 +18889,620 @@ static void CsvParse(const WCHAR* p, int cch, WCHAR delim)
                 else CsvAddChar(cell, ch);
                 continue;
             }
-            // 9.09 (3rd pass): RFC 4180 — a quote is structural only at the
-            // START of a field. A mid-cell quote ("He said "hi", ok" without
-            // escaping) used to flip into quoted mode and swallow the rest of
-            // the row: the row collapsed to fewer columns and every later
-            // column misassigned in sort/filter/caret mapping.
-            if (ch == L'"' && cell.empty()) { bQuote = true; continue; }
+            if (ch == L'"' && cell.empty() && !g_csvPrn) { bQuote = true; continue; }
             if (ch == L'\n') { i++; break; }
             if (ch == delim)
             {
                 row.push_back(std::move(cell));
                 cell.clear();
+                if (g_csvPrn && delim == L' ')
+                {
+                    while (i + 1 < cch && p[i + 1] == L' ') i++;  // collapse space runs
+                }
                 continue;
             }
             CsvAddChar(cell, ch);
         }
         row.push_back(std::move(cell));
-        if (row.size() == 1 && row[0].empty()) continue;         // blank line
+        if (row.size() == 1 && row[0].empty()) continue;
         if ((int)row.size() > kCsvMaxCols) row.resize((size_t)kCsvMaxCols);
         g_csvRows.push_back(std::move(row));
     }
+}
+
+// 9.19/10.05: NDJSON — one JSON object per line (uses JsonParseObject below).
+static void NdjsonParse(const WCHAR* p, int cch);
+
+// ---------- 10.00: JSON flatten (path notation) + dBase DBF/DBK ----------
+
+static void JsonSkipWs(const WCHAR* p, int cch, int* pi)
+{
+    int i = *pi;
+    while (i < cch)
+    {
+        const WCHAR c = p[i];
+        if (c == L' ' || c == L'\t' || c == L'\r' || c == L'\n') i++;
+        else break;
+    }
+    *pi = i;
+}
+
+static bool JsonParseString(const WCHAR* p, int cch, int* pi, std::wstring* out)
+{
+    int i = *pi;
+    if (i >= cch || p[i] != L'"') return false;
+    i++;
+    std::wstring s;
+    s.reserve(32);
+    while (i < cch)
+    {
+        WCHAR c = p[i++];
+        if (c == L'"') break;
+        if (c == L'\\' && i < cch)
+        {
+            WCHAR e = p[i++];
+            switch (e)
+            {
+            case L'"': case L'\\': case L'/': s += e; break;
+            case L'b': s += L'\b'; break;
+            case L'f': s += L'\f'; break;
+            case L'n': s += L'\n'; break;
+            case L'r': s += L'\r'; break;
+            case L't': s += L'\t'; break;
+            case L'u':
+                if (i + 4 <= cch)
+                {
+                    unsigned v = 0;
+                    for (int k = 0; k < 4; k++)
+                    {
+                        WCHAR h = p[i++];
+                        v <<= 4;
+                        if (h >= L'0' && h <= L'9') v += (unsigned)(h - L'0');
+                        else if (h >= L'a' && h <= L'f') v += (unsigned)(h - L'a' + 10);
+                        else if (h >= L'A' && h <= L'F') v += (unsigned)(h - L'A' + 10);
+                        else { v = 0; break; }
+                    }
+                    s += (WCHAR)v;
+                }
+                break;
+            default: s += e; break;
+            }
+        }
+        else
+            s += c;
+    }
+    *out = std::move(s);
+    *pi = i;
+    return true;
+}
+
+static bool JsonParseLiteral(const WCHAR* p, int cch, int* pi, std::wstring* out)
+{
+    int i = *pi;
+    if (i + 4 <= cch && p[i] == L'n' && p[i+1] == L'u' && p[i+2] == L'l' && p[i+3] == L'l')
+    { *out = L""; *pi = i + 4; return true; }
+    if (i + 4 <= cch && p[i] == L't' && p[i+1] == L'r' && p[i+2] == L'u' && p[i+3] == L'e')
+    { *out = L"true"; *pi = i + 4; return true; }
+    if (i + 5 <= cch && p[i] == L'f' && p[i+1] == L'a' && p[i+2] == L'l' && p[i+3] == L's' && p[i+4] == L'e')
+    { *out = L"false"; *pi = i + 5; return true; }
+    // number
+    if (i < cch && (p[i] == L'-' || (p[i] >= L'0' && p[i] <= L'9')))
+    {
+        int j = i;
+        if (p[j] == L'-') j++;
+        while (j < cch && p[j] >= L'0' && p[j] <= L'9') j++;
+        if (j < cch && p[j] == L'.') { j++; while (j < cch && p[j] >= L'0' && p[j] <= L'9') j++; }
+        if (j < cch && (p[j] == L'e' || p[j] == L'E'))
+        {
+            j++;
+            if (j < cch && (p[j] == L'+' || p[j] == L'-')) j++;
+            while (j < cch && p[j] >= L'0' && p[j] <= L'9') j++;
+        }
+        out->assign(p + i, p + j);
+        *pi = j;
+        return true;
+    }
+    return false;
+}
+
+// Forward decl
+static bool JsonParseValue(const WCHAR* p, int cch, int* pi,
+    const std::wstring& path,
+    std::vector<std::wstring>& keys,
+    std::vector<std::wstring>& vals, int depth);
+
+static int JsonKeyIndex(std::vector<std::wstring>& keys, const std::wstring& path,
+    std::vector<std::wstring>& vals)
+{
+    for (int i = 0; i < (int)keys.size(); i++)
+        if (keys[(size_t)i] == path) return i;
+    if ((int)keys.size() >= kCsvMaxCols) return -1;
+    keys.push_back(path);
+    vals.push_back(L"");
+    return (int)keys.size() - 1;
+}
+
+static bool JsonParseObject(const WCHAR* p, int cch, int* pi,
+    const std::wstring& path,
+    std::vector<std::wstring>& keys,
+    std::vector<std::wstring>& vals, int depth)
+{
+    if (depth > 32) return false;
+    int i = *pi;
+    if (i >= cch || p[i] != L'{') return false;
+    i++;
+    JsonSkipWs(p, cch, &i);
+    if (i < cch && p[i] == L'}') { i++; *pi = i; return true; }
+    for (;;)
+    {
+        JsonSkipWs(p, cch, &i);
+        std::wstring key;
+        if (!JsonParseString(p, cch, &i, &key)) return false;
+        JsonSkipWs(p, cch, &i);
+        if (i >= cch || p[i] != L':') return false;
+        i++;
+        std::wstring child = path.empty() ? key : (path + L"." + key);
+        if (!JsonParseValue(p, cch, &i, child, keys, vals, depth + 1)) return false;
+        JsonSkipWs(p, cch, &i);
+        if (i < cch && p[i] == L',') { i++; continue; }
+        if (i < cch && p[i] == L'}') { i++; *pi = i; return true; }
+        return false;
+    }
+}
+
+static bool JsonParseArray(const WCHAR* p, int cch, int* pi,
+    const std::wstring& path,
+    std::vector<std::wstring>& keys,
+    std::vector<std::wstring>& vals, int depth)
+{
+    if (depth > 32) return false;
+    int i = *pi;
+    if (i >= cch || p[i] != L'[') return false;
+    i++;
+    JsonSkipWs(p, cch, &i);
+    if (i < cch && p[i] == L']') { i++; *pi = i; return true; }
+    int idx = 0;
+    for (;;)
+    {
+        WCHAR num[16];
+        wsprintfW(num, L"%d", idx);
+        std::wstring child = path + L"[" + num + L"]";
+        if (!JsonParseValue(p, cch, &i, child, keys, vals, depth + 1)) return false;
+        idx++;
+        JsonSkipWs(p, cch, &i);
+        if (i < cch && p[i] == L',') { i++; JsonSkipWs(p, cch, &i); continue; }
+        if (i < cch && p[i] == L']') { i++; *pi = i; return true; }
+        return false;
+    }
+}
+
+static bool JsonParseValue(const WCHAR* p, int cch, int* pi,
+    const std::wstring& path,
+    std::vector<std::wstring>& keys,
+    std::vector<std::wstring>& vals, int depth)
+{
+    if (depth > 32) return false;
+    JsonSkipWs(p, cch, pi);
+    int i = *pi;
+    if (i >= cch) return false;
+    if (p[i] == L'{') return JsonParseObject(p, cch, pi, path, keys, vals, depth);
+    if (p[i] == L'[') return JsonParseArray(p, cch, pi, path, keys, vals, depth);
+    std::wstring leaf;
+    if (p[i] == L'"')
+    {
+        if (!JsonParseString(p, cch, pi, &leaf)) return false;
+    }
+    else if (!JsonParseLiteral(p, cch, pi, &leaf))
+        return false;
+    const int ki = JsonKeyIndex(keys, path.empty() ? L"value" : path, vals);
+    if (ki >= 0) vals[(size_t)ki] = std::move(leaf);
+    return true;
+}
+
+// .json → one table. Root array of objects: each element is a row (paths relative
+// to the element). Root object: one data row. Nested arrays keep [i] in the path.
+static void JsonFlattenParse(const WCHAR* p, int cch)
+{
+    g_csvRows.clear();
+    g_csvCut = false;
+    g_csvDelim = L',';
+    g_bCsvHeader = true;
+
+    int i = 0;
+    JsonSkipWs(p, cch, &i);
+    if (i >= cch) return;
+
+    std::vector<std::wstring> keys;
+    keys.reserve(32);
+    g_csvRows.reserve(256);
+
+    if (p[i] == L'[')
+    {
+        // Array: each element → row (if object, paths from its keys; else path "")
+        i++;
+        JsonSkipWs(p, cch, &i);
+        if (i < cch && p[i] == L']') return;
+        for (;;)
+        {
+            if ((int)g_csvRows.size() + 1 >= kCsvMaxRows) { g_csvCut = true; break; }
+            std::vector<std::wstring> vals(keys.size());
+            JsonSkipWs(p, cch, &i);
+            if (i < cch && p[i] == L'{')
+            {
+                // object element: paths relative to element root (no [n] prefix)
+                if (!JsonParseObject(p, cch, &i, L"", keys, vals, 0)) break;
+            }
+            else
+            {
+                // scalar / nested array: single column under path "value" or array paths
+                if (!JsonParseValue(p, cch, &i, L"", keys, vals, 0)) break;
+            }
+            if (vals.size() < keys.size()) vals.resize(keys.size());
+            // pad earlier rows only when this element introduced new keys
+            const size_t nk = keys.size();
+            if (!g_csvRows.empty() && g_csvRows[0].size() < nk)
+            {
+                for (size_t r = 0; r < g_csvRows.size(); r++)
+                    while (g_csvRows[r].size() < nk) g_csvRows[r].push_back(L"");
+            }
+            g_csvRows.push_back(std::move(vals));
+            JsonSkipWs(p, cch, &i);
+            if (i < cch && p[i] == L',') { i++; continue; }
+            break;
+        }
+    }
+    else if (p[i] == L'{')
+    {
+        std::vector<std::wstring> vals;
+        if (!JsonParseObject(p, cch, &i, L"", keys, vals, 0)) return;
+        if (vals.size() < keys.size()) vals.resize(keys.size());
+        g_csvRows.push_back(std::move(vals));
+    }
+    else
+    {
+        // single scalar
+        std::vector<std::wstring> vals;
+        if (!JsonParseValue(p, cch, &i, L"value", keys, vals, 0)) return;
+        if (vals.size() < keys.size()) vals.resize(keys.size());
+        g_csvRows.push_back(std::move(vals));
+    }
+    if (!keys.empty())
+        g_csvRows.insert(g_csvRows.begin(), std::move(keys));
+}
+
+
+// 10.05: NDJSON/JSONL reuses the JSON object parser (nested paths work the same).
+static void NdjsonParse(const WCHAR* p, int cch)
+{
+    g_csvRows.clear();
+    g_csvCut = false;
+    g_csvDelim = L',';
+    g_bCsvHeader = true;
+
+    std::vector<std::wstring> keys;
+    keys.reserve(32);
+    g_csvRows.reserve(256);
+
+    int i = 0;
+    while (i < cch)
+    {
+        if ((int)g_csvRows.size() + 1 >= kCsvMaxRows) { g_csvCut = true; break; }
+        const int lineStart0 = i;
+        while (i < cch && p[i] != L'\n') i++;
+        int lineEnd = i;
+        if (i < cch && p[i] == L'\n') i++;
+        int lineStart = lineStart0;
+        while (lineStart < lineEnd && (p[lineStart] == L' ' || p[lineStart] == L'\t' || p[lineStart] == L'\r'))
+            lineStart++;
+        while (lineEnd > lineStart && (p[lineEnd - 1] == L' ' || p[lineEnd - 1] == L'\t' || p[lineEnd - 1] == L'\r'))
+            lineEnd--;
+        if (lineEnd <= lineStart || p[lineStart] != L'{') continue;
+
+        std::vector<std::wstring> vals(keys.size());
+        int j = lineStart;
+        if (!JsonParseObject(p, lineEnd, &j, L"", keys, vals, 0))
+            continue;
+        if (vals.size() < keys.size()) vals.resize(keys.size());
+        const size_t nk = keys.size();
+        if (!g_csvRows.empty() && g_csvRows[0].size() < nk)
+        {
+            for (size_t r = 0; r < g_csvRows.size(); r++)
+                while (g_csvRows[r].size() < nk) g_csvRows[r].push_back(L"");
+        }
+        g_csvRows.push_back(std::move(vals));
+    }
+    if (!keys.empty())
+        g_csvRows.insert(g_csvRows.begin(), std::move(keys));
+}
+
+// ---- dBase III+/Clipper/FoxPro DBF (+ optional .dbt / .fpt memo) ----
+
+struct DbfField {
+    char name[12];
+    char type;          // C N F L D M G ...
+    unsigned length;
+    unsigned decimals;
+    unsigned offset;    // within record (after delete flag)
+};
+
+static BYTE* DbfLoadMemo(LPCWSTR pszDbfPath, size_t* pLen, int* pBlockSize, int* pIsFpt)
+{
+    if (pLen) *pLen = 0;
+    if (pBlockSize) *pBlockSize = 512;
+    if (pIsFpt) *pIsFpt = 0;
+    if (pszDbfPath == nullptr || pszDbfPath[0] == L'\0') return nullptr;
+
+    WCHAR base[MAX_PATH];
+    lstrcpynW(base, pszDbfPath, MAX_PATH);
+    PathRemoveExtensionW(base);
+
+    // CreateFileW is case-insensitive on Windows — one try per extension.
+    const WCHAR* tryExt[] = { L".fpt", L".dbt", nullptr };
+    HANDLE h = INVALID_HANDLE_VALUE;
+    WCHAR path[MAX_PATH];
+    int isFpt = 0;
+    for (int e = 0; tryExt[e]; e++)
+    {
+        lstrcpynW(path, base, MAX_PATH);
+        lstrcatW(path, tryExt[e]);
+        h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h != INVALID_HANDLE_VALUE)
+        {
+            isFpt = (e == 0) ? 1 : 0;   // .fpt first
+            break;
+        }
+    }
+    if (h == INVALID_HANDLE_VALUE) return nullptr;
+
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart > (LONGLONG)(64 * 1024 * 1024))
+    {
+        CloseHandle(h);
+        return nullptr;
+    }
+    const size_t n = (size_t)sz.QuadPart;
+    BYTE* buf = new (std::nothrow) BYTE[n];
+    if (buf == nullptr) { CloseHandle(h); return nullptr; }
+    DWORD got = 0;
+    if (!ReadFile(h, buf, (DWORD)n, &got, nullptr) || got != n)
+    {
+        delete[] buf;
+        CloseHandle(h);
+        return nullptr;
+    }
+    CloseHandle(h);
+
+    int block = 512;
+    if (isFpt && n >= 8)
+    {
+        // FoxPro FPT: bytes 6-7 = block size (big-endian)
+        block = ((int)buf[6] << 8) | (int)buf[7];
+        if (block <= 0) block = 512;
+    }
+    else if (!isFpt && n >= 8)
+    {
+        // dBase DBT: some versions store block size at 4..5; classic is fixed 512
+        const int b = (int)buf[4] | ((int)buf[5] << 8);
+        if (b >= 64 && b <= 8192) block = b;
+    }
+    if (pLen) *pLen = n;
+    if (pBlockSize) *pBlockSize = block;
+    if (pIsFpt) *pIsFpt = isFpt;
+    return buf;
+}
+
+static void DbfReadMemo(std::wstring& out, const BYTE* memo, size_t memoLen,
+    int blockSize, int isFpt, unsigned blockNo)
+{
+    out.clear();
+    if (memo == nullptr || blockNo == 0 || blockSize <= 0) return;
+    const size_t off = (size_t)blockNo * (size_t)blockSize;
+    if (off >= memoLen) return;
+
+    if (isFpt)
+    {
+        // FPT block: 4 byte type (BE) + 4 byte length (BE) + data
+        if (off + 8 > memoLen) return;
+        const unsigned len = ((unsigned)memo[off+4] << 24) | ((unsigned)memo[off+5] << 16)
+                           | ((unsigned)memo[off+6] << 8)  | (unsigned)memo[off+7];
+        if (len == 0 || off + 8 + len > memoLen) return;
+        const BYTE* src = memo + off + 8;
+        // treat as ANSI text
+        int wlen = MultiByteToWideChar(CP_ACP, 0, (const char*)src, (int)((len > 4096) ? 4096 : len), nullptr, 0);
+        if (wlen <= 0) return;
+        out.resize((size_t)wlen);
+        MultiByteToWideChar(CP_ACP, 0, (const char*)src, (int)((len > 4096) ? 4096 : len), &out[0], wlen);
+        // strip trailing NULs / spaces
+        while (!out.empty() && (out.back() == 0 || out.back() == L' ')) out.pop_back();
+    }
+    else
+    {
+        // dBase DBT: text terminated by 0x1A 0x1A (or single 0x1A)
+        const BYTE* src = memo + off;
+        size_t max = memoLen - off;
+        if (max > 4096) max = 4096;
+        size_t len = 0;
+        while (len + 1 < max)
+        {
+            if (src[len] == 0x1A && src[len+1] == 0x1A) break;
+            if (src[len] == 0x1A) break;
+            len++;
+        }
+        if (len == 0) return;
+        int wlen = MultiByteToWideChar(CP_ACP, 0, (const char*)src, (int)len, nullptr, 0);
+        if (wlen <= 0) return;
+        out.resize((size_t)wlen);
+        MultiByteToWideChar(CP_ACP, 0, (const char*)src, (int)len, &out[0], wlen);
+        while (!out.empty() && (out.back() == 0 || out.back() == L' ')) out.pop_back();
+    }
+}
+
+static bool DbfParse(const BYTE* data, DWORD cb, LPCWSTR pszPath)
+{
+    g_csvRows.clear();
+    g_csvCut = false;
+    g_csvDelim = L',';
+    g_bCsvHeader = true;
+    g_csvMinW.clear();
+
+    if (data == nullptr || cb < 64) return false;
+
+    const unsigned nRec = (unsigned)data[4] | ((unsigned)data[5] << 8)
+                        | ((unsigned)data[6] << 16) | ((unsigned)data[7] << 24);
+    const unsigned hdrLen = (unsigned)data[8] | ((unsigned)data[9] << 8);
+    const unsigned recLen = (unsigned)data[10] | ((unsigned)data[11] << 8);
+    if (hdrLen < 65 || recLen < 1 || hdrLen > cb) return false;
+
+    // Field descriptors start at 32, 32 bytes each, end at 0x0D
+    DbfField fields[128];
+    int nFields = 0;
+    unsigned off = 32;
+    unsigned fieldOff = 1; // skip delete flag
+    while (off + 32 <= hdrLen && nFields < 128)
+    {
+        if (data[off] == 0x0D) break;
+        if (data[off] == 0x00) break;
+        DbfField& f = fields[nFields];
+        memset(&f, 0, sizeof(f));
+        memcpy(f.name, data + off, 11);
+        f.name[11] = 0;
+        // trim trailing spaces in name
+        for (int k = 10; k >= 0 && (f.name[k] == ' ' || f.name[k] == 0); k--) f.name[k] = 0;
+        f.type = (char)data[off + 11];
+        f.length = data[off + 16];
+        f.decimals = data[off + 17];
+        f.offset = fieldOff;
+        fieldOff += f.length;
+        nFields++;
+        off += 32;
+    }
+    if (nFields == 0) return false;
+
+    // Optional memo file
+    size_t memoLen = 0;
+    int memoBlock = 512, isFpt = 0;
+    BYTE* memo = DbfLoadMemo(pszPath, &memoLen, &memoBlock, &isFpt);
+
+    // Header row
+    std::vector<std::wstring> header;
+    header.reserve((size_t)nFields);
+    for (int i = 0; i < nFields; i++)
+    {
+        WCHAR wname[16];
+        MultiByteToWideChar(CP_ACP, 0, fields[i].name, -1, wname, 16);
+        header.push_back(wname);
+    }
+    g_csvRows.push_back(std::move(header));
+    // Declared DBF widths floor the column size (capped) so short samples
+    // do not collapse the grid under the schema width.
+    g_csvMinW.resize((size_t)nFields, 1);
+    for (int i = 0; i < nFields; i++)
+    {
+        int w = (int)fields[i].length;
+        if (w < 1) w = 1;
+        if (w > kCsvMaxW) w = kCsvMaxW;
+        const int hn = (int)g_csvRows[0][(size_t)i].size();
+        if (hn > w) w = hn;
+        g_csvMinW[(size_t)i] = w;
+    }
+
+    // Records
+    size_t pos = hdrLen;
+    unsigned shown = 0;
+    for (unsigned r = 0; r < nRec && pos + recLen <= cb; r++, pos += recLen)
+    {
+        if (data[pos] == '*') continue; // deleted
+        if ((int)g_csvRows.size() >= kCsvMaxRows) { g_csvCut = true; break; }
+
+        std::vector<std::wstring> row;
+        row.reserve((size_t)nFields);
+        for (int fi = 0; fi < nFields; fi++)
+        {
+            const DbfField& f = fields[fi];
+            const BYTE* cell = data + pos + f.offset;
+            if (f.offset + f.length > recLen)
+            {
+                row.push_back(L"");
+                continue;
+            }
+            std::wstring val;
+            if (f.type == 'M' || f.type == 'G' || f.type == 'B' || f.type == 'P')
+            {
+                // memo pointer: 10 ASCII digits or binary (FoxPro)
+                unsigned blockNo = 0;
+                if (f.length >= 4 && cell[0] != ' ' && (cell[0] < '0' || cell[0] > '9'))
+                {
+                    // binary little-endian block number
+                    blockNo = (unsigned)cell[0] | ((unsigned)cell[1] << 8)
+                            | ((unsigned)cell[2] << 16) | ((unsigned)cell[3] << 24);
+                }
+                else
+                {
+                    char tmp[16];
+                    unsigned n = f.length < 14 ? f.length : 14;
+                    memcpy(tmp, cell, n);
+                    tmp[n] = 0;
+                    blockNo = (unsigned)atoi(tmp);
+                }
+                if (memo != nullptr && blockNo != 0)
+                    DbfReadMemo(val, memo, memoLen, memoBlock, isFpt, blockNo);
+                else if (blockNo != 0)
+                {
+                    WCHAR buf[32];
+                    wsprintfW(buf, L"[memo %u]", blockNo);
+                    val = buf;
+                }
+            }
+            else if (f.type == 'L')
+            {
+                const char c = (char)cell[0];
+                if (c == 'T' || c == 't' || c == 'Y' || c == 'y') val = L"true";
+                else if (c == 'F' || c == 'f' || c == 'N' || c == 'n') val = L"false";
+            }
+            else if (f.type == 'D' && f.length >= 8)
+            {
+                // YYYYMMDD → YYYY-MM-DD
+                char d[16];
+                memcpy(d, cell, 8); d[8] = 0;
+                if (d[0] >= '0' && d[0] <= '9')
+                {
+                    WCHAR w[12];
+                    w[0] = (WCHAR)d[0]; w[1] = (WCHAR)d[1]; w[2] = (WCHAR)d[2]; w[3] = (WCHAR)d[3];
+                    w[4] = L'-';
+                    w[5] = (WCHAR)d[4]; w[6] = (WCHAR)d[5];
+                    w[7] = L'-';
+                    w[8] = (WCHAR)d[6]; w[9] = (WCHAR)d[7];
+                    w[10] = 0;
+                    val = w;
+                }
+            }
+            else
+            {
+                // Character / Numeric / Float: OEM/ANSI. Trim BOTH ends — leading
+                // spaces on N/F fields inflated column widths and misaligned the grid.
+                int lo = 0, len = (int)f.length;
+                while (len > lo && (cell[len - 1] == ' ' || cell[len - 1] == 0)) len--;
+                while (lo < len && cell[lo] == ' ') lo++;
+                const int n = len - lo;
+                if (n > 0)
+                {
+                    int wlen = MultiByteToWideChar(CP_ACP, 0, (const char*)cell + lo, n, nullptr, 0);
+                    if (wlen > 0)
+                    {
+                        val.resize((size_t)wlen);
+                        MultiByteToWideChar(CP_ACP, 0, (const char*)cell + lo, n, &val[0], wlen);
+                    }
+                }
+            }
+            if ((int)val.size() > kCsvMaxW) val.resize((size_t)kCsvMaxW);
+            row.push_back(std::move(val));
+        }
+        g_csvRows.push_back(std::move(row));
+        shown++;
+    }
+    delete[] memo;
+    return nFields > 0;   // 10.01: header-only / all-deleted is still a valid table
 }
 
 static bool CsvNum(const std::wstring& s, double* pv)
@@ -18542,18 +19545,35 @@ static void CsvStats(void)
         const std::vector<std::wstring>& row = g_csvRows[r];
         for (size_t c = 0; c < row.size(); c++)
         {
-            int w = (int)row[c].size();
+            const std::wstring& cell = row[c];
+            // Width from trimmed content so padded fields don't stretch columns.
+            size_t a = 0, b = cell.size();
+            while (a < b && cell[a] == L' ') a++;
+            while (b > a && cell[b - 1] == L' ') b--;
+            int w = (int)(b - a);
             if (w > kCsvMaxW) w = kCsvMaxW;
             if (w > g_csvW[c]) g_csvW[c] = w;
-            if (r >= d0 && !row[c].empty())
+            if (r >= d0 && a < b)
             {
                 any[c] = 1;
-                if (!notNum[c] && !CsvNum(row[c], nullptr)) notNum[c] = 1;
+                if (!notNum[c])
+                {
+                    if (a == 0 && b == cell.size())
+                    {
+                        if (!CsvNum(cell, nullptr)) notNum[c] = 1;
+                    }
+                    else if (!CsvNum(cell.substr(a, b - a), nullptr))
+                        notNum[c] = 1;
+                }
             }
         }
     }
     for (size_t c = 0; c < nc; c++)
+    {
         g_csvNum[c] = (any[c] && !notNum[c]) ? 1 : 0;
+        if (c < g_csvMinW.size() && g_csvMinW[c] > g_csvW[c])
+            g_csvW[c] = g_csvMinW[c];
+    }
 }
 
 static std::wstring CsvFit(const std::wstring& s, int w)
@@ -18568,9 +19588,35 @@ static bool CsvContainsI(const std::wstring& hay, const WCHAR* needleLower, size
     if (nn == 0) return true;
     const size_t nh = hay.size();
     if (nh < nn) return false;
-    // 9.05: folds each character in place (FifLower: ASCII without an API call); the old version copied
-    // and lowered the WHOLE cell into a new string for every cell of every row it tested.
     const WCHAR* h = hay.c_str();
+    // 10.35: pure-ASCII needle — fold only with ASCII rules (no FifLower/BMP).
+    bool bAscii = true;
+    for (size_t k = 0; k < nn; k++)
+    {
+        if (needleLower[k] >= 0x80) { bAscii = false; break; }
+    }
+    if (bAscii)
+    {
+        const WCHAR n0 = needleLower[0];
+        for (size_t i = 0; i + nn <= nh; i++)
+        {
+            WCHAR c0 = h[i];
+            if (c0 >= L'A' && c0 <= L'Z') c0 = (WCHAR)(c0 + 32);
+            if (c0 != n0) continue;
+            size_t k = 1;
+            while (k < nn)
+            {
+                WCHAR c = h[i + k];
+                if (c >= L'A' && c <= L'Z') c = (WCHAR)(c + 32);
+                if (c != needleLower[k]) break;
+                k++;
+            }
+            if (k == nn) return true;
+        }
+        return false;
+    }
+    // 9.05: folds each character in place (FifLower); the old version copied
+    // and lowered the WHOLE cell into a new string for every cell tested.
     for (size_t i = 0; i + nn <= nh; i++)
     {
         size_t k = 0;
@@ -18680,7 +19726,17 @@ static void CsvRender(int iKeepLine, int iKeepCol)
     }
 
     std::wstring out;
-    out.reserve((ord.size() + 2) * 80);
+    // 10.35: reserve from real column widths. *80 under-sized wide tables
+    // (10+ columns) and forced repeated geometric reallocs of `out`.
+    {
+        size_t rowW = 2;                        // CRLF
+        for (int c = 0; c < nc; c++)
+        {
+            rowW += (size_t)w[(size_t)c];
+            if (c + 1 < nc) rowW += 3;          // " │ "
+        }
+        out.reserve((ord.size() + 2) * rowW + 64);
+    }
     auto emit = [&](const std::vector<std::wstring>& cells)
     {
         for (int c = 0; c < nc; c++)
@@ -18901,10 +19957,12 @@ void ApplyCsvMode(bool bOn)
         StatusFlash(L"Turn the filter off first (Ctrl+Shift+G), then CSV.");
         return;
     }
-    if (bOn && iView == VIEW_HEX)
+    const int extKind = CsvExtKindAny(g_szCurrentFile);   // 10.07: path or leaf (archive\\member)
+    if (bOn && iView == VIEW_HEX && extKind != 6)
     {
         // 6.16: CSV formats the TEXT of the page; in hex that text is the dump itself, and the table
         // came out as garbage. Go to the file's text view first, then format.
+        // 10.00: DBF is the exception — it is parsed from the raw page bytes.
         g_bCsvMode = false;
         g_csvValid = false;
         SetView(g_iLastTextView);
@@ -18919,45 +19977,96 @@ void ApplyCsvMode(bool bOn)
     if (!bOn)
     {
         g_csvValid = false;                                     // before the rebuild: the raw page paints undecorated
+        g_csvPrn = false;
         if (pFileBytes != nullptr && cbFile > 0)
             ShowViewSafely();
         UpdateViewMenu();
         return;
     }
-    if (g_tv.pText == nullptr || g_tv.cch <= 0)
+    g_csvPrn = false;
+    g_csvMinW.clear();   // only DbfParse refills this
+
+    // 10.00: DBF is binary — parse from the loaded page bytes, not the text view.
+    if (extKind == 6)
     {
-        g_bCsvMode = false;
-        g_csvValid = false;
-        StatusFlash(L"No text to format as CSV.");
-        return;
-    }
-    const WCHAR* pText = g_tv.pText;
-    const int cch = g_tv.cch;
-    // 6.03: TAB wins when the first line has one; otherwise the more frequent of ',' and ';'
-    // (semicolon CSVs are the norm in es/de/fr locales). 9.01: a .tsv file is always tab-separated.
-    WCHAR delim = L',';
-    if (CsvExtKind(g_szCurrentFile) == 2)
-    {
-        delim = L'\t';
+        if (pFileBytes == nullptr || cbFile == 0)
+        {
+            g_bCsvMode = false;
+            g_csvValid = false;
+            StatusFlash(L"No DBF data loaded.");
+            return;
+        }
+        if (!DbfParse(pFileBytes, cbFile, g_szCurrentFile))
+        {
+            g_bCsvMode = false;
+            g_csvValid = false;
+            StatusFlash(L"Not a readable DBF / DBK table.");
+            return;
+        }
+        // 10.06: detector picks HEX for binary DBF; the table is text — leave
+        // HEX so the gutter shows line numbers (not hex offsets) and the bar
+        // is not "Hex (CSV)".
+        if (iView == VIEW_HEX)
+        {
+            iView = (g_iLastTextView != VIEW_HEX) ? g_iLastTextView : VIEW_ANSI;
+            UpdateViewMenu();
+            UpdateStatusBar(true);
+        }
     }
     else
     {
-        int cComma = 0, cSemi = 0;
-        bool bTab = false;
-        bool bQ = false;
-        for (int i = 0; i < cch && (bQ || (pText[i] != L'\n' && pText[i] != L'\r')); i++)
+        if (g_tv.pText == nullptr || g_tv.cch <= 0)
         {
-            if (pText[i] == L'"') { bQ = !bQ; continue; }
-            if (bQ) continue;
-            if (pText[i] == L'\t') { bTab = true; break; }
-            if (pText[i] == L',') cComma++;
-            else if (pText[i] == L';') cSemi++;
+            g_bCsvMode = false;
+            g_csvValid = false;
+            StatusFlash(L"No text to format as CSV.");
+            return;
         }
-        if (bTab) delim = L'\t';
-        else if (cSemi > cComma) delim = L';';
-    }
-    g_csvDelim = delim;
-    CsvParse(pText, cch, delim);                                // copies the cells: the page text is replaced below
+        const WCHAR* pText = g_tv.pText;
+        const int cch = g_tv.cch;
+        // 6.03: TAB wins when the first line has one; otherwise the more frequent of ',' and ';'
+        // (semicolon CSVs are the norm in es/de/fr locales). 9.01: a .tsv file is always tab-separated.
+        // 9.19: .prn → space columns; .ndjson/.jsonl → keys; 10.00: .json → path-flattened.
+        if (extKind == 4)
+        {
+            NdjsonParse(pText, cch);
+        }
+        else if (extKind == 5)
+        {
+            JsonFlattenParse(pText, cch);
+        }
+        else
+        {
+            WCHAR delim = L',';
+            if (extKind == 2)
+            {
+                delim = L'\t';
+            }
+            else if (extKind == 3)
+            {
+                delim = L' ';
+                g_csvPrn = true;
+            }
+            else
+            {
+                int cComma = 0, cSemi = 0;
+                bool bTab = false;
+                bool bQ = false;
+                for (int i = 0; i < cch && (bQ || (pText[i] != L'\n' && pText[i] != L'\r')); i++)
+                {
+                    if (pText[i] == L'"') { bQ = !bQ; continue; }
+                    if (bQ) continue;
+                    if (pText[i] == L'\t') { bTab = true; break; }
+                    if (pText[i] == L',') cComma++;
+                    else if (pText[i] == L';') cSemi++;
+                }
+                if (bTab) delim = L'\t';
+                else if (cSemi > cComma) delim = L';';
+            }
+            g_csvDelim = delim;
+            CsvParse(pText, cch, delim);
+        }
+    }                                // copies the cells: the page text is replaced below
     if (g_csvRows.empty())
     {
         g_bCsvMode = false;
@@ -18987,7 +20096,13 @@ void OpenFileDlg(void)
     ZeroMemory(&ofn, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = hWndMain;
-    ofn.lpstrFilter = L"Archives (*.zip;*.jar;*.docx)\0*.zip;*.jar;*.apk;*.docx;*.xlsx;*.pptx;*.odt\0All files (*.*)\0*.*\0\0";
+    // Keep patterns aligned with ZipExt / CsvExt tables; text first (viewer), then archives.
+    ofn.lpstrFilter =
+        L"All files (*.*)\0*.*\0"
+        L"Text / logs (*.txt;*.log;*.csv;*.tsv;*.json;*.xml;*.ini)\0*.txt;*.log;*.csv;*.tsv;*.json;*.jsonl;*.ndjson;*.xml;*.ini;*.md;*.prn\0"
+        L"Archives (*.zip;*.tar;*.gz;*.tgz;*.jar;*.apk)\0*.zip;*.zipx;*.jar;*.apk;*.tar;*.gz;*.tgz;*.tar.gz;*.svgz;*.cbz;*.nupkg;*.whl;*.wsz\0"
+        L"Office / ODF (*.docx;*.xlsx;*.pptx;*.odt)\0*.docx;*.xlsx;*.pptx;*.odt;*.ods;*.odp\0"
+        L"\0";
     ofn.lpstrFile = szFile;
     ofn.nMaxFile = _countof(szFile);
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_EXPLORER;
@@ -19465,8 +20580,12 @@ static bool TailAppend(ULONGLONG cbSize)
     static DWORD g_cbRawSlack = 0;
     static const int* g_pIdxSlack = nullptr;
     static int g_cIdxSlack = 0;
+    // 9.18: HeapSize answers (SIZE_T)-1 when the block is not on the process
+    // heap (a debug / custom CRT heap): that failure value used to pass the
+    // ">= cbNew" test and let the append write past a block of unknown size.
+    const SIZE_T cbHeapRaw = (g_pRawSlack == pFileBytes) ? HeapSize(GetProcessHeap(), 0, pFileBytes) : (SIZE_T)-1;
     if (g_pRawSlack == pFileBytes && g_cbRawSlack >= cbNew &&
-        HeapSize(GetProcessHeap(), 0, pFileBytes) >= (SIZE_T)cbNew)
+        cbHeapRaw != (SIZE_T)-1 && cbHeapRaw >= (SIZE_T)cbNew)
     {
         pRaw = pFileBytes;                  // reused in place; the commit keeps it
         bReused = true;
@@ -19542,8 +20661,9 @@ static bool TailAppend(ULONGLONG cbSize)
     const int cIdxNeed = cLinesBase + nNew + 1;
     int* pIdx = nullptr;
     bool bIdxReused = false;
+    const SIZE_T cbHeapIdx = (g_pIdxSlack == g_tv.pLineStarts) ? HeapSize(GetProcessHeap(), 0, g_tv.pLineStarts) : (SIZE_T)-1;
     if (g_pIdxSlack == g_tv.pLineStarts && g_cIdxSlack >= cIdxNeed &&
-        HeapSize(GetProcessHeap(), 0, g_tv.pLineStarts) >= (SIZE_T)cIdxNeed * sizeof(int))
+        cbHeapIdx != (SIZE_T)-1 && cbHeapIdx >= (SIZE_T)cIdxNeed * sizeof(int))
     {
         pIdx = g_tv.pLineStarts;            // reuse in place: TailIndexExtend writes past cLinesBase
         bIdxReused = true;
@@ -21190,15 +22310,23 @@ void ListAlternateStreams(void)
             }
             WCHAR szSize[32];
             FormatU64Locale(szSize, _countof(szSize), (ULONGLONG)sd.StreamSize.QuadPart);
-            wsprintfW(szLine, L"%s  -  %s bytes\r\n", szName, szSize);
-            if (lstrlenW(szList) + lstrlenW(szLine) + 200 < (int)_countof(szList))
+            // 10.26: bounded format — szName can be ~MAX_PATH; plain wsprintfW
+            // into szLine[420] was tight for a worst-case stream name.
+            wnsprintfW(szLine, (int)_countof(szLine), L"%s  -  %s bytes\r\n", szName, szSize);
+            const int cchList = lstrlenW(szList);
+            const int cchLine = lstrlenW(szLine);
+            if (cchList + cchLine + 120 < (int)_countof(szList))
             {
                 lstrcatW(szList, szLine);
                 cStreams++;
             }
-            else
+            else if (cchList + 40 < (int)_countof(szList))
             {
                 lstrcatW(szList, L"... (more streams omitted)\r\n");
+                break;
+            }
+            else
+            {
                 break;
             }
         }
@@ -21213,7 +22341,13 @@ void ListAlternateStreams(void)
         AppMsgBox(hWndMain, L"The file has no alternate data streams (only the default stream exists).", szTitle, MB_OK | MB_ICONINFORMATION);
         return;
     }
-    lstrcatW(szList, L"\r\nTo view a stream, use File > Open... and type\r\nthe full path as:  <file>:<stream name>");
+    {
+        static const WCHAR kHint[] =
+            L"\r\nTo view a stream, use File > Open... and type\r\nthe full path as:  <file>:<stream name>";
+        const int cchList = lstrlenW(szList);
+        if (cchList + (int)_countof(kHint) < (int)_countof(szList))
+            lstrcatW(szList, kHint);
+    }
     AppMsgBox(hWndMain, szList, szTitle, MB_OK | MB_ICONINFORMATION);
 }
 
@@ -21788,7 +22922,7 @@ static bool CtxMenuInstall(void)
     if (!CtxMenuGetExePath(szExe, MAX_PATH)) return false;
 
     WCHAR szCmd[MAX_PATH + 16];
-    wsprintfW(szCmd, L"\"%s\" \"%%1\"", szExe);
+    wnsprintfW(szCmd, (int)_countof(szCmd), L"\"%s\" \"%%1\"", szExe);
 
     HKEY hShell = nullptr;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\*\\shell\\4More",
@@ -21887,6 +23021,8 @@ static void ZipFree(void)
 {
     // Worker may be inside mz_zip_reader_extract_to_mem on g_pZip — never
     // close underneath it. Signal cancel and finish the close on ZIPDONE.
+    g_bZipOpenAsFile = false;   // 10.16: archive teardown drops F3 intent
+    g_bLoadSkipArchive = false;
     if (g_pZipJob != nullptr)
     {
         InterlockedExchange(&g_bZipExtractCancel, 1);
@@ -21899,6 +23035,13 @@ static void ZipFree(void)
     {
         ZipClose(g_pZip);
         g_pZip = nullptr;
+    }
+    while (g_zipDepth > 0)
+    {
+        --g_zipDepth;
+        if (g_zipStack[g_zipDepth].z != nullptr)
+            ZipClose(g_zipStack[g_zipDepth].z);
+        g_zipStack[g_zipDepth].z = nullptr;
     }
     g_szZipPath[0] = L'\0';
     g_iZipSel = 0;
@@ -22037,10 +23180,10 @@ static void ZipRefreshView(void)
     enum { kName = 52, kSize = 13 };             // name cut/padded, size right-aligned — same field rules as the Lister
     std::wstring listing;
     listing.reserve((size_t)n * (kName + kSize + 6) + 640);   // a row is exactly kName + kSize + 6 chars; the fixed header is ~550 (9.09 2nd pass: was 400)
-    listing += L"\x25A0 ZIP archive\r\n";
+    listing += L"\x25A0 Archive\r\n";
     listing += g_szZipPath;
     listing += L"\r\n\r\n";
-    listing += L"  F3/Enter/Space opens a member in memory (no extract to disk). ESC closes ZIP to Lister.\r\n";
+    listing += L"  F3/Enter/Space opens a member in memory (no extract to disk). ESC closes archive to Lister.\r\n";
     listing += L"  ";
     listing.append(kName, L'-');
     listing += L' ';
@@ -22064,19 +23207,27 @@ static void ZipRefreshView(void)
         if (isDir)
             lstrcpynW(sizeRaw, L"<DIR>", 40);
         else
-            FormatU64Locale(sizeRaw, 40, cbSize);         // 9.06: same regional grouping as the Lister's Size column
+            U64ToWide(sizeRaw, cbSize);                  // 10.32: plain digits (matches Lister row path)
         ListerPadLeft(sizeField, kSize, sizeRaw);        // right-aligned sizes, like the Lister
-        listing.append(L"  ", 2);                          // 9.05: appends, not a wsprintfW per row
-        listing.append(nameField, kName);
-        listing += L' ';
-        listing.append(sizeField, kSize);
-        listing.append(L"\r\n", 2);
+        // 10.34: one buffer + one append (same idea as the Lister row path).
+        WCHAR row[2 + kName + 1 + kSize + 2];
+        int r = 0;
+        row[r++] = L' ';
+        row[r++] = L' ';
+        memcpy(row + r, nameField, (size_t)kName * sizeof(WCHAR));
+        r += kName;
+        row[r++] = L' ';
+        memcpy(row + r, sizeField, (size_t)kSize * sizeof(WCHAR));
+        r += kSize;
+        row[r++] = L'\r';
+        row[r++] = L'\n';
+        listing.append(row, (size_t)r);
     }
     WCHAR footer[120];
     if (nAll > kZipListMax)
-        wsprintfW(footer, L"\r\n  showing %u of %u entries (list capped)\r\n", n, nAll);
+        wnsprintfW(footer, (int)_countof(footer), L"\r\n  showing %u of %u entries (list capped)\r\n", n, nAll);
     else
-        wsprintfW(footer, L"\r\n  %u entr%s\r\n", n, (n == 1) ? L"y" : L"ies");
+        wnsprintfW(footer, (int)_countof(footer), L"\r\n  %u entr%s\r\n", n, (n == 1) ? L"y" : L"ies");
     listing += footer;
 
     const size_t cch = listing.size();
@@ -22092,7 +23243,7 @@ static void ZipRefreshView(void)
     if (hWndMain != nullptr)
     {
         WCHAR title[MAX_PATH + 48];
-        wsprintfW(title, L"4More — ZIP: %s", g_szZipPath);
+        wnsprintfW(title, (int)_countof(title), L"4More — Archive: %s", g_szZipPath);
         SetWindowTextW(hWndMain, title);
     }
 }
@@ -22104,6 +23255,9 @@ void EnterZipMode(LPCWSTR pszPath)
     // this navigation would steer the NEXT zip open to its last member.
     const bool bEnterBack = g_bZipEnterBackwards;
     g_bZipEnterBackwards = false;
+    // 10.15: entering the list is never "view as file".
+    g_bLoadSkipArchive = false;
+    g_bZipOpenAsFile = false;
     if (pszPath == nullptr || pszPath[0] == L'\0')
         return;
     if (g_pZipJob != nullptr)
@@ -22123,7 +23277,7 @@ void EnterZipMode(LPCWSTR pszPath)
             WCHAR we[128];
             ZipUtf8ToWide(err, we, 128);
             WCHAR flash[160];
-            wsprintfW(flash, L"ZIP: %s — opening as raw file.", we);
+            wnsprintfW(flash, (int)_countof(flash), L"ZIP: %s — opening as raw file.", we);
             StatusFlash(flash);
         }
         else
@@ -22243,45 +23397,62 @@ static unsigned __stdcall ZipExtractThreadProc(void* p)
         g_bZipMode = false;
         g_bZipReturn = false;
     }
-    if (g_pZipJob == pJob)
-        g_pZipJob = nullptr;            // release the UI gate LAST
-    // 9.09 (2nd pass): the post failed — the worker is on its last lines and
-    // closes its own handle (legal on Windows).
+    // 9.18: the handle is released BEFORE the gate opens. Once g_pZipJob is
+    // null the UI may start the next job and publish ITS handle in
+    // g_hZipThread; closing it after the gate (the old order) could close the
+    // new worker's handle. Closing one's own thread handle is legal.
     if (g_hZipThread != nullptr)
     {
         CloseHandle(g_hZipThread);
         g_hZipThread = nullptr;
     }
+    if (g_pZipJob == pJob)
+        g_pZipJob = nullptr;            // release the UI gate LAST
     delete pJob;
     return 0;
 }
 
 static void ZipStartExtract(unsigned iEntry)
 {
+    // 10.15: any early return must drop a pending F3 "view only" flag so it
+    // cannot stick and poison the next Enter/Space.
     if (g_pZip == nullptr)
+    {
+        g_bZipOpenAsFile = false;
         return;
+    }
     if (g_pJob != nullptr)
     {
+        g_bZipOpenAsFile = false;
         StatusFlash(L"Busy loading a file — try again when it finishes.");
         return;
     }
     if (g_pZipJob != nullptr)
     {
+        g_bZipOpenAsFile = false;
         StatusFlash(L"Busy extracting a ZIP member — try again when it finishes.");
         return;
     }
     const unsigned n = ZipCount(g_pZip);
     if (n == 0 || iEntry >= n)
-        return;
-    if (ZipEntryIsDir(g_pZip, iEntry))
     {
+        g_bZipOpenAsFile = false;
+        return;
+    }
+
+    // 10.15 PERF: one ZipEntryStat for name + dir + size (was ZipEntryName +
+    // ZipEntryStat — two central-directory walks for ZIP).
+    char nameBuf[512];
+    int isDir = 0;
+    ULONGLONG cbSize = 0;
+    ZipEntryStat(g_pZip, iEntry, nameBuf, (unsigned)sizeof(nameBuf), &isDir, &cbSize);
+    if (isDir)
+    {
+        g_bZipOpenAsFile = false;
         StatusFlash(L"ZIP: directory entry — pick a file.");
         return;
     }
 
-    // Build display path on the UI thread (g_szZipPath + entry name).
-    char nameBuf[512];
-    ZipEntryName(g_pZip, iEntry, nameBuf, (unsigned)sizeof(nameBuf));
     WCHAR nameW[512];
     ZipUtf8ToWide(nameBuf, nameW, 512);
     for (WCHAR* q = nameW; *q; ++q)
@@ -22299,24 +23470,16 @@ static void ZipStartExtract(unsigned iEntry)
     ZipExtractJob* pJob = new (std::nothrow) ZipExtractJob();
     if (pJob == nullptr)
     {
+        g_bZipOpenAsFile = false;
         StatusFlash(L"ZIP: out of memory.");
         return;
     }
     pJob->iEntry = iEntry;
     lstrcpynW(pJob->szDisplay, syn, MAX_PATH);
     pJob->hWnd = hWndMain;
-    {
-        // 9.09 (2nd pass): remember the member's REAL uncompressed size —
-        // ZipExtract caps at CB_TEXT_MAX, and the adoption used to set
-        // g_cbFileTotal to the capped count, so an oversized member rendered
-        // as if complete (no truncation notice, and paging believed the end
-        // was on screen).
-        int isDir = 0;
-        ULONGLONG cbSize = 0;
-        char nameProbe[512];
-        ZipEntryStat(g_pZip, iEntry, nameProbe, (unsigned)sizeof(nameProbe), &isDir, &cbSize);
-        pJob->cbMember = cbSize;
-    }
+    // 9.09 (2nd pass): remember the member's REAL uncompressed size —
+    // ZipExtract caps at CB_TEXT_MAX; the adoption uses this to notice truncation.
+    pJob->cbMember = cbSize;
 
     InterlockedExchange(&g_bZipExtractCancel, 0);
     g_pZipJob = pJob;
@@ -22326,17 +23489,23 @@ static void ZipStartExtract(unsigned iEntry)
     if (hStatusBar != nullptr)
         SendMessageW(hStatusBar, SB_SETTEXTW, 0, (LPARAM)L"Extracting ZIP member…");
 
-    uintptr_t th = _beginthreadex(nullptr, 0, ZipExtractThreadProc, pJob, 0, nullptr);
+    // 9.18: the thread starts SUSPENDED and g_hZipThread is published before
+    // it runs. Before, a worker that failed its done-post at once ran its
+    // fallback (which closes g_hZipThread) BEFORE this assignment: the handle
+    // then leaked and a stale value stayed in g_hZipThread for the next job.
+    uintptr_t th = _beginthreadex(nullptr, 0, ZipExtractThreadProc, pJob, CREATE_SUSPENDED, nullptr);
     if (th == 0)
     {
+        g_bZipOpenAsFile = false;
         g_pZipJob = nullptr;
         delete pJob;
         StatusFlash(L"ZIP: could not start extract thread.");
         return;
     }
-    // 9.09 (2nd pass): keep the handle for WM_DESTROY's join; the done paths
-    // close it (ZipApplyExtractResult / the worker's own fallback).
+    // Keep the handle for WM_DESTROY's join; the done paths close it
+    // (ZipApplyExtractResult / the worker's own fallback).
     g_hZipThread = (HANDLE)th;
+    ResumeThread((HANDLE)th);
 }
 
 static void ZipApplyExtractResult(ZipExtractJob* pJob)
@@ -22361,6 +23530,7 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
     if (bFreePending)
     {
         // Someone asked to tear down the archive while we extracted.
+        g_bZipOpenAsFile = false;
         delete pJob;
         if (g_pZip != nullptr)
         {
@@ -22376,6 +23546,7 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
 
     if (bCancel)
     {
+        g_bZipOpenAsFile = false;   // 10.15: do not leave F3 intent sticky after cancel
         delete pJob;
         StatusFlash(L"ZIP extract cancelled.");
         return;
@@ -22383,10 +23554,11 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
 
     if (pJob->bFail || pJob->pBytes == nullptr)
     {
+        g_bZipOpenAsFile = false;   // 10.15: do not leave F3 intent sticky after failure
         WCHAR we[128];
         ZipUtf8ToWide(pJob->szErr[0] ? pJob->szErr : "extract failed", we, 128);
         WCHAR flash[160];
-        wsprintfW(flash, L"ZIP: %s", we);
+        wnsprintfW(flash, (int)_countof(flash), L"ZIP: %s", we);
         StatusFlash(flash);
         delete pJob;
         return;
@@ -22419,12 +23591,97 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
     lstrcpynW(g_szCurrentFile, pJob->szDisplay, MAX_PATH);
 
     iView = pJob->iDetected;
+    const bool bOpenAsFile = g_bZipOpenAsFile;   // F3: view only, no auto-table / no nest
+    g_bZipOpenAsFile = false;
+
+    // 10.11: Space on a nested archive member → open as a list (ZIP-in-ZIP,
+    // ZIP payload inside .gz). F3 always views the raw bytes instead.
+    if (!bOpenAsFile && pFileBytes != nullptr && cbFile >= 4)
+    {
+        const bool bMagicZip = (pFileBytes[0] == 0x50 && pFileBytes[1] == 0x4B);
+        const bool bMagicGz  = (pFileBytes[0] == 0x1F && pFileBytes[1] == 0x8B);
+        const WCHAR* leaf = PathFindFileNameW(g_szCurrentFile);
+        // 10.19: ZipExtIsOpenable also covers nested Office containers by name.
+        const bool bExtArc = (leaf != nullptr && ZipExtIsOpenable(leaf) != 0);
+        if (bMagicZip || bMagicGz || bExtArc)
+        {
+            const char* err = nullptr;
+            BYTE* handoff = pFileBytes;
+            pFileBytes = nullptr;
+            const DWORD handoffCb = cbFile;
+            cbFile = 0;
+            ZipArc* nested = ZipOpenMem(handoff, (size_t)handoffCb, 2, &err);
+            if (nested != nullptr)
+            {
+                if (g_zipDepth < kZipStackMax && g_pZip != nullptr)
+                {
+                    g_zipStack[g_zipDepth].z = g_pZip;
+                    lstrcpynW(g_zipStack[g_zipDepth].path, g_szZipPath, MAX_PATH);
+                    g_zipStack[g_zipDepth].sel = g_iZipSel;
+                    g_zipDepth++;
+                    g_pZip = nullptr;
+                }
+                else if (g_pZip != nullptr)
+                {
+                    ZipClose(g_pZip);
+                    g_pZip = nullptr;
+                }
+                g_pZip = nested;
+                lstrcpynW(g_szZipPath, g_szCurrentFile, MAX_PATH);
+                g_iZipSel = 0;
+                g_bZipMode = true;
+                g_bZipReturn = true;
+                g_cbFileTotal = 0;
+                g_szCurrentFile[0] = L'\0';
+                ClearBookmarks();
+                FilterClear(false);
+                if (g_bCsvAuto) { g_bCsvMode = false; g_bCsvAuto = false; }
+                g_csvValid = false;
+                iView = VIEW_UTF16;
+                g_iLastTextView = VIEW_UTF16;
+                EnsureEditControlType();
+                ZipRefreshView();
+                ZipFocusSel();
+                UpdateViewMenu();
+                UpdateStatusBar(true);
+                {
+                    WCHAR msg[160];
+                    wsprintfW(msg, L"Nested archive (%u entries). Esc returns one level.",
+                              (unsigned)ZipCount(g_pZip));
+                    StatusFlash(msg);
+                }
+                delete pJob;
+                return;
+            }
+            // OpenMem failed — restore buffer for normal view.
+            pFileBytes = handoff;
+            cbFile = handoffCb;
+        }
+    }
+
     if (iView != VIEW_HEX)
         g_iLastTextView = iView;
     else if (pFileBytes != nullptr && cbFile > 0)
         g_iLastTextView = DetectTextView(pFileBytes, cbFile);
     else
         g_iLastTextView = VIEW_ANSI;
+
+    // 10.07: .csv / .dbf / … inside ZIP or .csv.gz → table mode by member name.
+    // 10.10: F3 skips auto-table — shows the member as plain text or hex by type.
+    if (!bOpenAsFile)
+    {
+        const int kind = CsvExtKindAny(g_szCurrentFile);
+        if (kind != 0)
+        {
+            g_bCsvMode = true;
+            g_bCsvAuto = true;
+        }
+    }
+    else
+    {
+        g_bCsvMode = false;
+        g_bCsvAuto = false;
+    }
 
     ClearBookmarks();
     FilterClear(false);
@@ -22437,7 +23694,7 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
         delete pJob;
         return;
     }
-    if (g_bCsvMode && iView == VIEW_HEX)
+    if (g_bCsvMode && iView == VIEW_HEX && CsvExtKindAny(g_szCurrentFile) != 6)
     {
         g_bCsvMode = false;
         UpdateViewMenu();
@@ -22454,9 +23711,9 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
     {
         WCHAR title[MAX_PATH + 64];
         if (g_szCurrentFile[0] != L'\0')
-            wsprintfW(title, L"4More — %s", g_szCurrentFile);
+            wnsprintfW(title, (int)_countof(title), L"4More — %s", g_szCurrentFile);
         else
-            wsprintfW(title, L"4More — ZIP member");
+            wnsprintfW(title, (int)_countof(title), L"4More — ZIP member");
         SetWindowTextW(hWndMain, title);
     }
     UpdateStatusBar(true);
@@ -22483,6 +23740,8 @@ static void ZipViewSibling(int delta)
     // Space/Bksp while viewing a member: next/prev non-dir entry (no wrap).
     // Past the last/first file entry → sibling of the .zip in its directory.
     // Extract itself runs on a worker (ZipStartExtract); we only pick the index.
+    // Sibling nav is always "Enter" semantics (list nested, auto-table) — not F3.
+    g_bZipOpenAsFile = false;
     if (g_pZip == nullptr || delta == 0)
         return;
     if (g_pZipJob != nullptr)
@@ -22566,6 +23825,31 @@ static void ZipReturnFromEntry(void)
 
 static void ZipExitToLister(void)
 {
+    // 10.11: nested archive — pop one level instead of leaving entirely.
+    if (g_zipDepth > 0 && g_pZip != nullptr)
+    {
+        ZipClose(g_pZip);
+        --g_zipDepth;
+        g_pZip = g_zipStack[g_zipDepth].z;
+        g_zipStack[g_zipDepth].z = nullptr;
+        lstrcpynW(g_szZipPath, g_zipStack[g_zipDepth].path, MAX_PATH);
+        g_iZipSel = g_zipStack[g_zipDepth].sel;
+        g_bZipMode = true;
+        g_bZipReturn = true;
+        if (pFileBytes != nullptr) { delete[] pFileBytes; pFileBytes = nullptr; cbFile = 0; }
+        g_szCurrentFile[0] = L'\0';
+        g_cbFileTotal = 0;
+        iView = VIEW_UTF16;
+        g_iLastTextView = VIEW_UTF16;
+        if (g_bCsvAuto) { g_bCsvMode = false; g_bCsvAuto = false; }
+        g_csvValid = false;
+        ZipRefreshView();
+        ZipFocusSel();
+        UpdateViewMenu();
+        UpdateStatusBar(true);
+        StatusFlash(L"Back to parent archive.");
+        return;
+    }
     // ESC from the ZIP archive list: close the archive and open a Lister
     // on the directory that contains the .zip, with the archive selected.
     WCHAR szArc[MAX_PATH] = {};
@@ -22842,41 +24126,64 @@ static void ListerRefreshView(void)
         }
         else
         {
-            FormatU64Locale(sizeRaw, 40, e.size);   // 9.02: was ListerFmtNum (a GetLocaleInfoW per row)
+            // 10.32: plain digits. FormatU64Locale → GetNumberFormatW per FILE
+            // row froze fat folders; footer still uses the locale form once.
+            U64ToWide(sizeRaw, e.size);
             nFiles++;
             totalBytes += e.size;
         }
         ListerPadLeft(sizeField, kSize, sizeRaw);
 
-        // 9.05: the row is appended piece by piece (was one wsprintfW per row)
-        listing += L' ';
-        listing += e.tagged ? L'\x25CF' : L' ';
-        listing += L' ';
-        listing += (e.isDir || e.isZip) ? L'\x25B8' : L' ';
-        listing += L' ';
-        listing.append(nameField, kName);
-        listing.append(L" \x2502 ", 3);
-        listing.append(sizeField, kSize);
-        listing.append(L" \x2502 ", 3);
+        // 10.34: ONE stack buffer + one append per row. The old path did
+        // ~12 wstring appends per entry (and digit loops into the string);
+        // on a 20k-file folder that was tens of thousands of small growths.
+        WCHAR row[kPrefix + kName + 3 + kSize + 3 + kDate + 4];
+        int r = 0;
+        row[r++] = L' ';
+        row[r++] = e.tagged ? L'\x25CF' : L' ';
+        row[r++] = L' ';
+        row[r++] = (e.isDir || e.isZip) ? L'\x25B8' : L' ';
+        row[r++] = L' ';
+        memcpy(row + r, nameField, (size_t)kName * sizeof(WCHAR));
+        r += kName;
+        row[r++] = L' ';
+        row[r++] = L'\x2502';
+        row[r++] = L' ';
+        memcpy(row + r, sizeField, (size_t)kSize * sizeof(WCHAR));
+        r += kSize;
+        row[r++] = L' ';
+        row[r++] = L'\x2502';
+        row[r++] = L' ';
         if (!e.isUp)
         {
             FILETIME ftLocal = {};
             SYSTEMTIME st = {};
-            FileTimeToLocalFileTime(&e.ft, &ftLocal);
-            FileTimeToSystemTime(&ftLocal, &st);
-            const unsigned v[5] = { st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute };
-            static const WCHAR kSep[5] = { L'-', L'-', L' ', L':', L'\0' };
-            for (int k = 0; k < 5; k++)
+            if (FileTimeToLocalFileTime(&e.ft, &ftLocal) && FileTimeToSystemTime(&ftLocal, &st)
+                && r + 16 <= (int)_countof(row))
             {
-                const int w = (k == 0) ? 4 : 2;
-                WCHAR d[4];
-                unsigned x = v[k];
-                for (int j = w - 1; j >= 0; j--) { d[j] = (WCHAR)(L'0' + x % 10); x /= 10; }
-                listing.append(d, (size_t)w);
-                if (kSep[k]) listing += kSep[k];
+                WCHAR* d = row + r;
+                d[0] = (WCHAR)(L'0' + (st.wYear / 1000) % 10);
+                d[1] = (WCHAR)(L'0' + (st.wYear / 100) % 10);
+                d[2] = (WCHAR)(L'0' + (st.wYear / 10) % 10);
+                d[3] = (WCHAR)(L'0' + st.wYear % 10);
+                d[4] = L'-';
+                d[5] = (WCHAR)(L'0' + (st.wMonth / 10) % 10);
+                d[6] = (WCHAR)(L'0' + st.wMonth % 10);
+                d[7] = L'-';
+                d[8] = (WCHAR)(L'0' + (st.wDay / 10) % 10);
+                d[9] = (WCHAR)(L'0' + st.wDay % 10);
+                d[10] = L' ';
+                d[11] = (WCHAR)(L'0' + (st.wHour / 10) % 10);
+                d[12] = (WCHAR)(L'0' + st.wHour % 10);
+                d[13] = L':';
+                d[14] = (WCHAR)(L'0' + (st.wMinute / 10) % 10);
+                d[15] = (WCHAR)(L'0' + st.wMinute % 10);
+                r += 16;
             }
         }
-        listing.append(L"\r\n", 2);
+        row[r++] = L'\r';
+        row[r++] = L'\n';
+        listing.append(row, (size_t)r);
     }
 
     // footer: blank, rule, summary
@@ -22888,12 +24195,23 @@ static void ListerRefreshView(void)
         FormatU64Locale(szTotal, 48, totalBytes);
         FormatU64Locale(szFiles, 48, (ULONGLONG)nFiles);
         const int nTag = ListerTaggedCount();
-        int k = wsprintfW(footer, L"  %s file(s)   %d folder(s)", szFiles, nDirs);
-        if (nZips > 0) k += wsprintfW(footer + k, L"   %d archive(s)", nZips);
-        k += wsprintfW(footer + k, L"   %s bytes", szTotal);
-        if (nTag > 0) k += wsprintfW(footer + k, L"   %d tagged", nTag);
-        if (g_cListerHidden > 0) k += wsprintfW(footer + k, L"   %d hidden by mask", g_cListerHidden);
-        lstrcpynW(footer + k, L"\r\n", (int)_countof(footer) - k);
+        // 10.31: each append is bounded by remaining room (was unbounded
+        // wsprintfW chain into footer[300] with optional mask/cap clauses).
+        int k = wnsprintfW(footer, (int)_countof(footer), L"  %s file(s)   %d folder(s)", szFiles, nDirs);
+        if (k < 0) k = 0;
+        auto rem = [&]() { return (int)_countof(footer) - k - 3; };   // reserve CRLF + NUL
+        int n;
+        if (nZips > 0 && rem() > 1 && (n = wnsprintfW(footer + k, rem(), L"   %d archive(s)", nZips)) > 0) k += n;
+        if (rem() > 1 && (n = wnsprintfW(footer + k, rem(), L"   %s bytes", szTotal)) > 0) k += n;
+        if (nTag > 0 && rem() > 1 && (n = wnsprintfW(footer + k, rem(), L"   %d tagged", nTag)) > 0) k += n;
+        if (g_cListerHidden > 0 && rem() > 1 && (n = wnsprintfW(footer + k, rem(), L"   %d hidden by mask", g_cListerHidden)) > 0) k += n;
+        if (g_cLister >= (int)kListerMax && rem() > 1 && (n = wnsprintfW(footer + k, rem(), L"   (list capped at %d)", (int)kListerMax)) > 0) k += n;
+        if (k + 2 < (int)_countof(footer))
+        {
+            footer[k++] = L'\r';
+            footer[k++] = L'\n';
+            footer[k] = L'\0';
+        }
         listing += footer;
     }
 
@@ -22908,7 +24226,7 @@ static void ListerRefreshView(void)
     if (hWndMain != nullptr)
     {
         WCHAR title[MAX_PATH + 40];
-        wsprintfW(title, L"4More \x2014 Lister: %s", g_szListerDir);
+        wnsprintfW(title, (int)_countof(title), L"4More \x2014 Lister: %s", g_szListerDir);
         SetWindowTextW(hWndMain, title);
     }
 }
@@ -23070,7 +24388,7 @@ static void ListerTagMatching(void)
     }
     ListerRefreshView();
     WCHAR flash[320];               // 9.10: 160 could overflow — the pattern is up to 127 chars and n up to 5 digits
-    wsprintfW(flash, L"Lister: tagged %d matching \"%s\".", n, g_szListerTagPat);
+    wnsprintfW(flash, (int)_countof(flash), L"Lister: tagged %d matching \"%s\".", n, g_szListerTagPat);
     StatusFlash(flash);
 }
 
@@ -23114,9 +24432,9 @@ static void ListerMaskCmd(void)
     ListerRescan();
     WCHAR flash[256];                                          // 9.05: 200 left 25 chars of slack for a 95-char mask
     if (g_szListerMask[0] != L'\0')
-        wsprintfW(flash, L"Lister: mask %s — %d file(s) hidden. F again to change, empty = show all.", g_szListerMask, g_cListerHidden);
+        wnsprintfW(flash, (int)_countof(flash), L"Lister: mask %s — %d file(s) hidden. F again to change, empty = show all.", g_szListerMask, g_cListerHidden);
     else
-        wsprintfW(flash, L"Lister: mask cleared.");
+        wnsprintfW(flash, (int)_countof(flash), L"Lister: mask cleared.");
     StatusFlash(flash);
 }
 
@@ -23190,6 +24508,46 @@ static void ListerOpenSelected(void)
     // Keep the entry list so ESC can return to this directory
     g_bListerReturn = true;
     g_bListerMode = false;
+    // Enter / Space: archives MUST open as member lists. Clear any leftover
+    // F3 "view as file" intent so a prior cancelled F3 cannot force raw/Hex.
+    g_bLoadSkipArchive = false;
+    g_bZipOpenAsFile = false;
+    // 10.16/10.18: known archive/Office extensions go straight to EnterZipMode
+    // — never depend on LoadFile's skip-flag path. Magic-only archives (no
+    // recognized extension) still go through LoadFile → ZipLooksLikeZip.
+    if (ZipExtIsOpenable(szPath))
+    {
+        EnterZipMode(szPath);
+        return;
+    }
+    LoadFile(szPath);
+}
+
+// 10.10/10.15: F3 — open the selected file with normal view detection (text
+// or hex by type/content). Archives are NOT listed: the compressed bytes load
+// as a regular file (usually HEX for .gz/.zip). Never decompress / never
+// EnterZipMode.
+static void ListerViewSelected(void)
+{
+    if (!g_bListerMode || g_cLister <= 0 || g_iListerSel < 0 || g_iListerSel >= g_cLister)
+        return;
+    const ListerEntry& e = g_pLister[g_iListerSel];
+    if (e.isUp || e.isDir)
+    {
+        ListerOpenSelected();   // dirs still navigate
+        return;
+    }
+    if (g_pJob != nullptr || g_pZipJob != nullptr)
+    {
+        StatusFlash(L"Busy — try again when the load finishes.");
+        return;
+    }
+    WCHAR szPath[MAX_PATH];
+    ListerJoinPath(szPath, MAX_PATH, g_szListerDir, LName(e));
+    g_bListerReturn = true;
+    g_bListerMode = false;
+    g_bLoadSkipArchive = true;   // do not EnterZipMode — view raw bytes only
+    g_bZipOpenAsFile = false;    // not a member extract
     LoadFile(szPath);
 }
 
@@ -23316,6 +24674,10 @@ static void ViewSiblingFile(int delta)
                 // member (forward keeps starting at the top). Seeded for
                 // LoadFile → EnterZipMode; cleared there, and never outliving
                 // one navigation: a plain open / Space path leaves it false.
+                // 10.17: sibling nav is always Enter semantics — drop any F3
+                // skip/open-as-file intent left over from a prior keypress.
+                g_bLoadSkipArchive = false;
+                g_bZipOpenAsFile = false;
                 g_bZipEnterBackwards = (delta < 0) && ZipLooksLikeZip(szPath);
                 LoadFile(szPath);
                 return;
@@ -23344,66 +24706,57 @@ static void ViewSiblingFile(int delta)
     WCHAR szMask[MAX_PATH + 4];
     ListerJoinPath(szMask, MAX_PATH + 4, szDir, L"*");
 
-    // Growable name table (starts small; typical folders are tiny).
-    int cNames = 0, cCap = 0;
-    WCHAR (*names)[MAX_PATH] = nullptr;
+    // 9.18: names live in ONE pool (offsets sorted), not a WCHAR[MAX_PATH]
+    // slot per file: 520 bytes x 100k files = 52 MB of table, now ~ the real
+    // name bytes (the Lister has used a pool since 9.01).
+    std::vector<WCHAR> pool;
+    std::vector<DWORD> offs;
     WIN32_FIND_DATAW fd = {};
     HANDLE hFind = FindFirstFileW(szMask, &fd);
     if (hFind != INVALID_HANDLE_VALUE)
     {
-        do
+        try
         {
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-                continue;
-            if (fd.cFileName[0] == L'.' &&
-                (fd.cFileName[1] == L'\0' ||
-                 (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0')))
-                continue;
-            if (cNames >= cCap)
+            do
             {
-                const int nCap = (cCap == 0) ? 64 : cCap * 2;
-                WCHAR (*p)[MAX_PATH] = (WCHAR (*)[MAX_PATH])realloc(names, (size_t)nCap * sizeof(*names));
-                if (p == nullptr)
-                    break;
-                names = p;
-                cCap = nCap;
-            }
-            lstrcpynW(names[cNames], fd.cFileName, MAX_PATH);
-            cNames++;
-        } while (FindNextFileW(hFind, &fd));
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                    continue;
+                if (fd.cFileName[0] == L'.' &&
+                    (fd.cFileName[1] == L'\0' ||
+                     (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0')))
+                    continue;
+                const size_t n = (size_t)lstrlenW(fd.cFileName) + 1;
+                offs.push_back((DWORD)pool.size());
+                pool.insert(pool.end(), fd.cFileName, fd.cFileName + n);
+            } while (FindNextFileW(hFind, &fd));
+        }
+        catch (...)
+        {
+            FindClose(hFind);
+            MessageBeep(MB_ICONASTERISK);
+            StatusFlash(L"Not enough memory for the directory scan.");
+            return;
+        }
         FindClose(hFind);
     }
+    const int cNames = (int)offs.size();
     if (cNames <= 1)
     {
-        free(names);
         MessageBeep(MB_ICONASTERISK);
         StatusFlash(L"No sibling files in this directory.");
         return;
     }
-    // Case-insensitive name sort. 9.09: sort INDICES — qsort used to swap
-    // whole 520-byte slots per move, ~52 MB of shuffling for a 100k-file
-    // directory; the comparator dereferences two pointers instead.
-    int* idx = (int*)malloc((size_t)cNames * sizeof(int));
-    if (idx == nullptr)
+    // Case-insensitive name sort over the offsets (cheap swaps).
+    const WCHAR* const pPool = pool.data();
+    std::sort(offs.begin(), offs.end(), [pPool](DWORD a, DWORD b)
     {
-        free(names);
-        MessageBeep(MB_ICONASTERISK);
-        StatusFlash(L"Not enough memory for the directory scan.");
-        return;
-    }
-    for (int i = 0; i < cNames; i++)
-    {
-        idx[i] = i;
-    }
-    std::sort(idx, idx + cNames, [names](int a, int b)
-    {
-        return lstrcmpiW(names[a], names[b]) < 0;
+        return lstrcmpiW(pPool + a, pPool + b) < 0;
     });
 
     int iCur = -1;
     for (int i = 0; i < cNames; i++)
     {
-        if (lstrcmpiW(names[idx[i]], leaf) == 0)
+        if (lstrcmpiW(pPool + offs[i], leaf) == 0)
         {
             iCur = i;
             break;
@@ -23416,20 +24769,19 @@ static void ViewSiblingFile(int delta)
     else if (iNext >= cNames) iNext = 0;
     if (iNext == iCur)
     {
-        free(names);
-        free(idx);
         MessageBeep(MB_ICONASTERISK);
         return;
     }
     WCHAR szPath[MAX_PATH];
-    ListerJoinPath(szPath, MAX_PATH, szDir, names[idx[iNext]]);
-    free(names);
-    free(idx);
+    ListerJoinPath(szPath, MAX_PATH, szDir, pPool + offs[iNext]);
 
     // Remember the directory so ESC can open a Lister on it with this file selected.
     lstrcpynW(g_szListerDir, szDir, MAX_PATH);
     g_bListerReturn = true;
     // 9.08: same seeding as Path A — backwards into an archive starts at its LAST member.
+    // 10.17: sibling nav is always Enter semantics — drop any leftover F3 intent.
+    g_bLoadSkipArchive = false;
+    g_bZipOpenAsFile = false;
     g_bZipEnterBackwards = (delta < 0) && ZipLooksLikeZip(szPath);
     LoadFile(szPath);
 }
@@ -23513,6 +24865,9 @@ static void ListerLoadDir(const WCHAR* pszDir)
                 g_cListerHidden++;                                 // the mask only filters files
                 continue;
             }
+            // 10.30: stop before the hard cap so qsort + RefreshView stay responsive.
+            if (g_cLister >= (int)kListerMax)
+                break;
             const ULONGLONG qw = bDir ? 0ULL : (((ULONGLONG)fd.nFileSizeHigh << 32) | (ULONGLONG)fd.nFileSizeLow);
             if (!ListerAdd(fd.cFileName, bDir, false, qw, fd.ftLastWriteTime))
                 break;
@@ -23900,11 +25255,7 @@ BOOL ParseU64(LPCWSTR psz, ULONGLONG& rqw)
             }
             qw = (qw * 10) + (ULONGLONG)d;
         }
-        c++;
-        if (c > 20)
-        {
-            return(FALSE);         // absurd: refuse instead of wrapping
-        }
+        c++;                       // 9.18: the overflow tests above already refuse wrapping; the old "c > 20" cap also refused 21+ digits of leading zeros
     }
     if (c == 0)
     {
@@ -24322,8 +25673,11 @@ void SaveSettings(void)
     if (g_szCurrentFile[0] != L'\0' && g_szCurrentFile[0] != L'(' &&
         GetFileAttributesW(g_szCurrentFile) != INVALID_FILE_ATTRIBUTES)
     {
-        WCHAR szSes[MAX_PATH + 16];
-        wsprintfW(szSes, L"LastFile=%s", g_szCurrentFile);
+        // WritePrivateProfileSectionW needs a double-NUL terminator. Zero the
+        // whole buffer so the trailing second NUL is always present, and use
+        // a bounded format (leave one WCHAR for that terminator).
+        WCHAR szSes[MAX_PATH + 18] = {};
+        wnsprintfW(szSes, (int)_countof(szSes) - 1, L"LastFile=%s", g_szCurrentFile);
         WritePrivateProfileSectionW(L"Session", szSes, g_szIniPath);
     }
     else

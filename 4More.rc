@@ -535,7 +535,7 @@ BEGIN
             MENUITEM "&C / C++",                        ID_SYN_CPP
             MENUITEM "C#",                              ID_SYN_CSHARP
             MENUITEM "&Go",                             ID_SYN_GO
-            MENUITEM "HTM&L / XML",                     ID_SYN_HTML
+            MENUITEM "HTM&L / XML / XAML",                     ID_SYN_HTML
             MENUITEM "&Java",                           ID_SYN_JAVA
             MENUITEM "Java&Script",                     ID_SYN_JS
             MENUITEM "JSO&N",                           ID_SYN_JSON

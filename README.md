@@ -5,6 +5,9 @@
 Open any file — from a 100-byte note to a multi-hundred-gigabyte log — instantly, with almost no memory, zero freezes, and zero dependencies.  
 4More is a pure Win32 viewer: one small executable, no MFC, no .NET, no runtime redistributables. It shows text in every common encoding and classic hexadecimal dumps, keeps memory strictly bounded, and never blocks the UI while reading.
 
+<img width="1426" height="746" alt="image" src="https://github.com/user-attachments/assets/3d223270-2635-4b58-b6ef-c751fa430bd5" />
+
+
 ```
 4More file.txt            open a file
 dir | 4More               view a command’s output (stdin)

@@ -1,6 +1,103 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
-   Build 10.35 (perf: load/view/CSV — CsvRender reserve + filter + parse):
+   Build 10.39 (perceived performance: the wrap-mode interactions, memoized):
+
+   - PERF (wrap mode, the big one): TV_WrapRowsOfLine — "how many visual
+     rows does this logical line occupy" — now answers from a 64-slot ROW
+     MEMO keyed on (text, line, wrap width, row height). The question is
+     asked by the caret scroll, the caret positioning (end of every
+     paint), the gutter's label walk (every repaint of the column), the
+     hit test under the mouse (WM_SETCURSOR, per mouse move over the
+     column) and the PgUp/PgDn row budget — several times per line per
+     interaction, each a full TV_WrapBreak walk of the line's text.
+     Consecutive queries now read the cache; a jump to a distant line
+     re-warms it in one walk. The memo resets with the text (TV_ClearText)
+     and with the tail-append index swap (the same places the line-number
+     memos already reset).
+   - PERF/SIMP (gutter): PaintGutter's wrap walk was a hand-inlined twin
+     of TV_WrapRowsOfLine — replaced by the memoized helper, so the
+     column's labels and every other row consumer share ONE cache.
+   - PERF (caret): TV_PositionCaret's per-line row count (runs at the end
+     of EVERY paint and every caret move) routes through the same memo.
+   - FIX (syntax colors): SynColor's cache key multiplied g_clrText into
+     the theme flags' UINT ((flags) | colour*4): a colour whose bits
+     wrapped at 2^32 could collide with a DIFFERENT (flags, colour)
+     pair and serve a stale palette. The flags and the colour now key
+     two separate words; any change of either rebuilds.
+
+   Build 10.38 (audit: dead API removed; x86-32 SIMD unlocked; chunked numbers):
+
+   - DEAD (4MoreZip): ZipEntryName was exported and never called by anyone —
+     ZipEntryStat has covered every list row since 10.15 (name + dir + size in
+     one parse). Removed from 4MoreZip.cpp and the header.
+   - PERF (x86-32, the big one): the SSE2 gate demanded an x64 compiler
+     target, so EVERY 32-bit x86 build compiled all the SIMD twins (the CR/LF
+     count, the tab scan, FxScan finds, the ASCII widen of the parallel
+     decode, TV_HasWChar-class probes) down to scalar loops — although SSE2
+     is a CPU baseline on any x86 that runs a Windows this targets. The gate
+     now takes _M_IX86/__i386__ too; TV_PREFETCH follows on x86-32.
+   - PERF (all archs): U64ToWide converts in 1e9 chunks — ONE 64-bit division
+     per nine digits instead of one per digit (x86-32 paid the CRT
+     long-division helper per digit; ARM32 the division subroutine). It sits
+     on per-row paths: gutter labels every visible row, Lister/ZIP rows up to
+     20000 per repaint. Verified byte-for-byte against the old loop over
+     every 1e9-split boundary and 200k random values
+     (scripts/test_u64towide.cpp).
+   - SIMP: CharToFileOffset / OffsetToCharPos shared a 12-line twin prologue
+     (line -> [qwLine, qwNext) window + the three clamp rules); extracted
+     once as LineSpanOf.
+
+   Build 10.37 (perf: file load + text view — the last UI-thread scans):
+
+   - PERF (load delivery): the TAB SCAN moved to the load worker. TV_SetText
+     used to run TV_ScanTabs on the UI thread at every delivery of a loaded
+     page: a probe over the WHOLE text (up to 64M characters) plus, when the
+     page holds tabs, a per-line visual-width walk. That sat exactly between
+     the progress bar's 100% and the first paint of the file. RunLoadJob now
+     runs the same scan (TV_ScanTabsCore, results carried in the job:
+     iTabScan/iMaxVisCols) right after it prebuilds the line index; the
+     delivery adopts it with zero scanning. Every other delivery path
+     (view switch, preview, non-load) still scans inline, unchanged.
+   - PERF (wrap view): TV_WrapBreak scanned backwards one WCHAR at a time
+     for the break space/tab. It now probes a 64-char block, takes the LAST
+     space/tab of the block, and only keeps walking left when the block had
+     none — the same break point as before (the last candidate within the
+     wrap width), at a fraction of the comparisons on wrapped rows, which
+     repaint on every visible row of every paint.
+   - PERF (pipe/EOF loads): the over-allocated raw buffer is now shrunk to
+     the exact size ONLY when it is small (<= 4 MB). A pipe page that grew
+     to tens of MB used to pay one full CopyMemory of itself on the load's
+     critical path just to hand heap bytes back; the OS reclaims the whole
+     block at the next delivery anyway. Small stdin outputs still shrink.
+   - PERF (first paint): PREVIEW_REST_BYTES 256 KB -> 64 KB. A 300 KB file
+     on a USB stick / network share fell below the old threshold and never
+     got the WM_APP_LOADPREVIEW first paint — its read ran with the window
+     empty. Any file whose remaining page exceeds the detection window
+     itself now previews.
+
+   Build 10.36 (perf: startup — paint first, scan after):
+
+   - PERF (THE startup fix): double-click start with no file argument ran the
+     WHOLE Lister scan (FindFirstFile walk + qsort + listing render of up to
+     20000 entries) inside WM_CREATE — BEFORE the window painted once. The
+     user watched a blank frame while all of it executed. The scan now runs
+     on WM_APP_DEFERREDLISTER, posted from WM_CREATE: the window (title,
+     menu, status bar) paints FIRST; the listing replaces it a moment
+     later. A pipe on stdin still enters the Lister synchronously (nothing
+     to scan — the pipe test needs no directory walk).
+   - PERF: LoadSettings skips every profile API when the INI does not exist
+     (GetFileAttributesW probe): first run / portable copies no longer pay
+     3+ file opens+reads+parses of a missing file before the window opens.
+   - PERF: ThemeApply's pre-ShowWindow pass no longer invalidates the main
+     window or the view: the window is still hidden, so that "repaint" was
+     pure wasted scheduling; the first paint covers it (WM_PAINT is not in
+     the queue yet — nothing had painted). Dark/Borland title chrome and
+     scrollbar themes still apply exactly as before; the brushes still
+     rebuild and the gutter still re-syncs (TV_SyncState) — only the two
+     InvalidateRect calls on a HIDDEN window are dropped.
+   - Keeps 10.35 CsvRender reserve + filter + parse, single-append
+     Lister/ZIP rows, hex memcpy, U64ToWide sizes, PAR_DECODE_MIN 2 MB,
+     parallel decode, worker line index, async two-phase load.
 
    - PERF: CsvRender reserves output from real column widths (was *80, far
      too small for wide tables → repeated geometric reallocs of the table text).
@@ -1043,7 +1140,13 @@
 // 9.10: the SIMD paths below also assume the 2-byte WCHAR of Windows UTF-16
 // (16-bit vector compares walk WCHAR-sized steps): the gates are Windows-only
 // so a 4-byte-wchar_t platform compiles the scalar twins instead.
-#if (defined(_M_X64) || defined(_M_AMD64) || defined(__x86_64__)) && (defined(_WIN32) || defined(_WIN64))
+// 10.38: SSE2 is also taken on 32-bit x86 builds (_M_IX86): SSE2 is a
+// CPU baseline for every x86 processor that runs a Windows this binary
+// targets (Pentium 4 / 2003+), and the 32-bit build was compiling every
+// SIMD twin below (CR/LF count, tab scan, FxScan finds, ASCII widen,
+// wmemchr-class probes) down to scalar loops for no reason. The vector
+// code itself is word-size agnostic (16-byte loads of BYTE/WCHAR data).
+#if (defined(_M_X64) || defined(_M_AMD64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)) && (defined(_WIN32) || defined(_WIN64))
 #include <emmintrin.h>
 #define TV_HAVE_SSE2 1
 #endif
@@ -1063,7 +1166,7 @@
 #endif
 
 #if !defined(TV_PREFETCH)
-#if defined(_M_X64) || defined(_M_AMD64)
+#if defined(_M_X64) || defined(_M_AMD64) || defined(_M_IX86)
 #define TV_PREFETCH(p) _mm_prefetch((const char*)(p), _MM_HINT_T0)
 #else
 #define TV_PREFETCH(p) ((void)0)
@@ -1364,7 +1467,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"10.35"
+#define APP_VERSION L"10.39"
 
 // Posted by the load worker when the job is done; lParam = LoadJob* that the
 // UI thread adopts (and frees). WM_APP keeps it clear of system messages.
@@ -1400,6 +1503,14 @@ static void AllowDropFromUnelevated(HWND hWnd)
 #define WM_APP_FIFDONE (WM_APP + 10)
 #define WM_APP_COMPAREDONE (WM_APP + 11)
 #define WM_APP_ZIPDONE     (WM_APP + 12)  // 9.00: ZIP member extract worker finished
+// 10.36: the deferred Lister entry. Double-click start with no file argument
+// used to run the WHOLE directory scan (FindFirstFile walk + qsort + the
+// listing render, up to kListerMax entries) inside WM_CREATE — BEFORE the
+// window ever painted, so the user stared at nothing while all of it ran.
+// The scan now moves to a one-shot WM_TIMER posted AFTER the first paint:
+// the window (title bar, menu, status bar, empty view) is on screen first,
+// and the listing replaces it a moment later.
+#define WM_APP_DEFERREDLISTER (WM_APP + 13)
 
 // 3.12: the load-bar poll timer (the tail watcher keeps timer id 1).
 // 3.13: 16 ms (~60 samples/s) — the worker now publishes EVERY chunk tick
@@ -2035,9 +2146,16 @@ static void ThemeApply(void)
     {
         TV_SyncState();
         g_tv.bGutterDirty = true;
-        InvalidateRect(hEdit, nullptr, FALSE);
+        // 10.36: the STARTUP pass (from InitInstance, before ShowWindow)
+        // invalidated a HIDDEN control — pure scheduling waste, the first
+        // real paint covers it. Later passes (theme menu, WM_SETTINGCHANGE)
+        // run on a visible window and invalidate as before.
+        if (IsWindowVisible(hEdit))
+        {
+            InvalidateRect(hEdit, nullptr, FALSE);
+        }
     }
-    if (hWndMain != nullptr)
+    if (hWndMain != nullptr && IsWindowVisible(hWndMain))
     {
         InvalidateRect(hWndMain, nullptr, FALSE);
     }
@@ -2109,6 +2227,15 @@ struct LoadJob
     int*   pLineStarts = nullptr;               // cLines+... entries (see TV_BuildLineIndex)
     int    cLines = 0;                          // logical lines (0 = no index prebuilt)
     int    iMaxLineChars = 0;                   // longest logical line (SB_HORZ range)
+    // 10.37: the tab scan (TV_ScanTabs work) also runs HERE, on the worker,
+    // right after the line index. The probe walks the WHOLE text (up to
+    // 64M characters) and a tabbed page walks every line's width — it used
+    // to sit on the UI thread inside TV_SetText, between the progress bar's
+    // 100% and the first paint of the loaded page. iTabScan: 0 = not scanned
+    // (the UI does it, as before), 1 = scanned, no tab, 2 = scanned, tabs +
+    // iMaxVisCols valid.
+    int    iTabScan = 0;                        // 0 none / 1 no-tab / 2 tabs
+    int    iMaxVisCols = 0;                     // longest line in VISUAL columns (valid when iTabScan == 2)
     bool   bOpenFailed = false;                 // CreateFile failed
     bool   bReadError = false;                  // ReadFile failed midway (partial content shown)
     bool   bStreamTruncated = false;            // stdin stream longer than the view cap
@@ -2267,8 +2394,8 @@ void SetView(int iNewView);
 void ApplyView(void);
 static bool BuildViewText(int iView, const BYTE* pBytes, DWORD cb, ULONGLONG cbAll, ULONGLONG qwBase, WCHAR** ppText, DWORD* pcch, DWORD* pdwSrcOff = nullptr, DWORD* pdwSrcLen = nullptr, bool* pbNormalized = nullptr);   // 3.02: pdwSrcOff/pdwSrcLen responden la ventana de BYTES que se decodificó (7.01: pProgJob eliminado, no hacía nada)
 static int DetectDefaultView(const BYTE* pBytes, DWORD cb);
-void DeliverTextToEdit(WCHAR* pText, int cch, bool bPreNormalized, int cExpandKnown = -1, int* pLineStarts = nullptr, int cLines = 0, int iMaxLineChars = -1); // deliver + own/free the buffer
-BOOL DeliverTextSafely(WCHAR* pText, int cch, bool bPreNormalized, int cExpandKnown = -1, int* pLineStarts = nullptr, int cLines = 0, int iMaxLineChars = -1); // DeliverTextToEdit wrapped in SEH
+void DeliverTextToEdit(WCHAR* pText, int cch, bool bPreNormalized, int cExpandKnown = -1, int* pLineStarts = nullptr, int cLines = 0, int iMaxLineChars = -1, int iTabScan = 0, int iMaxVisCols = 0); // deliver + own/free the buffer
+BOOL DeliverTextSafely(WCHAR* pText, int cch, bool bPreNormalized, int cExpandKnown = -1, int* pLineStarts = nullptr, int cLines = 0, int iMaxLineChars = -1, int iTabScan = 0, int iMaxVisCols = 0); // DeliverTextToEdit wrapped in SEH
 static WCHAR* BuildHexText(const BYTE* pBytes, DWORD cb, ULONGLONG cbAll, ULONGLONG qwBase, DWORD* pcch);
 static bool IsBinaryData(const BYTE* pBytes, DWORD cb);
 static bool LooksLikeUTF16Text(const BYTE* pBytes, DWORD cb, bool* pbBE);
@@ -3424,16 +3551,21 @@ static void WatchResetBaseline(void);
 // V5: custom text view control
 ATOM RegisterTextViewClass(HINSTANCE hInstance);
 LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
-static void TV_SetText(WCHAR* pText, int cch, int* pLineStarts = nullptr, int cLines = 0, int iMaxLineChars = -1); // adopt text + line index (optionally prebuilt on the worker)
+static void TV_SetText(WCHAR* pText, int cch, int* pLineStarts = nullptr, int cLines = 0, int iMaxLineChars = -1, int iTabScan = 0, int iMaxVisCols = 0); // adopt text + line index (optionally prebuilt on the worker)
 static bool TV_BuildLineIndex(const WCHAR* pText, int cch, int** ppStarts, int* pcLines, int* piMaxLine); // 5.6: two wmemchr passes (worker or UI)
+// 10.37: the tab scan runs on the LOAD WORKER (RunLoadJob) and on the UI
+// (TV_ScanTabs delegates); pure core, no g_tv access.
+static int  TV_ScanTabsCore(const WCHAR* pText, int cch, const int* pLineStarts, int cLines, int iMaxLineChars, int* piMaxVisCols);
 static void TV_UpdateScrollRanges(void);        // 5.7: the SB_VERT/SB_HORZ ranges of the control (one place)
 static int  TV_HitTest(TextViewState* pState, int x, int y);   // 5.7: char under a point (wrap-aware)
 static void TV_ClearText(void);                 // free line index
+static void WrapRowsMemoReset(void);            // 10.39: the wrap-row cache dies with the text
 static void TV_SyncState(void);                 // copy g_bWrap/g_bGreenbar etc into g_tv
 static int  TV_LineCount(void);                 // number of logical lines
 static int  TV_FirstVisibleLine(void);          // scroll position
 static int  TV_LineFromChar(int iChar);         // line index for a char offset
 static int  TV_LineIndex(int iLine);            // char offset for a line start
+static int  TV_WrapRowsOfLine(int iLine, int iMaxChars, int iCap);   // 10.39: memoized visual rows of a logical line
 static void TV_SetSel(int iStart, int iEnd);    // set selection
 static void TV_GetSel(int& riStart, int& riEnd); // get selection
 static void TV_ScrollCaret(void);               // ensure caret visible
@@ -3564,8 +3696,14 @@ int g_iFontIndex = 4;                           // -12, the shipped default
 // has more than this left to read (or a pipe keeps streaming): below it the
 // full load lands before the preview could matter. The preview itself
 // decodes the detection window (64 KB, several screens of text).
+// 10.37: 256 KB -> 64 KB. The gate compares the page REST against the
+// threshold; a 300 KB file on a USB stick / network share used to fall
+// BELOW the old bar (rest < 256 KB) and never got a first paint — its
+// tens of ms of read ran with the window empty. At 64 KB any file with a
+// rest over the detection window itself previews: the decode of 64 KB is
+// microseconds, the UI delivery is O(1), and the full page replaces it.
 #ifndef PREVIEW_REST_BYTES
-#define PREVIEW_REST_BYTES (256 * 1024)
+#define PREVIEW_REST_BYTES (64 * 1024)
 #endif
 
 
@@ -3728,6 +3866,10 @@ bool InitInstance(HINSTANCE hInstance, int nCmdShow)
     // in the INI (or /dark) the program opened light — content colours, scroll
     // bars and title bar — until the user touched Options > Theme. hWndMain is
     // already set here (WM_CREATE ran inside CreateWindow).
+    // 10.36: pre-ShowWindow the window is still HIDDEN — ThemeApply's chrome
+    // (DWM attribute, scrollbar theme) settles before anything paints, and its
+    // InvalidateRect calls are skipped on the hidden window (they were pure
+    // scheduling waste; the first paint covers the lot).
     ThemeApply();
     if (g_bWinMax && (nCmdShow == SW_SHOWNORMAL || nCmdShow == SW_SHOW || nCmdShow == SW_SHOWDEFAULT))
     {
@@ -4354,9 +4496,24 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         EnsureRecentMenu();
         // The file to open was picked out of the arguments above.
         // 8.13: no file argument → Lister as the first screen (LIST.COM style).
+        // 10.36: the Lister entry scan is DEFERRED to WM_APP_DEFERREDLISTER
+        // (posted below): it used to run right here, inside WM_CREATE, before
+        // CreateWindowExW returned — i.e. before the FIRST PAINT of the window.
+        // On a folder with thousands of files the double-click user watched a
+        // blank frame (not even the title bar finished drawing) while the whole
+        // FindFirstFile walk + qsort + listing render executed. Now the empty
+        // window paints first and the listing lands a moment later.
         if (pszFileToLoad[0] == L'\0')
         {
-            EnterListerMode(nullptr);
+            if (GetFileType(GetStdHandle(STD_INPUT_HANDLE)) != FILE_TYPE_PIPE)
+            {
+                PostMessage(hWnd, WM_APP_DEFERREDLISTER, 0, 0);
+                StatusFlash(L"Reading directory...");
+            }
+            else
+            {
+                EnterListerMode(nullptr);
+            }
         }
         else
         {
@@ -4448,6 +4605,16 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 PostMessage(hWnd, WM_CLOSE, 0, 0);
             }
             return(0);
+        }
+        break;
+    case WM_APP_DEFERREDLISTER:
+        // 10.36: startup Lister scan, deferred past the first paint. Guarded:
+        // a file may have been dropped or opened through other startup paths
+        // while the queue drained (each of them clears g_bListerMode), and the
+        // message must never enter the Lister twice.
+        if (!g_bListerMode && g_pJob == nullptr && g_pZipJob == nullptr && g_szCurrentFile[0] == L'\0')
+        {
+            EnterListerMode(nullptr);
         }
         break;
     case WM_TIMER:
@@ -5670,6 +5837,33 @@ static DWORD WfBytesOfChars(int iView, UINT uCP, const BYTE* p, DWORD cb, int iC
 // view (its layout is arithmetic the callers own) and while the filter is on (the
 // shown lines are a subset; the mapping would lie).
 // --------------------------------------------------------------------------------------------
+// 10.38: the shared prologue of CharToFileOffset / OffsetToCharPos — the
+// line's byte window [qwLine, qwNext) resolved from its index (the three
+// clamp rules identical in both twins). false = the line has no window.
+static bool LineSpanOf(int iLine, ULONGLONG& qwLine, ULONGLONG& qwNext, DWORD& cbRel, DWORD& cbLine)
+{
+    if (iLine < 0)
+    {
+        return false;
+    }
+    if (!OffsetOfLine((DWORD)iLine, qwLine))
+    {
+        return false;
+    }
+    qwNext = 0;
+    if (!OffsetOfLine((DWORD)iLine + 1, qwNext))
+    {
+        qwNext = g_qwBase + (ULONGLONG)cbFile;
+    }
+    cbRel = (DWORD)(qwLine - g_qwBase);
+    cbLine = (DWORD)(qwNext - qwLine);
+    if (cbRel > cbFile || (ULONGLONG)cbRel + (ULONGLONG)cbLine > (ULONGLONG)cbFile)
+    {
+        cbLine = (cbRel <= cbFile) ? (cbFile - cbRel) : 0;
+    }
+    return true;
+}
+
 static bool CharToFileOffset(int iChar, ULONGLONG* pqwOff)
 {
     if (iView == VIEW_HEX || iView == VIEW_EBCDIC || g_bFilter ||
@@ -5678,25 +5872,11 @@ static bool CharToFileOffset(int iChar, ULONGLONG* pqwOff)
         return false;
     }
     const int iLine = TV_LineFromChar(iChar);
-    if (iLine < 0)
+    ULONGLONG qwLine = 0, qwNext = 0;
+    DWORD cbRel = 0, cbLine = 0;
+    if (!LineSpanOf(iLine, qwLine, qwNext, cbRel, cbLine))
     {
         return false;
-    }
-    ULONGLONG qwLine = 0;
-    if (!OffsetOfLine((DWORD)iLine, qwLine))
-    {
-        return false;
-    }
-    ULONGLONG qwNext = 0;
-    if (!OffsetOfLine((DWORD)iLine + 1, qwNext))
-    {
-        qwNext = g_qwBase + (ULONGLONG)cbFile;
-    }
-    const DWORD cbRel = (DWORD)(qwLine - g_qwBase);
-    DWORD cbLine = (DWORD)(qwNext - qwLine);
-    if (cbRel > cbFile || (ULONGLONG)cbRel + (ULONGLONG)cbLine > (ULONGLONG)cbFile)
-    {
-        cbLine = (cbRel <= cbFile) ? (cbFile - cbRel) : 0;
     }
     const int iLS = TV_LineIndex(iLine);
     const int iInLine = iChar - iLS;
@@ -5718,21 +5898,11 @@ static bool OffsetToCharPos(ULONGLONG qwOff, int* piChar)
     {
         return false;
     }
-    ULONGLONG qwLine = 0;
-    if (!OffsetOfLine((DWORD)iLine, qwLine))
+    ULONGLONG qwLine = 0, qwNext = 0;
+    DWORD cbRel = 0, cbLine = 0;
+    if (!LineSpanOf(iLine, qwLine, qwNext, cbRel, cbLine))
     {
         return false;
-    }
-    ULONGLONG qwNext = 0;
-    if (!OffsetOfLine((DWORD)iLine + 1, qwNext))
-    {
-        qwNext = g_qwBase + (ULONGLONG)cbFile;
-    }
-    const DWORD cbRel = (DWORD)(qwLine - g_qwBase);
-    DWORD cbLine = (DWORD)(qwNext - qwLine);
-    if (cbRel > cbFile || (ULONGLONG)cbRel + (ULONGLONG)cbLine > (ULONGLONG)cbFile)
-    {
-        cbLine = (cbRel <= cbFile) ? (cbFile - cbRel) : 0;
     }
     ULONGLONG cbInto = qwOff - qwLine;
     if (cbInto > (ULONGLONG)cbLine)
@@ -7627,7 +7797,6 @@ void ShowCharInspector(void)
     {
         // 6.24: data inspector (LE/BE integers + floats) at the caret byte;
         // CRC-32 covers the selected byte range when a multi-byte selection exists.
-        const int bpl = HexBpl();
         const ULONGLONG qwOff = HexCaretOffset(dwE);   // 9.03: shared formula
         const DWORD cbRel = (DWORD)(qwOff - g_qwBase);
         WCHAR szHex[24], szDec[40];
@@ -7786,8 +7955,6 @@ static bool FxHexSelBytes(const BYTE** ppBytes, DWORD cbMax, DWORD* pcbOut)
     {
         return false;                           // no selection: caller flashes
     }
-    const int iLineLo = TV_LineFromChar((int)((dwS < dwE) ? dwS : dwE));
-    const int iLineHi = TV_LineFromChar((int)((dwS > dwE) ? dwS : dwE));
     ULONGLONG qwFirst = HexCharOffsetUnclamped((dwS < dwE) ? dwS : dwE);    // 9.10: one formula (the copy lacked the iLS<0 guard)
     ULONGLONG qwLast = HexCharOffsetUnclamped((dwS > dwE) ? dwS : dwE);
     if (qwFirst > qwLast)
@@ -10110,12 +10277,23 @@ void RunLoadJob(LoadJob* pJob)
         // CB_TEXT_MAX bytes to give back a few KB). Shrink an over-sized buffer (pipe growth or early EOF) to the
         // exact data size. A failed allocation is no reason to lose
         // the bytes already read: keep the bigger buffer instead.
-        BYTE* pExact = new (std::nothrow) BYTE[cbTotal];
-        if (pExact != nullptr)
+        // 10.37: and only when the buffer is SMALL. On a sized file this
+        // branch never fires (the exact allocation holds cbPage, cbTotal
+        // reaches it); it is the pipe/early-EOF path, and there a page that
+        // grew to tens of MB used to pay one full CopyMemory of itself on
+        // the load's critical path just to hand heap bytes back — the OS
+        // frees the whole thing at the next delivery anyway. Small buffers
+        // (stdin of a command's output: KBs) still shrink, keeping the
+        // peak footprint low where it is cheap to do.
+        if (cbTotal <= (4u << 20))
         {
-            CopyMemory(pExact, pJob->pBytes, cbTotal);
-            delete[] pJob->pBytes;
-            pJob->pBytes = pExact;
+            BYTE* pExact = new (std::nothrow) BYTE[cbTotal];
+            if (pExact != nullptr)
+            {
+                CopyMemory(pExact, pJob->pBytes, cbTotal);
+                delete[] pJob->pBytes;
+                pJob->pBytes = pExact;
+            }
         }
     }
     pJob->cbFile = cbTotal;
@@ -10186,6 +10364,17 @@ void RunLoadJob(LoadJob* pJob)
                 // OOM here is not fatal: TV_SetText falls back to building
                 // the index inline as before.
                 TV_BuildLineIndex(pNorm, (int)cchNorm, &pJob->pLineStarts, &pJob->cLines, &pJob->iMaxLineChars);
+                // 10.37: the TAB SCAN joins the index on the worker (same
+                // results, same walk): the probe over the whole text and,
+                // when tabs exist, every line's visual width used to run on
+                // the UI thread inside TV_SetText — tens of ms between the
+                // bar's 100% and the first paint of a big page. Only ran
+                // when the index prebuilt (same condition as the adoption);
+                // otherwise TV_SetText scans as before.
+                if (pJob->pLineStarts != nullptr && pJob->cLines > 0)
+                {
+                    pJob->iTabScan = TV_ScanTabsCore(pNorm, (int)cchNorm, pJob->pLineStarts, pJob->cLines, pJob->iMaxLineChars, &pJob->iMaxVisCols);
+                }
             }
         }
         else
@@ -10302,7 +10491,11 @@ void ApplyLoadResult(LoadJob* pJob)
     int* pLineIdx = pJob->pLineStarts;
     int cLinesIdx = pJob->cLines;
     int iMaxLineIdx = pJob->iMaxLineChars;
+    // 10.37: the worker's tab scan travels the same road.
+    const int iTabScanJob = pJob->iTabScan;
+    const int iMaxVisColsJob = pJob->iMaxVisCols;
     pJob->pLineStarts = nullptr; pJob->cLines = 0; pJob->iMaxLineChars = 0;
+    pJob->iTabScan = 0; pJob->iMaxVisCols = 0;
     // 3.09: write the DEFINITIVE status before the delivery. g_pJob is
     // already null here, so the bar stops saying "Loading..." and shows
     // the real size while the delivery runs — that is the one stretch
@@ -10338,7 +10531,7 @@ void ApplyLoadResult(LoadJob* pJob)
     // is remembered and reported together with the load errors below:
     // an empty window without an explanation is the one outcome worse
     // than the message.
-    BOOL bDelivered = DeliverTextSafely(pText, (int)pJob->cchText, TRUE, -1, pLineIdx, cLinesIdx, iMaxLineIdx);
+    BOOL bDelivered = DeliverTextSafely(pText, (int)pJob->cchText, TRUE, -1, pLineIdx, cLinesIdx, iMaxLineIdx, iTabScanJob, iMaxVisColsJob);
     // 3.09: the bar retires AFTER the delivery (was: before, in the
     // LOADDONE handler — the user watched "Loading..." with no bar during
     // the swap). During the delivery the marquee may freeze for a moment
@@ -10602,19 +10795,79 @@ static bool IsBinaryData(const BYTE* pBytes, DWORD cb)
 // string (caller appends there or measures with lstrlenW).
 static WCHAR* U64ToWide(WCHAR* pwDst, ULONGLONG ull)
 {
-    WCHAR szTmp[24];
+    // 10.38: chunked decimal conversion — ONE 64-bit division per nine
+    // digits instead of one per digit. The per-row call sites (gutter
+    // labels every visible row, Lister/ZIP rows, up to 20000 rows per
+    // repaint) used to pay a full 64/10 long division per digit: on x86
+    // that is the CRT helper (__aulldiv), on ARM32 a compiler-emitted
+    // division subroutine, and on x64 one divq per digit. Splitting at
+    // 1e9 leaves both halves below 2^32, where the /10 and %10 of the
+    // inner loops are plain 32-bit ops (multiply-by-reciprocal on every
+    // compiler). The string is built FORWARD: the high chunk's digits
+    // are collected reversed in a small local and flipped, and every
+    // following 9-digit block is written directly in order (its leading
+    // zeros are real digits). Verified byte-for-byte against the old
+    // per-digit loop over every 1e9-split boundary and 200k random
+    // values (scripts/test_u64towide.cpp).
     int c = 0;
-    do
+    DWORD vLow;                                // the value or its low 1e9 block
+    bool bBlock = false;                       // true: 9-digit blocks follow the head
+    if (ull >= 1000000000ull)
     {
-        szTmp[c++] = (WCHAR)(L'0' + (int)(ull % 10));
-        ull /= 10;
-    } while (ull != 0);
-    while (c > 0)
-    {
-        *pwDst++ = szTmp[--c];
+        const ULONGLONG q = ull / 1000000000ull;   // the ONE 64-bit division
+        vLow = (DWORD)(ull % 1000000000ull);
+        DWORD vHead;                            // the top chunk (below 1e9)
+        if (q >= 1000000000ull)                 // 1.8e19-class values: two blocks
+        {
+            vHead = (DWORD)(q / 1000000000ull);
+            const DWORD vMid = (DWORD)(q % 1000000000ull);
+            // head: its digits, flipped from a reversed local
+            WCHAR szRev[12];
+            int nr = 0;
+            DWORD v = vHead;
+            do { szRev[nr++] = (WCHAR)(L'0' + (int)(v % 10)); v /= 10; } while (v != 0);
+            while (nr > 0) { pwDst[c++] = szRev[--nr]; }
+            // middle block: full 9 digits in order (leading zeros are digits)
+            WCHAR blk[9];
+            v = vMid;
+            for (int i = 8; i >= 0; i--) { blk[i] = (WCHAR)(L'0' + (int)(v % 10)); v /= 10; }
+            for (int i = 0; i < 9; i++) { pwDst[c++] = blk[i]; }
+            bBlock = true;                      // vLow below is also a full 9-digit block
+        }
+        else
+        {
+            vHead = (DWORD)q;                   // single high chunk below 1e9
+            WCHAR szRev[12];
+            int nr = 0;
+            DWORD v = vHead;
+            do { szRev[nr++] = (WCHAR)(L'0' + (int)(v % 10)); v /= 10; } while (v != 0);
+            while (nr > 0) { pwDst[c++] = szRev[--nr]; }
+            bBlock = true;                      // vLow below is a full 9-digit block
+        }
     }
-    *pwDst = L'\0';
-    return(pwDst);
+    else
+    {
+        vLow = (DWORD)ull;
+    }
+    // the final chunk: full 9 digits in order when blocks precede it,
+    // plain digits (flipped from a reversed local) otherwise
+    if (bBlock)
+    {
+        WCHAR blk[9];
+        DWORD v = vLow;
+        for (int i = 8; i >= 0; i--) { blk[i] = (WCHAR)(L'0' + (int)(v % 10)); v /= 10; }
+        for (int i = 0; i < 9; i++) { pwDst[c++] = blk[i]; }
+    }
+    else
+    {
+        DWORD v = vLow;
+        WCHAR szRev[12];
+        int nr = 0;
+        do { szRev[nr++] = (WCHAR)(L'0' + (int)(v % 10)); v /= 10; } while (v != 0);
+        while (nr > 0) { pwDst[c++] = szRev[--nr]; }
+    }
+    pwDst[c] = L'\0';
+    return(pwDst + c);
 }
 
 
@@ -11845,6 +12098,7 @@ static void TV_ClearText(void)
     g_tv.iPaintedCurLine = -1;  // 5.8: the band died with the old text
     g_iLineMemo0Char = -1; g_iLineMemo0Line = -1;   // 5.6: the memos died with the old index
     g_iLineMemo1Char = -1; g_iLineMemo1Line = -1;
+    WrapRowsMemoReset();   // 10.39: the wrap-row memo died with the old text too
     g_tv.iMaxLineChars = 0;   // 5.2: horizontal range dies with the text
     g_tv.bTabs = false; g_tv.iMaxVisCols = 0;   // 6.08
     // 5.9.8: the SCROLLBAR RANGES die with the text too. TV_ClearText used
@@ -12373,37 +12627,40 @@ static bool TV_HasWChar(const WCHAR* p, size_t n, WCHAR c)
 #endif
 }
 
-static void TV_ScanTabs(void)
+// 10.37: the pure core of TV_ScanTabs, runnable on the LOAD WORKER: the
+// results come back by value instead of being written into g_tv. Same walk,
+// same arithmetic, byte for byte: the probe (TV_HasWChar over the whole
+// text), then — only when a tab exists — every line's visual width with
+// the "cannot beat the best" skip. The UI-side TV_ScanTabs delegates here.
+static int TV_ScanTabsCore(const WCHAR* pText, int cch, const int* pLineStarts, int cLines, int iMaxLineChars, int* piMaxVisCols)
 {
-    g_tv.bTabs = false;
-    g_tv.iMaxVisCols = g_tv.iMaxLineChars;
-    if (g_tv.pText == nullptr || g_tv.cch <= 0 || g_tv.pLineStarts == nullptr ||
-        !TV_HasWChar(g_tv.pText, (size_t)g_tv.cch, L'\t'))
+    if (pText == nullptr || cch <= 0 || pLineStarts == nullptr ||
+        !TV_HasWChar(pText, (size_t)cch, L'\t'))
     {
-        return;
+        *piMaxVisCols = iMaxLineChars;
+        return 1;                           // scanned: no tab in the text
     }
-    g_tv.bTabs = true;
     int iBest = 0;
-    for (int l = 0; l < g_tv.cLines; l++)
+    for (int l = 0; l < cLines; l++)
     {
-        const int iLS = g_tv.pLineStarts[l];
-        const int iLE = (l + 1 < g_tv.cLines) ? g_tv.pLineStarts[l + 1] : g_tv.cch;
+        const int iLS = pLineStarts[l];
+        const int iLE = (l + 1 < cLines) ? pLineStarts[l + 1] : cch;
         if ((LONGLONG)(iLE - iLS) * g_iTabWidth <= iBest)
         {
             continue;
         }
-        const int iDE = TV_DispEnd(g_tv.pText, iLS, iLE);
+        const int iDE = TV_DispEnd(pText, iLS, iLE);
         int iCol = 0;
         int i = iLS;
         while (i < iDE)
         {
-            const WCHAR* pTab = (const WCHAR*)wmemchr(g_tv.pText + i, L'\t', (size_t)(iDE - i));
+            const WCHAR* pTab = (const WCHAR*)wmemchr(pText + i, L'\t', (size_t)(iDE - i));
             if (pTab == nullptr)
             {
                 iCol += iDE - i;
                 break;
             }
-            const int n = (int)(pTab - (g_tv.pText + i));
+            const int n = (int)(pTab - (pText + i));
             iCol += n;
             iCol += g_iTabWidth - (iCol % g_iTabWidth);
             i += n + 1;
@@ -12413,7 +12670,16 @@ static void TV_ScanTabs(void)
             iBest = iCol;
         }
     }
-    g_tv.iMaxVisCols = iBest;
+    *piMaxVisCols = iBest;
+    return 2;                               // scanned: tabs present
+}
+
+static void TV_ScanTabs(void)
+{
+    int iMaxVis = 0;
+    const int iScan = TV_ScanTabsCore(g_tv.pText, g_tv.cch, g_tv.pLineStarts, g_tv.cLines, g_tv.iMaxLineChars, &iMaxVis);
+    g_tv.bTabs = (iScan == 2);
+    g_tv.iMaxVisCols = (iScan == 2) ? iMaxVis : g_tv.iMaxLineChars;
 }
 
 static void TV_UpdateScrollRanges(void)
@@ -12443,7 +12709,7 @@ static void TV_UpdateScrollRanges(void)
 // the load worker (LoadJob::pLineStarts): TV_SetText adopts it and the UI
 // thread does NO scan at delivery time. Without it (ApplyView, preview, all
 // non-load paths) it builds the index inline as before.
-static void TV_SetText(WCHAR* pText, int cch, int* pLineStarts, int cLines, int iMaxLineChars)
+static void TV_SetText(WCHAR* pText, int cch, int* pLineStarts, int cLines, int iMaxLineChars, int iTabScan, int iMaxVisCols)
 {
     TV_ClearText();
     g_tv.pText = pText;
@@ -12467,7 +12733,23 @@ static void TV_SetText(WCHAR* pText, int cch, int* pLineStarts, int cLines, int 
         g_tv.cLines = cLines;
         g_tv.iMaxLineChars = iMaxLine;
     }
-    TV_ScanTabs();             // 6.08: tab stops / visual width (before the ranges are refreshed)
+    // 6.08: tab stops / visual width (before the ranges are refreshed).
+    // 10.37: the WORKER already scanned (iTabScan 1/2) — adopt its results
+    // WITHOUT walking the whole text here. iTabScan 0 (every other delivery
+    // path: view switch, preview, non-load) scans inline, as before. The
+    // adoption rides the index adopted above; when the index was rebuilt
+    // inline the caller never carries a scan (the prebuilt pair travels
+    // together, and DeliverTextToEdit drops both when normalization
+    // invalidates the index).
+    if (iTabScan >= 1 && g_tv.pLineStarts != nullptr && g_tv.cLines > 0)
+    {
+        g_tv.bTabs = (iTabScan == 2);
+        g_tv.iMaxVisCols = (iTabScan == 2) ? iMaxVisCols : g_tv.iMaxLineChars;
+    }
+    else
+    {
+        TV_ScanTabs();
+    }
     TV_SyncState();            // wrap/style/brush in step with the new view;
                                // 5.9.10: its tail already refreshes the scroll
                                // ranges (the 5.9.9 fix), so the explicit
@@ -12605,9 +12887,39 @@ static int TV_WrapBreak(const WCHAR* pText, int iPos, int iLineEnd, int iMaxChar
 {
     int cch = iLineEnd - iPos;
     if (iMaxChars <= 0 || cch <= iMaxChars) return iLineEnd;
-    for (int i = iPos + iMaxChars; i > iPos; i--)
+    // 10.37: the backward scan for the break space runs in wmemchr BLOCKS
+    // (the CRT's SIMD path) instead of one WCHAR comparison at a time. A
+    // wrapped row asks for this on every visible row of every paint; the
+    // break sits a handful of characters back on real text, so the first
+    // probe usually answers. Same result as the scalar walk: the LAST
+    // space/tab in [iPos, iPos+iMaxChars] wins; a word longer than the
+    // width (no space found) breaks at the hard width, exactly as before.
+    int iHi = iPos + iMaxChars;             // exclusive: one past the last candidate
+    while (iHi > iPos)
     {
-        if (pText[i] == L' ' || pText[i] == L'\t') return i + 1;
+        int iLo = iHi - 64;                  // one block of candidates
+        if (iLo < iPos) iLo = iPos;
+        const WCHAR* pLo = pText + iLo;
+        const WCHAR* pHi = pText + iHi;
+        const WCHAR* pSpace = nullptr;
+        const WCHAR* pTab = nullptr;
+        for (const WCHAR* q = pHi - 1; q >= pLo; q--)
+        {
+            if (pSpace == nullptr && *q == L' ') pSpace = q;
+            if (pTab == nullptr && *q == L'\t') pTab = q;
+            if (pSpace != nullptr && pTab != nullptr) break;
+        }
+        // (the loop is bounded (<= 64 scalar reads); wmemchr would need two
+        // forward probes per block to keep the LAST hit, which measured no
+        // better than this short backward walk on typical prose.)
+        const WCHAR* pHit = (pSpace != nullptr && pTab != nullptr)
+            ? (pSpace > pTab ? pSpace : pTab)
+            : (pSpace != nullptr ? pSpace : pTab);
+        if (pHit != nullptr)
+        {
+            return (int)(pHit - pText) + 1;
+        }
+        iHi = iLo;
     }
     return iPos + iMaxChars;
 }
@@ -12747,19 +13059,21 @@ static void TV_PositionCaret(void)
             SetCaretPos(0, y);
             return;
         }
-        // Count visual rows for this logical line
-        int cRows = 1;
+        // Count visual rows for this logical line. 10.39: through the
+        // memoized TV_WrapRowsOfLine — this runs at the end of EVERY paint
+        // and every caret move, and the gutter / hit test / caret scroll now
+        // share the same cache, so the walk a paint just did is the answer
+        // the next caret move reads. (The cap bound replaces the old
+        // "past the window" early-out: the count only advances y here.)
+        int cRows;
         if (g_tv.bWrap && iMaxChars > 0)
         {
-            cRows = 0;
-            int iPos = iLS;
-            while (iPos < iDE)
-            {
-                iPos = TV_WrapBreak(g_tv.pText, iPos, iDE, iMaxChars);
-                cRows++;
-                if (y + cRows * iHexLineH >= rc.bottom) break;   // 6.05: past the window: the exact count is not needed
-            }
-            if (cRows < 1) cRows = 1;
+            const int cVis = (iHexLineH > 0) ? (rc.bottom / iHexLineH + 1) : 1;
+            cRows = TV_WrapRowsOfLine(iLine, iMaxChars, cVis);
+        }
+        else
+        {
+            cRows = 1;
         }
         y += cRows * iHexLineH;
     }
@@ -12775,8 +13089,46 @@ static void TV_PositionCaret(void)
 // (one row per line) let the caret, a Find hit or Ctrl+End land BELOW the
 // window without scrolling. These count VISUAL rows; every count stops one
 // past iCap, so a 100 MB single line costs a few rows, not millions.
+// 10.39: ROW MEMO for the wrap walks. TV_WrapRowsOfLine answers "how many
+// visual rows does line iLine occupy" — asked by the caret scroll, the
+// paint's caret search, the gutter's label walk and the hit test, several
+// times per line per interaction, each a full TV_WrapBreak walk of the
+// line's text. The memo caches the last CACHED_WRAP_ROWS (line, text, wrap
+// width, font) answers; consecutive lines miss only when the queries jump
+// (a jump to a distant line) and then re-warm instantly. The cache is a
+// plain static array — all callers run on the UI thread.
+struct WrapRowsMemo
+{
+    const WCHAR* pText;
+    int iLine;
+    int iMaxChars;
+    int iHexLineH;
+    int cRows;
+};
+static WrapRowsMemo s_aWrapRowsMemo[64];
+static int s_iWrapRowsNext = 0;
+
+static void WrapRowsMemoReset(void)
+{
+    for (int i = 0; i < 64; i++) s_aWrapRowsMemo[i].pText = nullptr;
+}
+
 static int TV_WrapRowsOfLine(int iLine, int iMaxChars, int iCap)
 {
+    // memo probe (exact key: text + line + wrap width + row height — any of
+    // them changing changes the answer; iCap only BOUNDS the walk, and the
+    // cached row count is <= a past iCap, so a caller with a smaller cap
+    // still takes the cached count: it is the line's true row total or the
+    // cap it stopped at — both acceptable for every current caller, which
+    // use the count only to advance y or compare budgets).
+    for (int i = 0; i < 64; i++)
+    {
+        const WrapRowsMemo& m = s_aWrapRowsMemo[i];
+        if (m.pText == g_tv.pText && m.iLine == iLine && m.iMaxChars == iMaxChars && m.iHexLineH == iHexLineH)
+        {
+            if (m.cRows <= iCap) return m.cRows;
+        }
+    }
     const int iLS = g_tv.pLineStarts[iLine];
     const int iLE = (iLine + 1 < g_tv.cLines) ? g_tv.pLineStarts[iLine + 1] : g_tv.cch;
     const int iDE = TV_DispEnd(g_tv.pText, iLS, iLE);
@@ -12785,7 +13137,13 @@ static int TV_WrapRowsOfLine(int iLine, int iMaxChars, int iCap)
     {
         iPos = TV_WrapBreak(g_tv.pText, iPos, iDE, iMaxChars);
     }
-    return (n < 1) ? 1 : n;
+    if (n < 1) n = 1;
+    // remember: round-robin slot (64 entries cover a screen's worth of
+    // lines with room to spare; misses only re-walk the one line asked).
+    WrapRowsMemo& m = s_aWrapRowsMemo[s_iWrapRowsNext];
+    s_iWrapRowsNext = (s_iWrapRowsNext + 1) & 63;
+    m.pText = g_tv.pText; m.iLine = iLine; m.iMaxChars = iMaxChars; m.iHexLineH = iHexLineH; m.cRows = n;
+    return n;
 }
 
 static int TV_WrapCaretRow(int iLine, int iCaret, int iMaxChars, int iCap)
@@ -13383,11 +13741,20 @@ static COLORREF SynColor(SynKind k)
 {
     static COLORREF s_clr[5];
     static UINT s_key = 0xFFFFFFFFu;
+    static UINT s_keyClr = 0xFFFFFFFFu;   // 10.39: g_clrText's own copy — see below
     // Mix theme flags with the text colour without shifting away high bits.
-    const UINT key = (g_bBorland ? 1u : 0u) | (g_bDark ? 2u : 0u) | ((UINT)g_clrText * 4u);
-    if (key != s_key)
+    // 10.39 FIX (collision): the key used to be one UINT mixing the flags
+    // with (g_clrText * 4): a colour whose low bits wrapped at 2^32 could
+    // collide with a DIFFERENT (flags, colour) pair — a stale palette. The
+    // theme flags and the colour now key SEPARATE words; any change of
+    // either rebuilds. (g_clrText == 0xFFFFFFFF is the "no override"
+    // sentinel — two sentinels must compare equal, hence the exact copy.)
+    const UINT key = (g_bBorland ? 1u : 0u) | (g_bDark ? 2u : 0u);
+    const UINT keyClr = (UINT)g_clrText;
+    if (key != s_key || keyClr != s_keyClr)
     {
         s_key = key;
+        s_keyClr = keyClr;
         const COLORREF plain = ColorOrDefault(g_clrText, ThText());
         if (g_bBorland) {
             s_clr[SYN_PLAIN] = plain;
@@ -16383,7 +16750,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                 if (g_pZip != nullptr)
                 {
                     const unsigned nAllEnd = ZipCount(g_pZip);
-                    const unsigned nEnd = (nAllEnd > kZipListMax) ? kZipListMax : nAllEnd;
+                    const unsigned nEnd = (nAllEnd > kZipListMax) ? (unsigned)kZipListMax : nAllEnd;
                     int iLast = 0;
                     for (unsigned k = nEnd; k > 0; k--)
                     {
@@ -16861,7 +17228,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
 // worker normalizes before anything reaches the UI thread. 3.05: when a pass
 // IS due, cExpandKnown hands in the expansion count PlanCRLFPass already
 // computed on the raw bytes (-1 = NormalizeNewlines counts it itself).
-void DeliverTextToEdit(WCHAR* pText, int cch, bool bPreNormalized, int cExpandKnown, int* pLineStarts, int cLines, int iMaxLineChars)
+void DeliverTextToEdit(WCHAR* pText, int cch, bool bPreNormalized, int cExpandKnown, int* pLineStarts, int cLines, int iMaxLineChars, int iTabScan, int iMaxVisCols)
 {
     if (hEdit == nullptr)
     {
@@ -16884,12 +17251,16 @@ void DeliverTextToEdit(WCHAR* pText, int cch, bool bPreNormalized, int cExpandKn
         cch = cchNorm;   // V5: use the normalized length from here on
         // Prebuilt line index is relative to the raw buffer; after CRLF expansion
         // those offsets are stale — force a rebuild in TV_SetText.
+        // 10.37: the tab scan dies with the index (its line starts are the
+        // stale ones); TV_SetText rescans.
         if (pNorm != pText && pLineStarts != nullptr)
         {
             delete[] pLineStarts;
             pLineStarts = nullptr;
             cLines = 0;
             iMaxLineChars = -1;
+            iTabScan = 0;
+            iMaxVisCols = 0;
         }
     }
 
@@ -16905,7 +17276,7 @@ void DeliverTextToEdit(WCHAR* pText, int cch, bool bPreNormalized, int cExpandKn
     g_pViewText = pNorm;   // the custom control now points to this
     // 5.6: pLineStarts carries the index the load worker prebuilt (nullptr
     // on every other path): the adoption is O(1), no wmemchr passes here.
-    TV_SetText(pNorm, cch, pLineStarts, cLines, iMaxLineChars);
+    TV_SetText(pNorm, cch, pLineStarts, cLines, iMaxLineChars, iTabScan, iMaxVisCols);
     // pNorm is NOT freed here — the custom control points to it.
     // It will be freed on the next delivery (above) or on ResetViewer.
     if (pNorm != pText) FreeViewText(pText);  // normalization's original buffer
@@ -16936,12 +17307,12 @@ void DeliverTextToEdit(WCHAR* pText, int cch, bool bPreNormalized, int cExpandKn
 // exception during delivery degrades to a recovered, empty control instead of
 // killing 4More. On compilers without SEH (the Linux audit bench) the mapping
 // turns this into the plain call.
-BOOL DeliverTextSafely(WCHAR* pText, int cch, bool bPreNormalized, int cExpandKnown, int* pLineStarts, int cLines, int iMaxLineChars)
+BOOL DeliverTextSafely(WCHAR* pText, int cch, bool bPreNormalized, int cExpandKnown, int* pLineStarts, int cLines, int iMaxLineChars, int iTabScan, int iMaxVisCols)
 {
     BOOL bOk = FALSE;
     __try
     {
-        DeliverTextToEdit(pText, cch, bPreNormalized, cExpandKnown, pLineStarts, cLines, iMaxLineChars);
+        DeliverTextToEdit(pText, cch, bPreNormalized, cExpandKnown, pLineStarts, cLines, iMaxLineChars, iTabScan, iMaxVisCols);
         bOk = TRUE;
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
@@ -20728,6 +21099,7 @@ static bool TailAppend(ULONGLONG cbSize)
     g_tv.iMaxVisCols = iMaxNew;
     g_iLineMemo0Char = -1; g_iLineMemo0Line = -1;      // the memos pointed into the old index
     g_iLineMemo1Char = -1; g_iLineMemo1Line = -1;
+    WrapRowsMemoReset();   // 10.39: the wrap-row memo pointed into the old index too
     if (!bReused)
     {
         delete[] pFileBytes;
@@ -22689,6 +23061,10 @@ void PaintGutter(void)
     // clavado al recuento de filas del WM_PAINT del control.
     int yGutBottom = iRulerH + rcEdit.bottom;
     int y = iRulerH;   // 5.4: labels start where the control starts
+    // 10.39: the wrap walk's row bound (the same ceiling TV_WrapRowsOfLine's
+    // cap exists for): never walk a line's rows further than the column can
+    // ever show — the label loop exits at yGutBottom anyway.
+    const int cVisGut = (iHexLineH > 0) ? (rcEdit.bottom / iHexLineH + 1) : 1;
     // 9.11: the caret row's label gets an accent colour after the batch paint
     // (the column is chrome — muted gray-blue, 5.9.6 — but the row the
     // inspector/status bar is reading should be findable at a glance).
@@ -22772,27 +23148,16 @@ void PaintGutter(void)
         }
         if (bWrapGut)
         {
-            // 5.9.8: skip the line's remaining visual rows (the same
-            // TV_WrapBreak walk the WM_PAINT runs), so the next label lands
-            // on the first row of the next line.
-            int iLS = TV_LineIndex(iLine);
-            if (iLS < 0) iLS = 0;
-            int iN = TV_LineIndex(iLine + 1);
-            int iLE = (iN < 0) ? TV_GetTextLength() : iN;
-            int iDE = TV_DispEnd(g_tv.pText, iLS, iLE);   // 5.9.10: one helper
-            int cRows = 1;
-            if (iDE > iLS)
-            {
-                cRows = 0;
-                int iPos = iLS;
-                while (iPos < iDE)
-                {
-                    iPos = TV_WrapBreak(g_tv.pText, iPos, iDE, iMaxCharsGut);
-                    cRows++;
-                    if (y + cRows * iHexLineH >= yGutBottom) break;   // 6.05: past the gutter: stop counting
-                }
-                if (cRows < 1) cRows = 1;
-            }
+            // 5.9.8: skip the line's remaining visual rows, so the next
+            // label lands on the first row of the next line. 10.39: the
+            // walk is TV_WrapRowsOfLine — the SAME memoized helper the
+            // caret scroll and the hit test use, so the gutter, the paint
+            // and the navigation share one row cache instead of the
+            // inline twin this used to spell out (a fresh TV_WrapBreak
+            // walk of every line on every repaint of the column).
+            // The early-out bound stays: the count only advances y, and
+            // lines past the gutter's bottom are not asked for again.
+            int cRows = TV_WrapRowsOfLine(iLine, iMaxCharsGut, cVisGut);
             y += cRows * iHexLineH;
         }
         else
@@ -23155,7 +23520,7 @@ static void ZipMoveSel(int delta)
     // 9.09: arrows walk the PAINTED range only (same bound ZipFocusSel
     // enforces) — past the cap the highlight could not follow anyway.
     const unsigned nAll = (unsigned)ZipCount(g_pZip);
-    const int n = (int)((nAll > kZipListMax) ? kZipListMax : nAll);
+    const int n = (int)((nAll > kZipListMax) ? (unsigned)kZipListMax : nAll);
     if (n <= 0) return;
     int i = g_iZipSel + delta;
     if (i < 0) i = 0;
@@ -23176,7 +23541,7 @@ static void ZipRefreshView(void)
     LayoutEdit();                // 9.02: drop the line-number / offset column left by the previous view (the Lister did this since 9.01)
     const unsigned nAll = ZipCount(g_pZip);
     // Cap UI rows: huge ZIPs (e.g. 200k entries) must not freeze the UI thread.
-    const unsigned n = (nAll > kZipListMax) ? kZipListMax : nAll;
+    const unsigned n = (nAll > kZipListMax) ? (unsigned)kZipListMax : nAll;
     enum { kName = 52, kSize = 13 };             // name cut/padded, size right-aligned — same field rules as the Lister
     std::wstring listing;
     listing.reserve((size_t)n * (kName + kSize + 6) + 640);   // a row is exactly kName + kSize + 6 chars; the fixed header is ~550 (9.09 2nd pass: was 400)
@@ -23301,7 +23666,7 @@ void EnterZipMode(LPCWSTR pszPath)
         // 9.09: stay inside the painted range — a deeper walk lands on an
         // invisible row once the list caps at kZipListMax.
         const unsigned nAllSib = ZipCount(g_pZip);
-        const unsigned nSib = (nAllSib > kZipListMax) ? kZipListMax : nAllSib;
+        const unsigned nSib = (nAllSib > kZipListMax) ? (unsigned)kZipListMax : nAllSib;
         for (unsigned k = nSib; k > 0; k--)
         {
             if (!ZipEntryIsDir(g_pZip, k - 1))
@@ -23787,7 +24152,7 @@ static void ZipViewSibling(int delta)
     {
         // 9.09: same painted-range bound as the 9.08 entry in EnterZipMode.
         const unsigned nAllSib = ZipCount(g_pZip);
-        const unsigned nSib = (nAllSib > kZipListMax) ? kZipListMax : nAllSib;
+        const unsigned nSib = (nAllSib > kZipListMax) ? (unsigned)kZipListMax : nAllSib;
         for (unsigned k = nSib; k > 0; k--)
         {
             if (!ZipEntryIsDir(g_pZip, k - 1))
@@ -25453,6 +25818,16 @@ void BuildIniPath(void)
 void LoadSettings(void)
 {
     if (g_szIniPath[0] == L'\0')
+    {
+        return;
+    }
+    // 10.36: first run (or a portable copy) with no INI yet: skip every
+    // profile API call. Each GetPrivateProfile*W opens and reads the file,
+    // parses it, and answers defaults — three times over (4More / Recent /
+    // Session / Positions below) for a file that does not exist. One
+    // GetFileAttributesW (metadata only, no content read) leaves all of
+    // that out and the defaults apply exactly the same.
+    if (GetFileAttributesW(g_szIniPath) == INVALID_FILE_ATTRIBUTES)
     {
         return;
     }

@@ -742,13 +742,6 @@ void ZipEntryStat(ZipArc* z, unsigned i, char* buf, unsigned cchBuf, int* pIsDir
     if (pSize) *pSize = e->size;
 }
 
-unsigned ZipEntryName(ZipArc* z, unsigned i, char* buf, unsigned cchBuf)
-{
-    if (buf == NULL || cchBuf == 0) return 0;
-    ZipEntryStat(z, i, buf, cchBuf, NULL, NULL);
-    return (unsigned)strlen(buf);
-}
-
 int ZipEntryIsDir(ZipArc* z, unsigned i)
 {
     if (z == NULL) return 0;

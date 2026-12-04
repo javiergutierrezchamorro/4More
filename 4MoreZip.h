@@ -21,9 +21,6 @@ void    ZipClose(ZipArc* z);
 
 unsigned ZipCount(ZipArc* z);
 
-// UTF-8 entry name into buf (always NUL-terminated). Returns length without NUL.
-unsigned ZipEntryName(ZipArc* z, unsigned i, char* buf, unsigned cchBuf);
-
 // One central-directory / tar-header parse for everything a list row needs
 // (UTF-8 name truncated to cchBuf on a UTF-8 boundary, directory flag,
 // uncompressed size). Any output pointer may be NULL.

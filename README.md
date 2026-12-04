@@ -21,7 +21,7 @@ dir | 4More               view a command’s output (stdin)
 
 ---
 
-## Highlights (build 10.35)
+## Highlights (build 10.39)
 
 ### Archives (ZIP mold reused)
 | Format | Behaviour |

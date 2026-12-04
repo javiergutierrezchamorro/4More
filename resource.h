@@ -204,14 +204,50 @@
 #define ID_CSV_CLEAR                    32933   // clear sort + filter
 #define ID_CSV_HEADER                   32934   // first row is the header (toggle)
 
+// 11.00: document tabs (File > New Tab / Close Tab; Ctrl+T / Ctrl+W)
+#define ID_FILE_NEWTAB                  32935   // open a new tab showing the Lister
+#define ID_FILE_CLOSETAB                32936   // close the selected tab
+
+// 11.01: Preferences + session + Find in Files results
+#define ID_OPTIONS_PREFERENCES          32937   // Options > Preferences (first item)
+#define ID_OPTIONS_LOADSESSION          32938   // Options > Load Session on Start
+
+#define IDD_FIFRESULTS                  136     // Find in Files result list
+#define IDD_PREFERENCES                 137     // Preferences shell (tab control)
+#define IDD_PREFPAGE_VIEW               138     // Preferences: View page
+#define IDD_PREFPAGE_BEHAVIOR           139     // Preferences: Behavior page
+#define IDD_PREFPAGE_CSV                140     // Preferences: CSV page
+#define IDD_PREFPAGE_COLORS             141     // Preferences: Colors page
+
+#define IDC_FIF_LIST                    1125    // the result lines (path (line): snippet)
+#define IDC_FIF_SUMMARY                 1126    // "N matches in M files (capped at K)"
+#define IDC_PREF_TAB                    1127    // the Preferences category listbox
+#define IDC_PREF_BTNRESET               1129    // colors: back to the theme defaults
+#define IDC_PREF_TABW                   1130    // tab width edit
+#define IDC_PREF_FONTSIZE               1131    // font size combo
+#define IDC_PREF_HEXBPL                 1132    // hex bytes-per-line combo
+#define IDC_PREF_HEXGROUP               1133    // hex group combo
+#define IDC_PREF_SYNTAX                 1134    // syntax language combo
+#define ID_PREF_REOPENLAST              1135    // ReopenLastFile
+#define ID_PREF_REMEMBERPOS             1136    // RememberPosition
+#define ID_PREF_PREFETCH                1137    // Prefetch
+#define ID_PREF_WATCH                   1138    // WatchChanges
+#define ID_PREF_TAILJUMP                1139    // TailJumpFirst
+#define ID_PREF_WHOLEWORD               1140    // Find whole-word default
+#define ID_PREF_THEME                   1141    // theme combo
+#define ID_PREF_CLRWINDOW               1142    // colors page pickers
+#define ID_PREF_CLRTEXT                 1143
+#define ID_PREF_CLRGREEN                1144
+#define ID_PREF_CLRGUTTER               1145
+
 // Next default values for new objects
 // 
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NO_MFC                     1
-#define _APS_NEXT_RESOURCE_VALUE        136
-#define _APS_NEXT_COMMAND_VALUE         32935
-#define _APS_NEXT_CONTROL_VALUE         1125
+#define _APS_NEXT_RESOURCE_VALUE        142
+#define _APS_NEXT_COMMAND_VALUE         32939
+#define _APS_NEXT_CONTROL_VALUE         1146
 #define _APS_NEXT_SYMED_VALUE           110
 #endif
 #endif

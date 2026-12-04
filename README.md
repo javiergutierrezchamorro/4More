@@ -21,7 +21,33 @@ dir | 4More               view a command’s output (stdin)
 
 ---
 
-## Highlights (build 10.39)
+## Highlights (build 11.04)
+
+- **Deep full-tree review** (7 section reviewers, every finding verified in the code before fixing): **stdin/redirection now actually reads the input** (`4More < file` used to open the Lister), ReopenLastFile works from Explorer, Find-in-Files results can no longer open the wrong file after an OOM, the session restore survives archive docs and failed opens, whole-file find finds straddling/large-pattern matches, tab+syntax block-comment state comes from the real text, blank lines get their pilcrow, listings no longer inherit filter/CSV/bookmark state — plus dead code removed and the worker joins / copy-as menu / JSON / DBF paths simplified and sped up.
+
+### The rest (build 11.03)
+
+- **Full review pass** (compiler-clean with `-Wall -Wextra -Wshadow`; whole-file cross-reference of every function/global; resource-ID audit): **zero dead code** found; the Find in Files results window loses its 11.01 self-message indirection (direct `FifOpenHit` calls, collapsed branches) and its listbox **bulk-fills with redraw suspended** (one paint instead of thousands); hot paths verified at their floor.
+
+### The rest (build 11.02)
+
+- **Find in Files becomes a working window** (The V File Viewer's model): the results window is **resizable**, **stays open** while you click through hits and closes only when you close it. Each hit opens **in a tab** — a file already open jumps to its tab and lands on the line; a new file opens a **new tab** and lands on the line. Open (Enter) / Close buttons; ESC closes it; a new search replaces the results. FIF-opened tabs join the session like any other.
+
+### The rest (build 11.01)
+
+- **Find in Files you can act on.** The result box is a dialog: one line per hit, a "N matches in M files" summary — double-click (or Enter) opens the file and jumps to the hit's line. Cancelled/empty runs keep the plain report.
+- **Options > Preferences** (first Options item): every option in one dialog — a category list (View / Behavior / CSV / Colors) with one page per category. Adding an option = a control + one load/apply line; adding a category = one dialog + one row. The menus can shrink from here.
+- **Session.** Options > Load Session on Start (default on): every exit saves the tab set of real files (path + line + active tab) to the INI; a bare startup rebuilds it exactly — one async load at a time, each landing into its tab.
+- **Ruler, V File Viewer style.** Measuring-tape ticks (tall decad, medium 5s, small everywhere) with centered labels; click the ruler to drop V's vertical column guide, click again to clear. The guide survives restarts.
+- **Fixes.** Ctrl+/- now zooms the font in Lister/ZIP too (table-less keydown fallback, the 9.16 pattern); File > Lister grays while the Lister is the view.
+
+### Document tabs (build 11.00)
+
+- **Multi-file tabs.** One tab by default: the window looks and behaves exactly like 10.x (no strip, no new chrome). `File > New Tab` (`Ctrl+T`) freezes the current document and opens a new tab on the Lister (in the current document's folder); `File > Close Tab` (`Ctrl+W`) closes the selected tab — with a single tab left it closes 4More through the normal exit path.
+- **Tab strip.** Appears only from the second tab, above the ruler: click = select, middle-click = close, `Ctrl+Tab` / `Ctrl+Shift+Tab` = cycle. Tabs can be files, Lister folders, ZIP archives/members, STDIN or the clipboard.
+- **Instant switching.** A tab holds the document state moved by pointer (page bytes, view text, line index, bookmarks, filter, Lister array, ZIP archive, CSV table, code page, syntax language, selection, scroll) — switching is O(1), no re-decode, no re-read.
+- **Safe with workers.** Tab operations are refused while a load, Find Bytes, whole-file find, compare or ZIP extract is landing its result in the view; the OS-cache prefetch and Find in Files keep running.
+- **Leak fix.** Lister/ZIP listing rebuilds (F5, sorts) leaked the previous listing text; the view text now has one owner (`g_pViewText` via `TV_SetText`) and the listings allocate like every other view text.
 
 ### Archives (ZIP mold reused)
 | Format | Behaviour |

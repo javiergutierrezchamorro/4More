@@ -1,5 +1,213 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
+   Build 11.04 (deep full-tree review: 7 section reviewers, every finding verified, then fixed):
+
+   ERRORS fixed (each verified in the code first):
+   - STARTUP STDIN was inverted: "4More < file" and "type x | 4More" opened the
+     Lister (a pipe has no directory to list) instead of reading the input; the
+     "stdin pipe still wins" comment and the (stdin) MRU/title/help flows were
+     dead. Now a pipe or redirection loads through LoadStdin; a console stdin or
+     a GUI start (no std handle) keeps the session/Lister startup.
+   - ReopenLastFile only fired for console starts: GetFileType(NULL) answers
+     FILE_TYPE_UNKNOWN for windows-subsystem launches — accepted now alongside
+     FILE_TYPE_CHAR (both prove no input is pending).
+   - FifAppendHit: a transient realloc failure kept appending the results TEXT
+     while the hit table stopped — the index-aligned list would open the WRONG
+     file on later clicks. The text line is dropped in lockstep now.
+   - Session restore: an archive-looking session doc diverted to EnterZipMode and
+     never landed a file load — the restore stalled and the next UNRELATED file
+     the user opened resumed the queue (hijacking their document into a tab).
+     The archive is now shown first, frozen into its tab, and the queue continues.
+   - Session restore: a failed open froze a permanent EMPTY tab per missing file
+     (enough of them hit TABS_MAX and cut the restore short); the next entry now
+     loads into the same slot (SessionRestoreStep/SessionRestoreNext refactor).
+   - Whole-file find: the first chunk had NO end-straddle (a plain match
+     straddling the first chunk boundary was found by neither pass) and the 256
+     straddle was smaller than the largest encoded pattern (127 chars = 508 bytes
+     in UTF-32). One unconditional 512 straddle for every chunk, like Find Bytes.
+   - Whole-file find line starts now accept CR (CR-only files); the regex anchor
+     test uses the class/escape-aware RegexHasAnchor (escaped/in-class ^/$ used
+     to force the line-split walk); WfChunkEnd takes the caller's code-page
+     snapshot instead of reading live g_uAnsiCP on a worker thread.
+   - Syntax + tabs: the tab-expansion paint path derived the block-comment
+     seed/carry from the SCRATCH buffer (a block comment opened left of the
+     visible columns poisoned the carry for every following line). The delegate
+     is now seeded
+     with the real state at the first expanded char and the carry is re-derived
+     at the real chunk end (TvSynLangOf is the one language spelling for both).
+   - Show Whitespace: blank lines never got their pilcrow (the overlay builder
+     handles empty chunks; only the non-empty chunk path reached it).
+   - ClipboardSetText's exception jacket now frees the new block and unlocks the
+     append source (it only closed the clipboard).
+   - DeliverTextToEdit's stale-index guard keyed on pointer identity — the IN-PLACE
+     CRLF expansion returns the same pointer with a larger length and would have
+     adopted the stale index (every current caller passes pre-normalized text, so
+     this protects the next caller).
+   - EnterZipMode / ListerLoadDir leaked viewer state into the listings: a manual
+     CSV table and a live filter survived (deco bands + "(CSV)"/"(filtered)"
+     status; the tag fast-path silently disabled), stale bookmarks painted bands.
+     One ViewerStateReset() (filter, CSV, bookmarks) on both transitions.
+   - ZipStartExtract's StatusFlash (the only place the ESC hint exists) was
+     overwritten the same instant by an SB_SETTEXTW — removed the redundant write.
+   - EnterListerMode guards a failing GetCurrentDirectoryW (undefined buffer
+     content would be scanned past its end).
+   - TabOpsBlocked no longer promises an ESC cancel for loads (no such branch —
+     with EscExit on, following that advice closed the application).
+   - Highlight-Matches: an unreachable zero-rows else removed (the loop condition
+     guarantees rowsLeft >= 1).
+
+   DEAD CODE removed: DbfParse's write-only `shown` counter; DbfField::decimals
+   (parsed, never read).
+
+   SIMPLIFIED / SPEED:
+   - WM_DESTROY's four worker joins share one StopWorker() spelling.
+   - The Copy-as submenu builds from a table (25 entries, one per line).
+   - The Base64..HexStr copy messages index kEnc directly (consecutive enums).
+   - JsonFlattenParse/NdjsonParse share JsonPadRows (the row-padding block).
+   - DBF cells convert with ONE MultiByteToWideChar into a bounded stack buffer
+     (the query+convert pair only on truncation) — a capped table paid up to
+     ~1.28M UI-thread conversions; POS_BM_MAX now names all three bookmark
+     capacities; static_assert pins SESSION_MAX to TABS_MAX; the PrefView hex
+     combos fill from arrays; TV_PREFETCH reaches MinGW x86/x64 builds (the gate
+     only tested _M_*); two stale comments fixed.
+   - Verified live-and-left-alone: the HASHDONE "hash-only" branches (the busy
+     Properties path sets g_bPropPending WITHOUT writing g_szPropText), the
+     measured paint/filter/scan optimizations, and the deliberate -Wshadow names.
+
+   Build 11.03 (full code review pass — errors / dead code / simplification / speed):
+
+   - REVIEW PASS over the whole tree, verified with the compiler (full build
+     with -Wall -Wextra -Wshadow), a whole-file cross-reference of every
+     function and global against its uses, and a resource-ID audit:
+     * DEAD CODE: none found — zero uncalled functions (callbacks counted by
+       identifier), zero never-referenced globals, zero unused resource IDs,
+       no unreachable branches (the two if(0) are the stub __except macros).
+     * SIMPLIFIED (Find in Files results): the 11.01 WM_APP_FIFOPEN
+       self-message indirection is gone — double-click/Enter call
+       FifOpenHit directly and the two WM_COMMAND branches collapsed into
+       one. One fewer private message slot (WM_APP+16 freed).
+     * SPEED (results fill): the listbox bulk-fills with WM_SETREDRAW
+       suspended and one paint at the end (a capped list is thousands of
+       LB_ADDSTRINGs; each used to repaint while the flag was on), with the
+       list handle hoisted out of the loop. Verified the other hot paths
+       (paint single-pass double-buffered with dirty-rect clipping, the
+       9.09/9.10 fold tables, the two-pass filter, CNG bulk hashing, the
+       block-based wrap scan) are already at their floor.
+     * ERRORS: none introduced by 11.01/11.02 — re-verified
+       SaveFilePosition from the Lister (g_szCurrentFile/g_cbFileTotal are
+       cleared by ListerLoadDir, so it no-ops), LoadFile's Lister exit,
+       bRestorePos yielding to g_qwPendingLine, and the modeless
+       IsDialogMessage routing in the message loop.
+
+   Build 11.02 (the Find in Files results window — V's working-window model):
+
+   - REWORK (Find in Files): the results dialog is now a PERSISTENT MODELESS
+     WINDOW, modeled on The V File Viewer's search-results behavior:
+     * RESIZABLE — WS_THICKFRAME + WM_SIZE layout (listbox fills, summary on
+       top, Open/Close follow the bottom edge; WM_GETMINMAXINFO keeps a
+       minimum the list can live in). The sideways extent grows with the box.
+     * STAYS OPEN — double-click or Enter opens the hit and the window keeps
+       showing the rest of the results; it closes only when the user closes
+       it (Close / ESC / the frame's cancel chain, which now closes it
+       before the find dialog) or a NEW search replaces it.
+     * EVERY HIT OPENS IN A TAB: a file already open in a tab (or live)
+       jumps there and lands on the hit's line (TabSwitchTo + GoToLine);
+       a new file opens in a NEW tab (the TabNewTab freeze-and-switch
+       discipline without the Lister) and lands on the line through
+       g_qwPendingLine — the one-shot also disables the position restore,
+       so the hit always wins. Tab limit and view-bound workers are guarded
+       (TabOpsBlocked) like every tab operation.
+     * Open (IDOK, default button — Enter works) + Close (IDCANCEL); the
+       window rides the loop's IsDialogMessage pass next to the find
+       dialog, so its keys work while the main window stays interactive.
+     * FIF-opened tabs are ordinary file tabs: the 11.01 session saves and
+       restores them like any other.
+
+   Build 11.01 (Find in Files results, Preferences, session, V-style ruler):
+
+   - FIX (Lister): Ctrl+/- did nothing in Lister / ZIP mode. The font chain
+     is mode-agnostic — the accelerator table was the only route, and a
+     stale .res (the 9.14 class of bug) leaves those keys nowhere. The
+     table-less fallback of the 9.16 F3/F5-F8 pattern now covers them: the
+     control's WM_KEYDOWN answers Ctrl+VK_ADD / VK_OEM_PLUS (up) and
+     VK_SUBTRACT / VK_OEM_MINUS (down); in table builds TranslateAccelerator
+     consumes the keys first, so there is no double-fire.
+   - FIX (menu): File > Lister is grayed while the Lister IS the view
+     (re-running it only rebuilt the same folder).
+   - ADD (Find in Files): the result MsgBox is now a RESULTS DIALOG — one
+     line per hit ("path:line: snippet"), a "N matches in M files" summary,
+     double-click or Enter OPENS THE FILE AND JUMPS TO THE LINE (the +N
+     one-shot rides the load; ESC closes). The worker keeps its 32000-char
+     text as the display source and now also builds a parallel hit table
+     (path + line, cap 512, grown on the heap); a cancelled or empty run
+     keeps the plain report box.
+   - ADD (session): Options > Load Session on Start (below ESC to Exit,
+     INI 4More\LoadSession, default ON). Every exit writes the tab set of
+     REAL files (path + first visible line + which tab was active) to
+     [Session]; startup with no command-line file and no stdin pipe
+     rebuilds it: one document loads, lands, freezes into its slot, the
+     next loads (the queue advances from ApplyLoadResult, same
+     one-load-at-a-time discipline as everywhere else). Lister / archive /
+     STDIN / clipboard tabs are session-transient by design. ReopenLastFile
+     keeps working for the single-file case.
+   - ADD (Preferences): Options > Preferences — the FIRST Options item. A
+     category listbox (View / Behavior / CSV / Colors) with one child dialog
+     per category. EVERY program option is there: line numbers, ruler,
+     greenbar, current-line band, whitespace, find-highlight, wrap (+ fixed
+     width), tab width, freeze columns, font size, hex layout (BPL + group),
+     syntax language, theme, ESC exit, session, reopen-last, remember
+     position, prefetch, change notices, context menu, tail jump, find
+     defaults (whole word / regex), CSV header and the four custom colors
+     (live pickers + reset to theme). Extension recipe documented in the
+     source: an option = control + load/apply line; a category = dialog +
+     proc + one g_kPrefPages row. The menus can now shrink.
+   - RULER (V File Viewer style): measuring-tape look — the label sits
+     CENTERED above its tick, decads carry a tall tick, the 5s a medium
+     one, every column a small one; the ticks still paint from ONE region
+     (the 9.10 optimization). Plus V's column grid line: CLICK THE RULER to
+     drop a vertical guide at that column (click the same column again to
+     clear; hidden while word wrap is on), persisted as INI GuideCol=.
+   - INI: + LoadSession, TailJumpFirst (now reachable from Preferences too),
+     GuideCol. Stub headers gained the OEM key codes, ChooseColor and the
+     CreateDialog/GetDlgItemInt family for the Linux audit bench.
+
+   Build 11.00 (multi-document tabs):
+
+   - ADD (tabs): the window hosts SEVERAL documents. By default NOTHING
+     changes: one tab, no strip, pixel-identical to 10.x. File > New Tab
+     (Ctrl+T) freezes the current document into its slot and opens a new
+     tab showing the Lister (in the current document's folder, or the last
+     Lister folder); File > Close Tab (Ctrl+W) closes the selected tab —
+     the LAST tab is the window, so it closes 4More through the normal
+     WM_CLOSE path. A strip above the ruler appears from the second tab:
+     click selects, middle-click closes, Ctrl+Tab / Ctrl+Shift+Tab cycle.
+   - HOW (one live document): the whole program keeps running on the SAME
+     globals it always used; each additional tab is a frozen TabDoc slot
+     that the document state MOVES into (raw page bytes, view text, line
+     index, bookmarks, filter, Lister array + name pool, ZIP archive + its
+     nested stack, CSV table + parse options, code page, syntax language,
+     selection, scroll, watch baseline — pointers, no deep copies: a
+     switch is O(1) and instant). The control already points AT g_tv, so
+     a swap is a struct move plus one repaint.
+   - GUARDS: a tab operation is refused while a worker whose result lands
+     IN the view is running (async load, Find Bytes, whole-file find,
+     compare thread or its dialog, ZIP extract) — the posted result must
+     never hit the wrong document. The OS-cache prefetch and Find in Files
+     stay allowed (document-independent). Compare results die with the
+     switch (they name offsets of the page that left).
+   - FIX (leak): TV_SetText never freed the previous view text and the
+     Lister / ZIP listings delivered through it with plain-new[] buffers
+     NOT recorded in g_pViewText — every F5, sort or rebuild of a Lister
+     or ZIP list leaked the whole listing text, and leaving the mode
+     leaked it again. Ownership is now uniform: g_pViewText is the ONE
+     owner of whatever the control displays; TV_SetText frees the old
+     block and records the new one; the Lister and ZIP listings allocate
+     through AllocViewText like every other view text. The duplicated
+     free-and-record blocks in DeliverTextToEdit and the filter rebuild
+     are gone (TV_SetText owns the transition).
+   - UI: Ctrl+T used to toggle Tail File — Tail moves to Alt+T (menu hint
+     and accelerator), Ctrl+T is New Tab per the 11.00 design.
+
    Build 10.39 (perceived performance: the wrap-mode interactions, memoized):
 
    - PERF (wrap mode, the big one): TV_WrapRowsOfLine — "how many visual
@@ -1166,8 +1374,8 @@
 #endif
 
 #if !defined(TV_PREFETCH)
-#if defined(_M_X64) || defined(_M_AMD64) || defined(_M_IX86)
-#define TV_PREFETCH(p) _mm_prefetch((const char*)(p), _MM_HINT_T0)
+#if defined(_M_X64) || defined(_M_AMD64) || defined(_M_IX86) || ((defined(__x86_64__) || defined(__i386__)) && (defined(_WIN32) || defined(_WIN64)))
+#define TV_PREFETCH(p) _mm_prefetch((const char*)(p), _MM_HINT_T0)   // 11.04: GCC/MinGW defines __x86_64__/__i386__, not _M_* — the include gate above (same _WIN32 condition) already brought emmintrin in for them
 #else
 #define TV_PREFETCH(p) ((void)0)
 #endif
@@ -1467,7 +1675,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"10.39"
+#define APP_VERSION L"11.04"
 
 // Posted by the load worker when the job is done; lParam = LoadJob* that the
 // UI thread adopts (and frees). WM_APP keeps it clear of system messages.
@@ -1556,6 +1764,7 @@ int g_iTheme = 0;                               // 0=Auto, 1=Light, 2=Dark, 3=Bo
 bool g_bDark = false;                           // effective dark chrome (Dark / Auto+Windows dark only)
 bool g_bBorland = false;                        // 8.00/8.01: Borland palette (blue bg, white text)
 ULONGLONG g_qwPendingLine = 0;                  // 6.18: +N on the command line: the line to go to once the first load is shown
+int g_iGuideCol = 0;                            // 11.01: V-style column guide (0 = off; set by clicking the ruler)
 bool g_bRememberPos = true;                    // 6.17: INI RememberPosition=0: do not reopen files where they were left
 // --- 6.22: highlight-all, filter, whole-file find, hash, watcher, session ---
 bool g_bHiliteAll = true;                      // Options > Highlight Matches: paint every hit of the Find pattern (INI HighlightAll)
@@ -1590,7 +1799,8 @@ ULONGLONG g_qwPendingHitLen = 0;               // selection length once the hit'
 // 6.22: the [Positions] bookmark offsets waiting for their page: a restore's
 // GoToOffset lands a NEW page and every landing clears the page-scoped
 // bookmarks, so the restored offsets ride along and rebind on that landing.
-ULONGLONG g_qwPendingBm[16] = {};
+#define POS_BM_MAX 16                       // bookmarks per position entry (and per pending-landing buffer) — moved up so both users share it (11.04)
+ULONGLONG g_qwPendingBm[POS_BM_MAX] = {};
 int g_cPendingBm = 0;
 HANDLE g_hHashThread = nullptr;                // File > File Hash worker (multi-hash)
 volatile LONG g_bHashCancel = 0;
@@ -1606,6 +1816,18 @@ FILETIME g_ftWatch = {};                       // last write time the screen was
 ULONGLONG g_cbWatchSize = 0;                   // size the screen was built from
 bool g_bReopenLast = false;                    // INI ReopenLastFile=1: start on the last file when no argument
 WCHAR g_szLastSession[MAX_PATH] = {};          // INI [Session] LastFile: the file of the previous run
+// 11.01: the full session (Options > Load Session on Start). The DATA statics
+// live here (InitInstance decides the startup on them); the engine functions
+// follow TabDestroyAll (they drive TabSaveLive / LoadFile).
+#define SESSION_MAX 16                  // == TABS_MAX (defined with the tab engine below)
+struct SessionDoc { WCHAR szPath[MAX_PATH]; int iLine; };
+static SessionDoc g_kSession[SESSION_MAX];      // parsed at LoadSettings
+static int g_cSession = 0;
+static int g_iSessionActive = 0;
+static SessionDoc g_kSessionQueue[SESSION_MAX]; // remaining docs to freeze+load
+static int g_cSessionQueue = 0;
+static bool g_bSessionRestoring = false;
+bool g_bLoadSession = true;                     // INI 4More\LoadSession: restore the tab set at startup
 // 8.13: Explorer context menu + Send To preference (checkbox uses live registry state)
 bool g_bCtxMenuPref = false;
 // 8.13 Phase 2: LIST.COM-style directory browser
@@ -1668,7 +1890,7 @@ int g_iListerSort = 0;                         // 0=name, 1=size, 2=date
 bool g_bListerSortDesc = false;                // false=ascending, true=descending
 enum { LISTER_HDR_LINES = 5 };                 // fixed header lines before the first entry (title, 2 key lines, column header, rule)
 enum { kListerMax = 20000 };                   // 10.30: hard cap (same order as kZipListMax) — huge folders must not freeze the UI
-struct ListerEntry                             // 9.01: 40 bytes (was 560): the names live in one pool
+struct ListerEntry                             // 9.01: 24 bytes (was 560): the names live in one pool
 {
     DWORD nameOff;                             // offset of the NUL-terminated name in g_listerPool
     bool isDir;
@@ -1689,7 +1911,6 @@ static int   g_cListerHidden = 0;               // files the mask hid in the cur
 
 // 6.22: the per-file position record of [Positions] (defined early: ApplyLoadResult
 // builds one and the prototype of PosLookup references the type).
-#define POS_BM_MAX 16
 struct PosEntry
 {
     ULONGLONG qwOff = 0;
@@ -1782,6 +2003,8 @@ COLORREF g_clrText = 0xFFFFFFFF;
 COLORREF g_clrGreenbar = 0xFFFFFFFF;
 COLORREF g_clrGutter = 0xFFFFFFFF;
 bool g_bTail = false;                           // View > Tail File: 2 s timer, reload on change, jump to the end
+bool g_bStdinDoc = false;                       // 11.00: the live doc came from the stdin pipe (tab title/label)
+bool g_bClipDoc = false;                        // 11.00: the live doc came from the clipboard (tab title/label)
 bool g_bTailJumpFirst = false;                  // 3.02: /tail o INI: la PRIMERA carga de un fichero salta a su última página
 int g_iForcedView = -1;                         // /hex /utf8... initial view from the command line (first load only)
 DWORD* g_pBookmarks = nullptr;                  // bookmarked lines (current view), kept sorted
@@ -1867,7 +2090,7 @@ static int g_iLineMemo1Line = -1;
 // Any horizontal move or click resets it. Used by TextViewProc only.
 static int g_iCaretCol = -1;
 
-// hEdit is declared above (line 897). It always points to the custom
+// hEdit is declared above, with the window globals. It always points to the custom
 // V5TextView control (5.4: every view, hex included).
 
 
@@ -2412,6 +2635,20 @@ bool LoadPage(ULONGLONG qwBase, bool bTailJump); // 3.02: read [qwBase, +cap); F
 void ChangePage(int iDir);                      // PgDn / PgUp (plain or with Ctrl): next / previous page
 void RefreshPage(bool bTailJump);              // F5: reload the page on screen
 void ToggleTail(void);
+// 11.00: document tabs (definitions live after ResetViewer)
+void TabNewTab(void);                           // File > New Tab (Ctrl+T): a new tab on the Lister
+static void SessionStartRestore(void);          // 11.01: rebuild the saved tab set (InitInstance)
+void OpenPreferences(HWND hWnd);                // 11.01: Options > Preferences
+void TabCloseTab(void);                         // File > Close Tab (Ctrl+W): the last tab = the window
+void TabCloseAt(int i);                         // middle-click close of any tab
+void TabSwitchTo(int iNew);                     // click on a strip tab
+void TabCycle(int iDir);                        // Ctrl+Tab / Ctrl+Shift+Tab
+void TabDestroyAll(void);                       // WM_DESTROY: free every frozen document
+int  TabStripHeight(void);                      // strip height in parent pixels (0 = hidden)
+static void TabPaintStrip(HDC hdc, const RECT& rcClient);
+static int  TabHitTest(int x, int y);
+static COLORREF GutterColor(void);              // 5.9.7: shared gutter/ruler/strip chrome color (def below)
+static void TV_PositionCaret(void);             // 5.9: caret placement (def below; the tab restore needs it)
 static bool TV_SelectionOrWordToFind(bool bWordFallback);   // 6.17: szFind <- selection / word under the caret
 void SearchPrev(bool bShowError);                    // 6.17: Shift+F3
 static bool PosLookup(const WCHAR* pszPath, PosEntry* pE);   // 6.17/6.22: where and HOW this file was left
@@ -2439,6 +2676,26 @@ static volatile LONG g_bFifCancel = 0;
 static HANDLE g_hFifThread = nullptr;
 static WCHAR g_szFifResult[32000] = {};
 static int g_cchFif = 0;                            // 7.01: used part of g_szFifResult (no lstrlenW per hit)
+// 11.01: the click-to-open result table (parallel to the text above; the
+// worker fills both, the UI reads both only after the WM_APP_FIFDONE post).
+#define FIF_MAX_HITS 512
+struct FifHit { WCHAR szPath[MAX_PATH]; int iLine; };
+static FifHit* g_pFifHits = nullptr;
+static int g_cFifHits = 0;
+static int g_cFifCap = 0;
+static int g_cFifFiles = 0;
+static bool g_bFifCap = false;
+static HWND g_hDlgFifResults = nullptr;         // 11.02: the persistent results window (modeless)
+static INT_PTR CALLBACK FifResultsProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam);
+static void FifFreeHits(void)
+{
+    free(g_pFifHits);
+    g_pFifHits = nullptr;
+    g_cFifHits = 0;
+    g_cFifCap = 0;
+    g_cFifFiles = 0;
+    g_bFifCap = false;
+}
 static bool g_bFifMatchCase = false;                // 7.01: snapshot of the Find dialog flag, read by the worker
 static BYTE* g_pFifBuf = nullptr;                   // 7.01: ONE scan buffer for the whole walk (was new[]/delete[] per file)
 #define FIF_CAP (2 * 1024 * 1024)                   // bytes read per file
@@ -2572,6 +2829,43 @@ static WCHAR* FifDecode(const BYTE* p, DWORD n, bool bTruncated, int* pcch)
 
 static void FifAppendHit(const WCHAR* pszPath, int iLine, const WCHAR* pszLine, int cchLine)
 {
+    // 11.01: the parallel hit TABLE — the text buffer stays the display
+    // source (one line per hit, index-aligned with the table), and the
+    // table answers "which file, which line" for the click-to-open dialog.
+    if (g_cFifHits >= FIF_MAX_HITS)
+    {
+        g_bFifCap = true;
+    }
+    else
+    {
+        if (g_cFifHits >= g_cFifCap)
+        {
+            int cNew = (g_cFifCap == 0) ? 64 : g_cFifCap * 2;
+            if (cNew > FIF_MAX_HITS) cNew = FIF_MAX_HITS;
+            FifHit* pNew = (FifHit*)realloc(g_pFifHits, (size_t)cNew * sizeof(FifHit));
+            if (pNew == nullptr)
+            {
+                g_bFifCap = true;
+                return;     // 11.04: drop the text line too — the hit table and the results list are index-aligned, a transient OOM must not desynchronize them
+            }
+            else
+            {
+                g_pFifHits = pNew;
+                g_cFifCap = cNew;
+            }
+        }
+        if (g_cFifHits < g_cFifCap)
+        {
+            FifHit& h = g_pFifHits[g_cFifHits];
+            lstrcpynW(h.szPath, pszPath, MAX_PATH);
+            h.iLine = iLine;
+            g_cFifHits++;
+            if (g_cFifFiles == 0 || lstrcmpiW(g_pFifHits[g_cFifHits - 2].szPath, pszPath) != 0)
+            {
+                g_cFifFiles++;          // the walk visits one file at a time
+            }
+        }
+    }
     WCHAR* p = g_szFifResult + g_cchFif;
     const WCHAR* pEnd = g_szFifResult + (_countof(g_szFifResult) - 8);
     if (p + lstrlenW(pszPath) + 112 >= pEnd)        // path + ":123456789: " + 80 snippet chars + CRLF
@@ -2793,6 +3087,7 @@ unsigned __stdcall FifThreadProc(void* pParameter)
     UNREFERENCED_PARAMETER(pParameter);
     g_szFifResult[0] = L'\0';
     g_cchFif = 0;
+    FifFreeHits();                          // 11.01: a fresh table per run
     const int cchPat = lstrlenW(g_szFifPattern);
     g_pFifBuf = new (std::nothrow) BYTE[FIF_CAP];
     const bool bBufOOM = (g_pFifBuf == nullptr);   // 9.09: an allocation failure must not read as "no matches"
@@ -2818,12 +3113,25 @@ unsigned __stdcall FifThreadProc(void* pParameter)
     return 0;
 }
 
+// 11.02: the Find in Files results WINDOW — modeless, resizable, persistent
+// (The V File Viewer's search-results behavior: it stays up while the user
+// works through the hits and closes only when the user closes it). One
+// listbox line per hit, in the same order as g_pFifHits (the worker appends
+// both in lockstep). Double-click or Enter opens THAT OCCURRENCE IN A TAB:
+// a file already open in a tab jumps there and lands on the line; a new
+// file opens in a NEW tab and lands on the line (the jump rides
+// g_qwPendingLine, the same one-shot the +N command-line switch uses).
+// ESC closes it through the frame's cancel chain or the dialog itself.
 void FindInFilesDialog(HWND hWnd)
 {
     if (g_hFifThread != nullptr)
     {
         StatusFlash(L"A Find in Files is already running (ESC cancels).");
         return;
+    }
+    if (g_hDlgFifResults != nullptr)
+    {
+        DestroyWindow(g_hDlgFifResults);            // 11.02: a new search replaces the old results
     }
     if (g_szFifFolder[0] == L'\0' && g_szCurrentFile[0] != L'\0')
     {
@@ -3560,6 +3868,7 @@ static void TV_UpdateScrollRanges(void);        // 5.7: the SB_VERT/SB_HORZ rang
 static int  TV_HitTest(TextViewState* pState, int x, int y);   // 5.7: char under a point (wrap-aware)
 static void TV_ClearText(void);                 // free line index
 static void WrapRowsMemoReset(void);            // 10.39: the wrap-row cache dies with the text
+static void TvVisMemoReset(void);               // 11.00: the VisCol memo slots die with the text (tab address reuse)
 static void TV_SyncState(void);                 // copy g_bWrap/g_bGreenbar etc into g_tv
 static int  TV_LineCount(void);                 // number of logical lines
 static int  TV_FirstVisibleLine(void);          // scroll position
@@ -3788,7 +4097,23 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
         // (9.12) routes stay for the other builds; only one path can fire
         // per keypress. A find dialog keeps the key first (bDlg), exactly
         // as the accelerator table did.
-        bool bDlg = (hDlgFind != nullptr && IsDialogMessage(hDlgFind, &msg));
+        // 11.02: the Find in Files results window rides the same
+        // IsDialogMessage pass as the find dialog — its own tab stops,
+        // ENTER (open hit) and ESC (close) work while the main window
+        // stays fully interactive.
+        bool bDlg = ((hDlgFind != nullptr && IsDialogMessage(hDlgFind, &msg)) ||
+                     (g_hDlgFifResults != nullptr && IsDialogMessage(g_hDlgFifResults, &msg)));
+        if (!bDlg && msg.message == WM_KEYDOWN && msg.wParam == VK_TAB
+            && (GetKeyState(VK_CONTROL) & 0x8000) != 0)
+        {
+            // 11.00: Ctrl+Tab / Ctrl+Shift+Tab cycle the tabs. Loop level,
+            // like F3: the accelerator table has no Tab entry and the find
+            // dialog (open) keeps the key first — the same precedence rule.
+            // Shift inverts the direction (TranslateAccelerator-style exact
+            // state, read here once per keydown).
+            TabCycle((GetKeyState(VK_SHIFT) & 0x8000) != 0 ? -1 : +1);
+            continue;
+        }
         if (!bDlg && msg.message == WM_KEYDOWN && msg.wParam == VK_F3
             && (g_bListerMode || g_bZipMode))
         {
@@ -3958,6 +4283,18 @@ void ReleaseViewContent(void)
 
 
 /* -------------------------------------------------------------------------------------------- */
+// 11.04: one bounded-join spelling for the WM_DESTROY worker teardowns —
+// wait, close, null; a dying UI must not join an unbounded scan.
+static void StopWorker(HANDLE* ph, DWORD ms)
+{
+    if (*ph != nullptr)
+    {
+        WaitForSingleObject(*ph, ms);
+        CloseHandle(*ph);
+        *ph = nullptr;
+    }
+}
+
 LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
     // Find dialog notifications (Find... / Find Next)
@@ -4119,6 +4456,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         case ID_FILE_LISTER:                  // 8.13 Phase 2
             EnterListerMode(nullptr);
             break;
+        case ID_FILE_NEWTAB:                  // 11.00: Ctrl+T — a new tab on the Lister
+            TabNewTab();
+            break;
+        case ID_FILE_CLOSETAB:                // 11.00: Ctrl+W — the last tab closes the window
+            TabCloseTab();
+            break;
         case ID_COPY_CARRAY:                  // 6.22/6.23 (hex view only)
             CopyHexAs(COPYFMT_C);
             break;
@@ -4278,6 +4621,17 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         case ID_VIEW_ESCEXIT:                 // 5.8
             ToggleEscExit();
             break;
+        case ID_OPTIONS_PREFERENCES:          // 11.01: the one dialog for every option
+            OpenPreferences(hWnd);
+            break;
+        case ID_OPTIONS_LOADSESSION:          // 11.01: restore the tab set at startup
+            g_bLoadSession = !g_bLoadSession;
+            {
+                HMENU hBar = GetMenu(hWnd);
+                if (hBar) CheckMenuItem(hBar, ID_OPTIONS_LOADSESSION, MF_BYCOMMAND | (g_bLoadSession ? MF_CHECKED : MF_UNCHECKED));
+            }
+            StatusFlash(g_bLoadSession ? L"Session restore on start: ON." : L"Session restore on start: OFF.");
+            break;
         case ID_VIEW_WRAPWIDTH:               // V4
             WrapWidthDialog(hWnd);
             break;
@@ -4422,13 +4776,17 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             }
         }
         g_bTailJumpFirst = g_bTail;
-        // 6.22: no file argument and no pipe on stdin: the last session's
-        // file comes back when the INI asks for it (ReopenLastFile=1). A
-        // console stdin (GetFileType answers FILE_TYPE_CHAR) proves there
-        // is neither a pipe nor a redirection to wait for.
+        const DWORD ftStdin = GetFileType(GetStdHandle(STD_INPUT_HANDLE));   // 11.04: asked once — the ReopenLast gate and the stdin branch share it
+        // 6.22: no file argument and no input on stdin: the last session's
+        // file comes back when the INI asks for it (ReopenLastFile=1).
+        // FILE_TYPE_CHAR (a console with nothing redirected) and
+        // FILE_TYPE_UNKNOWN (a windows-subsystem start has NO std handle)
+        // both prove there is neither a pipe nor a redirection to wait for —
+        // 11.04 accepts UNKNOWN too: ReopenLastFile used to fire only for
+        // console starts.
         if (pszFileToLoad[0] == L'\0' && g_bReopenLast && g_szLastSession[0] != L'\0')
         {
-            if (GetFileType(GetStdHandle(STD_INPUT_HANDLE)) == FILE_TYPE_CHAR &&
+            if ((ftStdin == FILE_TYPE_CHAR || ftStdin == FILE_TYPE_UNKNOWN) &&
                 GetFileAttributesW(g_szLastSession) != INVALID_FILE_ATTRIBUTES)
             {
                 pszFileToLoad = g_szLastSession;
@@ -4505,14 +4863,28 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         // window paints first and the listing lands a moment later.
         if (pszFileToLoad[0] == L'\0')
         {
-            if (GetFileType(GetStdHandle(STD_INPUT_HANDLE)) != FILE_TYPE_PIPE)
+            // 11.04: a stdin PIPE or REDIRECTION is the document — "4More < file"
+            // and "type x | 4More" read the input through LoadStdin, as the
+            // help text always promised. The old branch inverted the test: it
+            // opened the Lister ON the pipe (a pipe has no directory to list)
+            // and left LoadStdin unreachable from startup, so g_bStdinDoc,
+            // the "(stdin)" MRU flow and the STDIN title could never happen.
+            // A console stdin (FILE_TYPE_CHAR) or a GUI start without a std
+            // handle (FILE_TYPE_UNKNOWN) really has no input: session or Lister.
+            if (ftStdin == FILE_TYPE_PIPE || ftStdin == FILE_TYPE_DISK)
             {
-                PostMessage(hWnd, WM_APP_DEFERREDLISTER, 0, 0);
-                StatusFlash(L"Reading directory...");
+                LoadFile(L"");                      // "" → LoadStdin (async since 3.02)
+            }
+            else if (g_bLoadSession && g_cSession > 0)
+            {
+                // 11.01: the saved session (option on, data present) takes
+                // the empty-command-line startup instead of the default Lister.
+                SessionStartRestore();
             }
             else
             {
-                EnterListerMode(nullptr);
+                PostMessage(hWnd, WM_APP_DEFERREDLISTER, 0, 0);
+                StatusFlash(L"Reading directory...");
             }
         }
         else
@@ -4568,6 +4940,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             else if (g_hCmpThread != nullptr)
             {
                 InterlockedExchange(&g_bCmpCancel, 1);
+            }
+            else if (g_hDlgFifResults != nullptr)
+            {
+                DestroyWindow(g_hDlgFifResults);    // 11.02: the results window goes first
             }
             else if (hDlgFind != nullptr)
             {
@@ -4953,7 +5329,33 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             CloseHandle(g_hFifThread);
             g_hFifThread = nullptr;
         }
-        AppMsgBox(hWndMain, g_szFifResult, L"4More - Find in Files", MB_OK | MB_ICONINFORMATION);
+        // 11.02: results with hits open the persistent results WINDOW
+        // (modeless: the app stays usable while the user clicks through
+        // hits). The window owns the hit table and frees it on destroy. A
+        // cancelled run (or no matches) keeps the plain report box.
+        const bool bCancelled = (InterlockedCompareExchange(&g_bFifCancel, 0, 0) != 0);
+        if (!bCancelled && g_cFifHits > 0)
+        {
+            // 11.04: no "replace a previous window" guard here — FindInFilesDialog
+            // destroys the results window before starting a worker and the window
+            // is only created at WM_APP_FIFDONE, so it cannot exist here; and if
+            // it ever did, its WM_DESTROY would free THIS run's hit table.
+            g_hDlgFifResults = CreateDialogParamW(hInst, MAKEINTRESOURCEW(IDD_FIFRESULTS), hWndMain, FifResultsProc, 0);
+            if (g_hDlgFifResults != nullptr)
+            {
+                ShowWindow(g_hDlgFifResults, SW_SHOWNOACTIVATE);
+                SetFocus(g_hDlgFifResults);
+            }
+            else
+            {
+                FifFreeHits();                          // the window never came up
+            }
+        }
+        else
+        {
+            AppMsgBox(hWndMain, g_szFifResult, L"4More - Find in Files", MB_OK | MB_ICONINFORMATION);
+            FifFreeHits();
+        }
         return(0);
     }
     case WM_APP_COMPAREDONE:
@@ -5037,6 +5439,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         // validate the update region so Windows stops repainting.
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hWnd, &ps);
+        // 11.00: the tab strip is the parent's territory too (above the
+        // ruler); hidden with a single tab — the default look is 10.x.
+        RECT rcClientAll;
+        GetClientRect(hWnd, &rcClientAll);
+        TabPaintStrip(hdc, rcClientAll);
         // 3.00: the gutter column is the PARENT's territory. 5.6: this path
         // (expose/resize) always repaints it and clears the control's dirty
         // flag; scroll ticks inside the control use the flag instead.
@@ -5049,24 +5456,22 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         // WM_ERASEBKGND answers 1 without erasing).
         // 5.9.6: the hex view gets its byte-position header in the same
         // strip (PaintHexRuler); the corner square is common to both.
+        // 11.00: the strip's height offsets the whole ruler row down.
+        const int iStripH = TabStripHeight();
         if (g_bRuler && iHexLineH > 0 && hEdit != nullptr)
         {
-            RECT rcClient;
-            if (GetClientRect(hWnd, &rcClient))
+            int iGutter = GutterWidth();
+            RECT rcRuler = { iGutter, iStripH, rcClientAll.right, iStripH + iHexLineH };
+            if (iView == VIEW_HEX)
             {
-                int iGutter = GutterWidth();
-                RECT rcRuler = { iGutter, 0, rcClient.right, iHexLineH };
-                if (iView == VIEW_HEX)
-                {
-                    PaintHexRuler(hdc, rcRuler, iGutter);
-                }
-                else
-                {
-                    PaintRuler(hdc, rcRuler);
-                }
-                RECT rcCorner = { 0, 0, iGutter, iHexLineH };
-                FillRect(hdc, &rcCorner, ThBrushWindow());
+                PaintHexRuler(hdc, rcRuler, iGutter);
             }
+            else
+            {
+                PaintRuler(hdc, rcRuler);
+            }
+            RECT rcCorner = { 0, iStripH, iGutter, iStripH + iHexLineH };
+            FillRect(hdc, &rcCorner, ThBrushWindow());
         }
         EndPaint(hWnd, &ps);
         break;
@@ -5082,9 +5487,73 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         return DefWindowProc(hWnd, message, wParam, lParam);
     }
     case WM_LBUTTONDOWN:
+        // 11.00: a click on the tab strip selects that tab (it is the
+        // parent's area — the control starts below the strip).
+        {
+            const int iTab = TabHitTest(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+            if (iTab >= 0)
+            {
+                TabSwitchTo(iTab);
+                return 0;
+            }
+        }
+        // 11.01: a click on the RULER sets V's column grid line there
+        // (click the same column again to remove it). The ruler band sits
+        // between the tab strip and the control's top edge.
+        {
+            const int x = GET_X_LPARAM(lParam);
+            const int y = GET_Y_LPARAM(lParam);
+            const int iStripH = TabStripHeight();
+            if (g_bRuler && iHexLineH > 0 && hEdit != nullptr && iHexCharW > 0 &&
+                y >= iStripH && y < iStripH + iHexLineH && x >= GutterWidth())
+            {
+                RECT rc;
+                if (GetClientRect(hWnd, &rc))
+                {
+                    const int iCol = (x - GutterWidth() + g_tv.iScrollX) / iHexCharW;
+                    if (iCol >= 0)
+                    {
+                        const bool bOff = (g_iGuideCol == iCol);
+                        g_iGuideCol = bOff ? 0 : iCol;
+                        if (hEdit != nullptr) InvalidateRect(hEdit, nullptr, FALSE);
+                        InvalidateRect(hWnd, nullptr, FALSE);
+                        if (bOff)
+                        {
+                            StatusFlash(L"Column guide off.");
+                        }
+                        else
+                        {
+                            // wrap views have no stable column x: say so once
+                            if (g_tv.bWrap)
+                            {
+                                StatusFlash(L"Column guide set (hidden while word wrap is on).");
+                            }
+                            else
+                            {
+                                WCHAR szMsg[64];
+                                wsprintfW(szMsg, L"Column guide at column %d.", g_iGuideCol);
+                                StatusFlash(szMsg);
+                            }
+                        }
+                    }
+                    return 0;
+                }
+            }
+        }
         if (GutterClick(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), (wParam & MK_SHIFT) != 0))
         {
             return 0;                   // 6.16: a click on the offset / line-number column went to that line
+        }
+        return DefWindowProc(hWnd, message, wParam, lParam);
+    case WM_MBUTTONDOWN:
+        // 11.00: middle-click on a tab closes it (browser convention).
+        {
+            const int iTab = TabHitTest(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+            if (iTab >= 0)
+            {
+                TabCloseAt(iTab);
+                return 0;
+            }
         }
         return DefWindowProc(hWnd, message, wParam, lParam);
     case WM_SETCURSOR:
@@ -5145,6 +5614,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
     case WM_DESTROY:
         SaveFilePosition();                 // 6.17: while the view still exists
         SaveSettings();                     // 2.94: while the window still exists
+        TabDestroyAll();                    // 11.00: every frozen document dies with the process
         KillTimer(hWnd, 1);            // tail watcher: never fire into a dying window
         KillTimer(hWnd, IDT_LOADPROG);      // 3.12: the load-bar poll dies with the window
         HideLoadProgress();                 // 3.08: stop the marquee timer; the bar dies with the status bar
@@ -5211,43 +5681,21 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         // bounded wait — a dying UI must not join an unbounded scan.
         if (g_hSearchThread != nullptr)
         {
-            InterlockedExchange(&g_bSearchCancel, 1);
-            WaitForSingleObject(g_hSearchThread, 5000);
-            CloseHandle(g_hSearchThread);
-            g_hSearchThread = nullptr;
+            InterlockedExchange(&g_bSearchCancel, 1);   // this one signals its own flag: WfWorkerCancelAll does not know it
+            StopWorker(&g_hSearchThread, 5000);
         }
         // 6.22: the hash and export workers stop the same way (bounded waits;
         // the export leaves the partial file it managed to write).
         WfWorkerCancelAll();
-        if (g_hHashThread != nullptr)
-        {
-            WaitForSingleObject(g_hHashThread, 5000);
-            CloseHandle(g_hHashThread);
-            g_hHashThread = nullptr;
-        }
-        if (g_hExportThread != nullptr)
-        {
-            WaitForSingleObject(g_hExportThread, 10000);
-            CloseHandle(g_hExportThread);
-            g_hExportThread = nullptr;
-        }
+        StopWorker(&g_hHashThread, 5000);       // 11.04: one bounded-join spelling for the four worker teardowns below
+        StopWorker(&g_hExportThread, 10000);
         // Find in Files (6.24) and Compare (6.25) run on their own threads
         // with their own cancel flags: WfWorkerCancelAll signals both above;
         // without a bounded join the threads kept walking the tree / the
         // diff while the window tore down, and their handles leaked when the
         // final done-post had nobody to receive it.
-        if (g_hFifThread != nullptr)
-        {
-            WaitForSingleObject(g_hFifThread, 5000);
-            CloseHandle(g_hFifThread);
-            g_hFifThread = nullptr;
-        }
-        if (g_hCmpThread != nullptr)
-        {
-            WaitForSingleObject(g_hCmpThread, 5000);
-            CloseHandle(g_hCmpThread);
-            g_hCmpThread = nullptr;
-        }
+        StopWorker(&g_hFifThread, 5000);
+        StopWorker(&g_hCmpThread, 5000);
         g_bExportBusy = false;
         FilterClear(false);
         delete[] g_pExportCopy;
@@ -6259,11 +6707,7 @@ static void ApplyFilterToPage(void)
     g_pFilterOrig = pOrig;
     g_cFilterShown = cShown;
     SendMessage(hEdit, WM_SETREDRAW, FALSE, 0);
-    if (g_pViewText != nullptr && g_pViewText != pNew)
-    {
-        FreeViewText(g_pViewText);
-    }
-    g_pViewText = pNew;
+    // 11.00: TV_SetText frees the previous view text and records this one.
     TV_SetText(pNew, w, pStarts, cNewLines, iMaxNew);
     TV_SetSel(0, 0);
     TV_ScrollCaret();
@@ -6787,7 +7231,7 @@ static bool WfScanChunkText(const WfChunk* pChunk, int iView, UINT uCP, const st
         {
             const WCHAR* pSeg = pT;
             const WCHAR* pEnd = pT + cchT;
-            const bool bAnchored = (wcschr(szPat, L'^') != nullptr || wcschr(szPat, L'$') != nullptr);   // once per chunk, not per segment
+            const bool bAnchored = RegexHasAnchor(szPat);   // 11.04: the class/escape-aware verdict (an escaped or in-class ^/$ must not force the line walk)
             while (pSeg < pEnd && iHit < 0)
             {
                 const WCHAR* z = (const WCHAR*)wmemchr(pSeg, L'\0', (size_t)(pEnd - pSeg));
@@ -6811,7 +7255,7 @@ static bool WfScanChunkText(const WfChunk* pChunk, int iView, UINT uCP, const st
                         // stride-aligned UTF-16/32 chunk and every raw
                         // ReadFile cut report phantom ^ / whole-word hits
                         // mid-line at the boundary.
-                        const bool bAtLineStart = (pL == pT) ? bChunkAtLineStart : (pL[-1] == L'\n');
+                        const bool bAtLineStart = (pL == pT) ? bChunkAtLineStart : (pL[-1] == L'\n');   // 11.04 note: chunks proven to start after \r (CR-only files) also count — bChunkLineStart below
                         // 9.10: match_prev_avail makes --first a valid
                         // position — at the chunk buffer's start (pL == pT)
                         // there is nothing before pT, so the flag must stay
@@ -6887,7 +7331,7 @@ static bool WfScanChunkText(const WfChunk* pChunk, int iView, UINT uCP, const st
 // the ReadFile fallback cannot peek (7.03: its chunk ends at the raw target;
 // the old back-align dereferenced the null probe and every chunk of a UTF-8
 // or DBCS search over the fallback errored out through the SEH jacket).
-static ULONGLONG WfChunkEnd(int iView, const BYTE* pProbe, ULONGLONG cbFile, ULONGLONG qwTarget)
+static ULONGLONG WfChunkEnd(int iView, UINT uCP, const BYTE* pProbe, ULONGLONG cbFile, ULONGLONG qwTarget)
 {
     if (qwTarget >= cbFile)
     {
@@ -6930,7 +7374,7 @@ static ULONGLONG WfChunkEnd(int iView, const BYTE* pProbe, ULONGLONG cbFile, ULO
         }
         else
         {
-            if (q > 0 && IsDBCSLeadByteEx(g_uAnsiCP, pProbe[q - 1]))
+            if (q > 0 && IsDBCSLeadByteEx(uCP, pProbe[q - 1]))   // 11.04: the caller's snapshot — g_uAnsiCP is UI-thread state and this runs on a worker
             {
                 q--;
             }
@@ -7021,10 +7465,10 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
                 // shared-write; a truncating writer) escaped to UnexpectedFilter
                 // and killed the process — the jacket exists for exactly this
                 // class of mapped-view touch.
-                qwEnd = WfChunkEnd(iViewWf, pProbe, cbSearch, qwPos + CB_READ_CHUNK);
+                qwEnd = WfChunkEnd(iViewWf, uCPWf, pProbe, cbSearch, qwPos + CB_READ_CHUNK);
                 if (qwEnd > qwTo)
                 {
-                    qwEnd = WfChunkEnd(iViewWf, pProbe, cbSearch, qwTo);
+                    qwEnd = WfChunkEnd(iViewWf, uCPWf, pProbe, cbSearch, qwTo);
                 }
                 ULONGLONG qwStride = (iViewWf == VIEW_UTF32 || iViewWf == VIEW_UTF32BE) ? 4 : (iViewWf == VIEW_UTF16 || iViewWf == VIEW_UTF16BE) ? 2 : 1;
                 if (qwEnd <= qwPos)
@@ -7035,7 +7479,13 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
                 {
                     qwEnd = cbSearch;
                 }
-                qwScanEnd = qwEnd + (bByteScan ? 512 : ((qwPos > 0) ? 256 : 0));
+                // 11.04: the straddle is unconditional and 512 wide. Before, the
+                // FIRST chunk of a text scan had no end-straddle at all (a plain
+                // match straddling the first chunk boundary was found by neither
+                // pass) and 256 was smaller than the largest encoded pattern (a
+                // 127-char pattern is 508 bytes in UTF-32); Find Bytes already
+                // used 512 for every chunk.
+                qwScanEnd = qwEnd + 512;
                 if (qwScanEnd > cbSearch)
                 {
                     qwScanEnd = cbSearch;
@@ -7062,18 +7512,18 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
                         const DWORD dw = (iViewWf == VIEW_UTF32BE)
                             ? ((DWORD)q[0] << 24) | ((DWORD)q[1] << 16) | ((DWORD)q[2] << 8) | (DWORD)q[3]
                             : ((DWORD)q[0]) | ((DWORD)q[1] << 8) | ((DWORD)q[2] << 16) | ((DWORD)q[3] << 24);
-                        bChunkLineStart = (dw == 0x0000000A);
+                        bChunkLineStart = (dw == 0x0000000A || dw == 0x0000000D);   // 11.04: CR-only files too (a cut after a \r IS a line start; after a \r of a CRLF pair the chunk opens with the \n — no phantom ^)
                     }
                     else if (qwStride == 2)
                     {
                         const WORD w = (iViewWf == VIEW_UTF16BE)
                             ? (WORD)(((WORD)q[0] << 8) | (WORD)q[1])
                             : (WORD)((WORD)q[0] | ((WORD)q[1] << 8));
-                        bChunkLineStart = (w == 0x000A);
+                        bChunkLineStart = (w == 0x000A || w == 0x000D);   // 11.04: CR-only files too
                     }
                     else
                     {
-                        bChunkLineStart = (q[0] == 0x0A);
+                        bChunkLineStart = (q[0] == 0x0A || q[0] == 0x0D);   // 11.04: CR-only files too
                     }
                 }
 
@@ -8156,13 +8606,9 @@ void CopyHexAs(int iFmt)
             L"Base64 copied.", L"Base64 URL-safe copied.", L"Base64 MIME copied.",
             L"Data URI copied.", L"Base32 copied.", L"Hex string copied."
         };
-        int iMsg = 0;
-        if (iFmt == COPYFMT_BASE64URL) iMsg = 1;
-        else if (iFmt == COPYFMT_BASE64MIME) iMsg = 2;
-        else if (iFmt == COPYFMT_DATAURI) iMsg = 3;
-        else if (iFmt == COPYFMT_BASE32) iMsg = 4;
-        else if (iFmt == COPYFMT_HEXSTR) iMsg = 5;
-        StatusFlash(bOk ? kEnc[iMsg] : L"The clipboard refused the copy.");
+        // 11.04: COPYFMT_BASE64..COPYFMT_HEXSTR are consecutive and kEnc is in
+        // that order — index directly (this block only runs for those formats).
+        StatusFlash(bOk ? kEnc[iFmt - COPYFMT_BASE64] : L"The clipboard refused the copy.");
         return;
     }
 
@@ -8500,7 +8946,7 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
                                 uResult = 0;
                                 break;
                             }
-                            ULONGLONG qwEnd = WfChunkEnd(iViewEx, pView, cbSize, qwPos + CB_READ_CHUNK);
+                            ULONGLONG qwEnd = WfChunkEnd(iViewEx, uCPEx, pView, cbSize, qwPos + CB_READ_CHUNK);
                             if (qwEnd > cbSize) qwEnd = cbSize;
                             if (qwEnd <= qwPos)
                             {
@@ -8599,7 +9045,7 @@ static void ApplyPendingBookmarks(void)
     {
         return;
     }
-    const int cBm = (g_cPendingBm < 16) ? g_cPendingBm : 16;
+    const int cBm = (g_cPendingBm < POS_BM_MAX) ? g_cPendingBm : POS_BM_MAX;
     DWORD* pLines = new (std::nothrow) DWORD[cBm];
     ULONGLONG* pOffs = new (std::nothrow) ULONGLONG[cBm];
     if (pLines != nullptr && pOffs != nullptr)
@@ -8955,6 +9401,1261 @@ void ResetViewer(void)
     }
     UpdateStatusBar();
     WatchResetBaseline();        // 6.22: nothing on screen to watch
+    g_bStdinDoc = false;         // 11.00: the identity dies with the content
+    g_bClipDoc = false;
+}
+
+
+/* -------------------------------------------------------------------------------------------- */
+// 11.00: DOCUMENT TABS. The window keeps ONE live document (the globals the
+// whole program already runs on); every additional tab freezes that state
+// into a TabDoc slot (buffers MOVE by pointer — nothing is copied) and the
+// selected tab's state moves back. One tab (the default) renders exactly
+// like 10.x: no strip, no behavior change. The strip appears with the
+// second tab.
+//
+// Ownership contract (11.00): the view text is ALWAYS g_pViewText (the one
+// owner; TV_SetText frees the previous block), the raw page is pFileBytes,
+// the line index rides TextViewState.pLineStarts. Moving a document is
+// therefore pure pointer shuffling: no deep copies, O(1) per switch.
+//
+// Blocked operations: a tab op that would swap the document is refused while
+// a worker that lands its result IN the view is running (async load, raw
+// byte search, whole-file find, compare thread or its dialog, ZIP extract).
+// The OS-cache prefetch and Find in Files are document-independent and run.
+// Compare results die with the switch (they name offsets of the old page).
+// -------------------------------------------------------------------------------------------- */
+#define TABS_MAX 16                      // frozen documents per session
+static_assert(SESSION_MAX == TABS_MAX, "SESSION_MAX mirrors TABS_MAX — the session stores one entry per tab");
+#define TAB_LABEL_MAX 64
+
+struct TabDoc
+{
+    // TextView state (pointers move with the document)
+    TextViewState tv;
+    WCHAR* pViewText;                    // == tv.pText: the one view-text owner
+    // Page bytes + paging state
+    BYTE* pFileBytes;
+    DWORD cbFile;
+    ULONGLONG cbFileTotal;
+    ULONGLONG qwBase;
+    int iView;
+    int iLastTextView;
+    UINT uAnsiCP;
+    int iSyntaxLang;
+    WCHAR szFile[MAX_PATH];
+    bool bStdinDoc;                      // 11.00: identity flags (g_szCurrentFile stays empty for these)
+    bool bClipDoc;
+    FILETIME ftWatch;
+    ULONGLONG cbWatchSize;
+    ULONGLONG qwPendingGoto;
+    int iCaretCol;
+    // Bookmarks (page-relative)
+    DWORD* pBookmarks;
+    ULONGLONG* pBookmarkOffs;
+    int cBookmarks;
+    int cBookmarksMax;
+    // Filter
+    bool bFilter;
+    int* pFilterOrig;
+    int cFilterShown;
+    int cFilterTotal;
+    // Lister
+    bool bListerMode;
+    bool bListerReturn;
+    WCHAR szListerDir[MAX_PATH];
+    ListerEntry* pLister;
+    int cLister;
+    int cListerCap;
+    int iListerSel;
+    int cListerHidden;
+    std::vector<WCHAR> listerPool;
+    // ZIP
+    bool bZipMode;
+    bool bZipReturn;
+    bool bZipOpenAsFile;
+    bool bLoadSkipArchive;
+    ZipArc* pZip;
+    WCHAR szZipPath[MAX_PATH];
+    int iZipSel;
+    int zipDepth;
+    struct { ZipArc* z; WCHAR path[MAX_PATH]; int sel; } zipStack[kZipStackMax];
+    // CSV table
+    bool bCsvMode;
+    bool csvValid;
+    bool csvCut;
+    bool bCsvAuto;
+    bool bCsvHeader;
+    WCHAR csvDelim;
+    bool csvPrn;
+    int csvSortCol;
+    bool csvSortDesc;
+    int csvFilCol;
+    WCHAR csvFilPat[128];
+    int csvNCols;
+    std::vector<std::vector<std::wstring>> csvRows;
+    std::vector<int> csvW;
+    std::vector<int> csvMinW;
+    std::vector<char> csvNum;
+};
+
+static TabDoc g_tabs[TABS_MAX];
+static int g_cTabs = 1;
+static int g_iTab = 0;
+
+// The default member values of an empty document (what TabSaveLive leaves in
+// the live globals and what a freed slot returns to). Mirrors the file-scope
+// initializers of every global the document swap touches.
+static void TabDocInitEmpty(TabDoc& t)
+{
+    t = TabDoc();                        // pointers null, vectors empty (never ZeroMemory a vector!)
+    t.iView = VIEW_ANSI;
+    t.iLastTextView = VIEW_ANSI;
+    t.uAnsiCP = CP_ACP;
+    t.qwPendingGoto = (ULONGLONG)-1;
+    t.csvSortCol = -1;
+    t.csvFilCol = -1;
+    t.csvDelim = L',';
+    t.bCsvHeader = true;
+}
+
+// Free a FROZEN document's buffers (the slot returns to empty).
+static void TabDocDestroy(TabDoc& t)
+{
+    FreeViewText(t.pViewText);
+    delete[] t.tv.pLineStarts;
+    delete[] t.pFileBytes;
+    delete[] t.pBookmarks;
+    delete[] t.pBookmarkOffs;
+    delete[] t.pFilterOrig;
+    free(t.pLister);
+    if (t.pZip != nullptr) ZipClose(t.pZip);
+    for (int i = 0; i < t.zipDepth; i++)
+    {
+        if (t.zipStack[i].z != nullptr) ZipClose(t.zipStack[i].z);
+    }
+    std::vector<WCHAR>().swap(t.listerPool);
+    std::vector<std::vector<std::wstring>>().swap(t.csvRows);
+    std::vector<int>().swap(t.csvW);
+    std::vector<int>().swap(t.csvMinW);
+    std::vector<char>().swap(t.csvNum);
+    TabDocInitEmpty(t);
+}
+
+// Park the session-owned brushes across the tv copy: tabs must never hold a
+// brush TV_SyncBrush may delete while the tab is frozen (a greenbar toggle
+// deletes hbrGreen — a restored stale handle would paint nothing or double-
+// delete). Save/restore around the struct copy; the tab's copies are never
+// dereferenced because every restore overwrites them again.
+struct TvBrushes { HBRUSH hbrGreen, hbrHilite, hbrBookmark, hbrBmDot; HPEN hpenBmDot; };
+static void TvBrushesPark(TvBrushes& b) { b.hbrGreen = g_tv.hbrGreen; b.hbrHilite = g_tv.hbrHilite; b.hbrBookmark = g_tv.hbrBookmark; b.hbrBmDot = g_tv.hbrBmDot; b.hpenBmDot = g_tv.hpenBmDot; }
+static void TvBrushesKeep(TvBrushes& b) { g_tv.hbrGreen = b.hbrGreen; g_tv.hbrHilite = b.hbrHilite; g_tv.hbrBookmark = b.hbrBookmark; g_tv.hbrBmDot = b.hbrBmDot; g_tv.hpenBmDot = b.hpenBmDot; }
+
+// Move the LIVE document into a slot. Every pointer hands over ownership and
+// is nulled in the live globals; scalars reset to the empty-document values.
+static void TabSaveLive(TabDoc& t)
+{
+    TvBrushes b;
+    TvBrushesPark(b);
+    t.tv = g_tv;                         // text + index + selection move to the slot
+    t.pViewText = g_pViewText;
+    g_tv.pText = nullptr;
+    g_tv.pLineStarts = nullptr;
+    g_pViewText = nullptr;
+    TvBrushesKeep(b);                    // the slot's brush copies are never read
+
+    t.pFileBytes = pFileBytes;  pFileBytes = nullptr;
+    t.cbFile = cbFile;          cbFile = 0;
+    t.cbFileTotal = g_cbFileTotal;  g_cbFileTotal = 0;
+    t.qwBase = g_qwBase;        g_qwBase = 0;
+    t.iView = iView;            iView = VIEW_ANSI;
+    t.iLastTextView = g_iLastTextView;  g_iLastTextView = VIEW_ANSI;
+    t.uAnsiCP = g_uAnsiCP;      g_uAnsiCP = CP_ACP;
+    t.iSyntaxLang = g_iSyntaxLang;  g_iSyntaxLang = 0;
+    lstrcpynW(t.szFile, g_szCurrentFile, MAX_PATH);  g_szCurrentFile[0] = L'\0';
+    t.bStdinDoc = g_bStdinDoc;  g_bStdinDoc = false;
+    t.bClipDoc = g_bClipDoc;    g_bClipDoc = false;
+    t.ftWatch = g_ftWatch;      g_ftWatch = {};
+    t.cbWatchSize = g_cbWatchSize;  g_cbWatchSize = 0;
+    t.qwPendingGoto = g_qwPendingGoto;  g_qwPendingGoto = (ULONGLONG)-1;
+    t.iCaretCol = g_iCaretCol;  g_iCaretCol = -1;
+
+    t.pBookmarks = g_pBookmarks;        g_pBookmarks = nullptr;
+    t.pBookmarkOffs = g_pBookmarkOffs;  g_pBookmarkOffs = nullptr;
+    t.cBookmarks = g_cBookmarks;        g_cBookmarks = 0;
+    t.cBookmarksMax = g_cBookmarksMax;  g_cBookmarksMax = 0;
+
+    t.bFilter = g_bFilter;      g_bFilter = false;
+    t.pFilterOrig = g_pFilterOrig;      g_pFilterOrig = nullptr;
+    t.cFilterShown = g_cFilterShown;    g_cFilterShown = 0;
+    t.cFilterTotal = g_cFilterTotal;    g_cFilterTotal = 0;
+
+    t.bListerMode = g_bListerMode;      g_bListerMode = false;
+    t.bListerReturn = g_bListerReturn;  g_bListerReturn = false;
+    lstrcpynW(t.szListerDir, g_szListerDir, MAX_PATH);  g_szListerDir[0] = L'\0';
+    t.pLister = g_pLister;      g_pLister = nullptr;
+    t.cLister = g_cLister;      g_cLister = 0;
+    t.cListerCap = g_cListerCap;        g_cListerCap = 0;
+    t.iListerSel = g_iListerSel;        g_iListerSel = 0;
+    t.cListerHidden = g_cListerHidden;  g_cListerHidden = 0;
+    t.listerPool.swap(g_listerPool);    // O(1): the name pool moves with the doc
+
+    t.bZipMode = g_bZipMode;    g_bZipMode = false;
+    t.bZipReturn = g_bZipReturn;        g_bZipReturn = false;
+    t.bZipOpenAsFile = g_bZipOpenAsFile;    g_bZipOpenAsFile = false;
+    t.bLoadSkipArchive = g_bLoadSkipArchive;    g_bLoadSkipArchive = false;
+    t.pZip = g_pZip;            g_pZip = nullptr;
+    lstrcpynW(t.szZipPath, g_szZipPath, MAX_PATH);  g_szZipPath[0] = L'\0';
+    t.iZipSel = g_iZipSel;      g_iZipSel = 0;
+    t.zipDepth = g_zipDepth;    g_zipDepth = 0;
+    CopyMemory(t.zipStack, g_zipStack, sizeof(g_zipStack));
+    ZeroMemory(g_zipStack, sizeof(g_zipStack));
+
+    t.bCsvMode = g_bCsvMode;    g_bCsvMode = false;
+    t.csvValid = g_csvValid;    g_csvValid = false;
+    t.csvCut = g_csvCut;        g_csvCut = false;
+    t.bCsvAuto = g_bCsvAuto;    g_bCsvAuto = false;
+    t.bCsvHeader = g_bCsvHeader;        g_bCsvHeader = true;
+    t.csvDelim = g_csvDelim;    g_csvDelim = L',';
+    t.csvPrn = g_csvPrn;        g_csvPrn = false;
+    t.csvSortCol = g_csvSortCol;        g_csvSortCol = -1;
+    t.csvSortDesc = g_csvSortDesc;      g_csvSortDesc = false;
+    t.csvFilCol = g_csvFilCol;  g_csvFilCol = -1;
+    lstrcpynW(t.csvFilPat, g_csvFilPat, (int)_countof(t.csvFilPat));  g_csvFilPat[0] = L'\0';
+    t.csvNCols = g_csvNCols;    g_csvNCols = 0;
+    t.csvRows.swap(g_csvRows);  // the parsed table moves with the doc
+    t.csvW.swap(g_csvW);
+    t.csvMinW.swap(g_csvMinW);
+    t.csvNum.swap(g_csvNum);
+}
+
+// Move a slot's document back into the live globals. The slot returns to the
+// empty-document default.
+static void TabRestoreLive(TabDoc& t)
+{
+    TvBrushes b;
+    TvBrushesPark(b);
+    g_tv = t.tv;
+    g_pViewText = t.pViewText;
+    t.pViewText = nullptr;
+    t.tv.pText = nullptr;
+    t.tv.pLineStarts = nullptr;
+    TvBrushesKeep(b);
+
+    pFileBytes = t.pFileBytes;      t.pFileBytes = nullptr;
+    cbFile = t.cbFile;              t.cbFile = 0;
+    g_cbFileTotal = t.cbFileTotal;  t.cbFileTotal = 0;
+    g_qwBase = t.qwBase;            t.qwBase = 0;
+    iView = t.iView;                t.iView = VIEW_ANSI;
+    g_iLastTextView = t.iLastTextView;  t.iLastTextView = VIEW_ANSI;
+    g_uAnsiCP = t.uAnsiCP;          t.uAnsiCP = CP_ACP;
+    g_iSyntaxLang = t.iSyntaxLang;  t.iSyntaxLang = 0;
+    lstrcpynW(g_szCurrentFile, t.szFile, MAX_PATH);     t.szFile[0] = L'\0';
+    g_bStdinDoc = t.bStdinDoc;          t.bStdinDoc = false;
+    g_bClipDoc = t.bClipDoc;            t.bClipDoc = false;
+    g_ftWatch = t.ftWatch;          t.ftWatch = {};
+    g_cbWatchSize = t.cbWatchSize;  t.cbWatchSize = 0;
+    g_qwPendingGoto = t.qwPendingGoto;      t.qwPendingGoto = (ULONGLONG)-1;
+    g_iCaretCol = t.iCaretCol;      t.iCaretCol = -1;
+
+    g_pBookmarks = t.pBookmarks;    t.pBookmarks = nullptr;
+    g_pBookmarkOffs = t.pBookmarkOffs;      t.pBookmarkOffs = nullptr;
+    g_cBookmarks = t.cBookmarks;    t.cBookmarks = 0;
+    g_cBookmarksMax = t.cBookmarksMax;      t.cBookmarksMax = 0;
+
+    g_bFilter = t.bFilter;          t.bFilter = false;
+    g_pFilterOrig = t.pFilterOrig;  t.pFilterOrig = nullptr;
+    g_cFilterShown = t.cFilterShown;        t.cFilterShown = 0;
+    g_cFilterTotal = t.cFilterTotal;        t.cFilterTotal = 0;
+
+    g_bListerMode = t.bListerMode;          t.bListerMode = false;
+    g_bListerReturn = t.bListerReturn;      t.bListerReturn = false;
+    lstrcpynW(g_szListerDir, t.szListerDir, MAX_PATH);      t.szListerDir[0] = L'\0';
+    g_pLister = t.pLister;          t.pLister = nullptr;
+    g_cLister = t.cLister;          t.cLister = 0;
+    g_cListerCap = t.cListerCap;    t.cListerCap = 0;
+    g_iListerSel = t.iListerSel;    t.iListerSel = 0;
+    g_cListerHidden = t.cListerHidden;      t.cListerHidden = 0;
+    g_listerPool.swap(t.listerPool);
+
+    g_bZipMode = t.bZipMode;        t.bZipMode = false;
+    g_bZipReturn = t.bZipReturn;    t.bZipReturn = false;
+    g_bZipOpenAsFile = t.bZipOpenAsFile;    t.bZipOpenAsFile = false;
+    g_bLoadSkipArchive = t.bLoadSkipArchive;    t.bLoadSkipArchive = false;
+    g_pZip = t.pZip;                t.pZip = nullptr;
+    lstrcpynW(g_szZipPath, t.szZipPath, MAX_PATH);      t.szZipPath[0] = L'\0';
+    g_iZipSel = t.iZipSel;          t.iZipSel = 0;
+    g_zipDepth = t.zipDepth;        t.zipDepth = 0;
+    CopyMemory(g_zipStack, t.zipStack, sizeof(t.zipStack));
+    ZeroMemory(t.zipStack, sizeof(t.zipStack));
+
+    g_bCsvMode = t.bCsvMode;        t.bCsvMode = false;
+    g_csvValid = t.csvValid;        t.csvValid = false;
+    g_csvCut = t.csvCut;            t.csvCut = false;
+    g_bCsvAuto = t.bCsvAuto;        t.bCsvAuto = false;
+    g_bCsvHeader = t.bCsvHeader;    t.bCsvHeader = true;
+    g_csvDelim = t.csvDelim;        t.csvDelim = L',';
+    g_csvPrn = t.csvPrn;            t.csvPrn = false;
+    g_csvSortCol = t.csvSortCol;    t.csvSortCol = -1;
+    g_csvSortDesc = t.csvSortDesc;  t.csvSortDesc = false;
+    g_csvFilCol = t.csvFilCol;      t.csvFilCol = -1;
+    lstrcpynW(g_csvFilPat, t.csvFilPat, (int)_countof(g_csvFilPat));    t.csvFilPat[0] = L'\0';
+    g_csvNCols = t.csvNCols;        t.csvNCols = 0;
+    g_csvRows.swap(t.csvRows);
+    g_csvW.swap(t.csvW);
+    g_csvMinW.swap(t.csvMinW);
+    g_csvNum.swap(t.csvNum);
+}
+
+// Teardown of the LIVE document (the selected tab being closed). ResetViewer
+// owns this sequence (frees + title + status); the tab layer adds the state
+// ResetViewer never manages (CSV model, code page, syntax language, zip
+// stack remnants).
+static void TabDestroyLiveDoc(void)
+{
+    FilterFreeOrig();            // direct: g_bFilter may legitimately be false
+    g_bFilter = false;
+    g_cFilterShown = 0;
+    g_cFilterTotal = 0;
+    ResetViewer();               // bytes + bookmarks + lister + zip + view text + title + status
+    g_uAnsiCP = CP_ACP;
+    g_iSyntaxLang = 0;
+    g_csvRows.clear();
+    g_csvW.clear();
+    g_csvMinW.clear();
+    g_csvNum.clear();
+    g_bCsvMode = false;
+    g_csvValid = false;
+    g_csvNCols = 0;
+    g_csvCut = false;
+    g_bCsvAuto = false;
+    g_csvSortCol = -1;
+    g_csvSortDesc = false;
+    g_csvFilCol = -1;
+    g_csvFilPat[0] = L'\0';
+    g_iCaretCol = -1;
+}
+
+// TRUE when a tab operation must not swap the document right now: a worker
+// whose posted result mutates the view is still running. (The OS-cache
+// prefetch and Find in Files never touch the view and stay allowed.)
+static bool TabOpsBlocked(void)
+{
+    if (g_pJob != nullptr) { StatusFlash(L"Wait for the load to finish."); return true; }   // 11.04: ESC has no load branch — the old text promised a cancel that does not exist
+    if (g_bInByteSearch) { StatusFlash(L"Find Bytes is running — wait for it or press ESC."); return true; }
+    if (g_bWFActive) { StatusFlash(L"Find is still scanning the file."); return true; }
+    if (g_hCmpThread != nullptr || g_hCmpDlg != nullptr) { StatusFlash(L"Compare is running — close its window first."); return true; }
+    if (g_pZipJob != nullptr) { StatusFlash(L"ZIP extraction is running — wait for it."); return true; }
+    return false;
+}
+
+// Title bar text for whatever document is live (one helper instead of the
+// per-mode call sites' formats drifting apart on a tab switch). The formats
+// are exactly the ones each mode's own path already writes.
+static void UpdateTitleForDoc(void)
+{
+    if (hWndMain == nullptr) return;
+    WCHAR szFull[MAX_LOADSTRING + MAX_PATH + 8];
+    if (g_bListerMode)
+    {
+        wnsprintfW(szFull, (int)_countof(szFull), L"4More \x2014 Lister: %s", g_szListerDir);
+    }
+    else if (g_bZipMode && pFileBytes == nullptr)
+    {
+        wnsprintfW(szFull, (int)_countof(szFull), L"4More \x2014 Archive: %s", g_szZipPath);
+    }
+    else if (g_bZipMode)
+    {
+        if (g_szCurrentFile[0] != L'\0')
+            wnsprintfW(szFull, (int)_countof(szFull), L"4More \x2014 %s", g_szCurrentFile);
+        else
+            wnsprintfW(szFull, (int)_countof(szFull), L"4More \x2014 ZIP member");
+    }
+    else if (g_bClipDoc)
+    {
+        wnsprintfW(szFull, (int)_countof(szFull), L"%s - CLIPBOARD", szTitle);
+    }
+    else if (g_bStdinDoc)
+    {
+        wnsprintfW(szFull, (int)_countof(szFull), L"%s - STDIN", szTitle);
+    }
+    else if (g_szCurrentFile[0] != L'\0')
+    {
+        // A real file: the load path's format.
+        wnsprintfW(szFull, (int)_countof(szFull), L"%s - %s", szTitle, g_szCurrentFile);
+    }
+    else
+    {
+        lstrcpynW(szFull, szTitle, (int)_countof(szFull));
+    }
+    SetWindowTextW(hWndMain, szFull);
+}
+
+// One refresh after any document swap: memos, paint caches, compare results
+// (they name offsets of the page that just left), scroll position, caret,
+// title, menus, marks and one synchronous frame.
+static void TabRefreshUI(void)
+{
+    g_iLineMemo0Char = -1; g_iLineMemo0Line = -1;
+    g_iLineMemo1Char = -1; g_iLineMemo1Line = -1;
+    WrapRowsMemoReset();
+    g_tv.bGutterDirty = true;
+    g_tv.iPaintedRulerX = -1;
+    g_tv.iPaintedCurLine = -1;
+    g_tv.iPaintedSelLo = -1;
+    g_tv.iPaintedSelHi = -1;
+    // The compare hits belong to the page that left; Next/Previous Difference
+    // re-runs Compare with... after a switch.
+    g_cCmpHits = 0;
+    g_iCmpCur = -1;
+    TV_SyncState();              // flags / WS_HSCROLL style / brushes + scroll ranges
+    LayoutEdit();                // the strip appears / disappears with the tab count —
+                                 // BEFORE the first paint, so the control never paints
+                                 // over the strip's band with its old rectangle
+    if (g_tv.hWnd != nullptr)
+    {
+        SCROLLINFO si = {}; si.cbSize = sizeof(si); si.fMask = SIF_POS; si.nPos = g_tv.iFirstVisible;
+        SetScrollInfo(g_tv.hWnd, SB_VERT, &si, TRUE);
+        TV_PositionCaret();
+        InvalidateRect(g_tv.hWnd, nullptr, FALSE);
+        UpdateWindow(g_tv.hWnd);
+    }
+    if (hWndMain != nullptr)
+    {
+        UpdateTitleForDoc();
+        UpdateViewMenu();
+        InvalidateRect(hWndMain, nullptr, FALSE);
+        UpdateWindow(hWndMain);
+    }
+    UpdateMenuEnable();
+    UpdateStatusBar(true);
+}
+
+void TabSwitchTo(int iNew)
+{
+    if (iNew < 0 || iNew >= g_cTabs || iNew == g_iTab) return;
+    if (TabOpsBlocked()) return;    // no swap while a view-bound worker is out
+    SaveFilePosition();          // where the leaving document was left
+    TabSaveLive(g_tabs[g_iTab]);
+    g_iTab = iNew;
+    TabRestoreLive(g_tabs[g_iTab]);
+    TabRefreshUI();
+}
+
+void TabCycle(int iDir)
+{
+    if (g_cTabs < 2 || iDir == 0) return;
+    const int iNew = (g_iTab + iDir + g_cTabs) % g_cTabs;
+    TabSwitchTo(iNew);
+}
+
+// File > New Tab (Ctrl+T): the current document freezes into its slot and a
+// new tab opens showing the Lister, in the current document's folder (or the
+// last folder the Lister visited; otherwise the process current directory).
+void TabNewTab(void)
+{
+    if (TabOpsBlocked()) return;
+    if (g_cTabs >= TABS_MAX)
+    {
+        StatusFlash(L"Tab limit reached (16 tabs).");
+        return;
+    }
+    WCHAR szDir[MAX_PATH] = {};
+    if (g_bListerMode && g_szListerDir[0] != L'\0')
+    {
+        lstrcpynW(szDir, g_szListerDir, MAX_PATH);
+    }
+    else if (g_szCurrentFile[0] != L'\0' && g_szCurrentFile[0] != L'(')
+    {
+        lstrcpynW(szDir, g_szCurrentFile, MAX_PATH);
+        PathRemoveFileSpecW(szDir);
+    }
+    SaveFilePosition();
+    TabSaveLive(g_tabs[g_iTab]);
+    g_iTab = g_cTabs++;          // the fresh slot: its TabDoc is empty
+    EnterListerMode(szDir[0] != L'\0' ? szDir : nullptr);
+    TabRefreshUI();
+}
+
+// Remove slot i — its document must already be destroyed by the caller.
+// Move-assignment hands the vectors over without deep copies; the tail slot
+// keeps stale pointer COPIES (owned by its left neighbour now), which
+// TabDocInitEmpty drops without freeing.
+static void TabRemoveSlot(int i)
+{
+    for (int k = i; k + 1 < g_cTabs; k++)
+    {
+        g_tabs[k] = std::move(g_tabs[k + 1]);
+    }
+    TabDocInitEmpty(g_tabs[g_cTabs - 1]);
+    g_cTabs--;
+}
+
+// File > Close Tab (Ctrl+W). The LAST tab is the window: closing it closes
+// 4More (WM_CLOSE runs the normal save-and-exit path).
+void TabCloseTab(void)
+{
+    TabCloseAt(g_iTab);
+}
+
+// Close tab i (menu / Ctrl+W for the active one, middle-click for any).
+// Invariant: the ACTIVE slot is always EMPTY (its document lives in the live
+// globals); only inactive slots hold frozen documents.
+void TabCloseAt(int i)
+{
+    if (i < 0 || i >= g_cTabs) return;
+    if (g_cTabs == 1)
+    {
+        if (hWndMain != nullptr) SendMessage(hWndMain, WM_CLOSE, 0, 0);
+        return;
+    }
+    if (TabOpsBlocked()) return;
+    const int iActiveOld = g_iTab;
+    if (i == iActiveOld)
+    {
+        TabDestroyLiveDoc();                                 // the live document dies here
+        TabRemoveSlot(i);
+        g_iTab = (i < g_cTabs) ? i : g_cTabs - 1;            // a neighbour takes over
+        TabRestoreLive(g_tabs[g_iTab]);
+    }
+    else
+    {
+        TabDocDestroy(g_tabs[i]);                            // a frozen document dies here
+        TabRemoveSlot(i);
+        if (iActiveOld > i) g_iTab = iActiveOld - 1;         // the active one shifted left
+    }
+    TabRefreshUI();
+}
+
+// WM_DESTROY: every frozen document dies with the process.
+void TabDestroyAll(void)
+{
+    for (int i = 0; i < g_cTabs; i++)
+    {
+        if (i != g_iTab) TabDocDestroy(g_tabs[i]);
+    }
+    TabDocInitEmpty(g_tabs[0]);
+    g_cTabs = 1;
+    g_iTab = 0;
+}
+
+/* -------------------------------------------------------------------------------------------- */
+// 11.01: SESSION. Options > Load Session on Start (INI 4More\LoadSession,
+// default on): the whole tab set of real files — path + first visible line —
+// is written to [Session] on every exit and rebuilt at startup. Only real
+// file documents qualify (Lister folders, archives, STDIN and the clipboard
+// are session-transient by design); a command-line file or a stdin pipe
+// overrides the restore. The restore is a QUEUE driven from ApplyLoadResult:
+// one document loads, lands, freezes into its slot, the next one loads —
+// the same one-tab-at-a-time discipline the async loader enforces everywhere
+// else. The view lands on the saved line through g_qwPendingLine, the +N
+// one-shot.
+static void SessionStartRestore(void)
+{
+    g_cSessionQueue = 0;
+    for (int i = 1; i < g_cSession && i < SESSION_MAX; i++)
+    {
+        g_kSessionQueue[g_cSessionQueue++] = g_kSession[i];
+    }
+    g_iSessionActive = (g_iSessionActive >= 0 && g_iSessionActive < g_cSession) ? g_iSessionActive : 0;
+    g_bSessionRestoring = true;
+    g_qwPendingLine = (g_kSession[0].iLine > 0) ? (ULONGLONG)g_kSession[0].iLine : 0;
+    LoadFile(g_kSession[0].szPath);
+}
+
+// 11.04: the queue advance, factored out of SessionRestoreStep so a session
+// doc that never lands a FILE load (an archive path diverts to EnterZipMode)
+// can continue the queue too, and a failed open can skip the freeze.
+// bFreezeCurrent: the just-shown document is real (freeze it into its tab);
+// false leaves the (empty) live slot in place for the next entry.
+static void SessionRestoreNext(bool bFreezeCurrent)
+{
+    if (g_cSessionQueue == 0 || g_cTabs >= TABS_MAX)
+    {
+        g_bSessionRestoring = false;
+        if (g_iSessionActive > 0 && g_iSessionActive < g_cTabs)
+        {
+            TabSwitchTo(g_iSessionActive);      // the tab the session was closed on
+        }
+        return;
+    }
+    const SessionDoc d = g_kSessionQueue[0];
+    for (int i = 1; i < g_cSessionQueue; i++)
+    {
+        g_kSessionQueue[i - 1] = g_kSessionQueue[i];
+    }
+    g_cSessionQueue--;
+    if (bFreezeCurrent)
+    {
+        SaveFilePosition();                     // where the landing doc was left
+        TabSaveLive(g_tabs[g_iTab]);            // freeze it into its slot
+        g_iTab = g_cTabs++;
+    }
+    g_qwPendingLine = (d.iLine > 0) ? (ULONGLONG)d.iLine : 0;
+    LoadFile(d.szPath);
+}
+
+// The queue's step, called from ApplyLoadResult for every FILE load that
+// lands while a restore is running (page loads cannot interleave: the queue
+// advances synchronously inside the same handler).
+static void SessionRestoreStep(LoadJob* pJob)
+{
+    if (!g_bSessionRestoring || pJob->qwBase != 0 || pJob->bStdin)
+    {
+        return;
+    }
+    // 11.04: a failed open left the live slot EMPTY — freezing it produced a
+    // permanent "New" tab per missing file (and enough of them hit TABS_MAX
+    // and cut the restore short). The next entry loads into the same slot.
+    SessionRestoreNext(!pJob->bOpenFailed);
+}
+
+static void FifResultsLayout(HWND hDlg)
+{
+    RECT rc;
+    if (!GetClientRect(hDlg, &rc))
+    {
+        return;
+    }
+    const int cx = rc.right - rc.left;
+    const int cy = rc.bottom - rc.top;
+    SetWindowPos(GetDlgItem(hDlg, IDC_FIF_SUMMARY), nullptr, 8, 6, cx - 16, 12, SWP_NOZORDER | SWP_NOACTIVATE);
+    HWND hList = GetDlgItem(hDlg, IDC_FIF_LIST);
+    SetWindowPos(hList, nullptr, 8, 22, cx - 16, cy - 22 - 8 - 14, SWP_NOZORDER | SWP_NOACTIVATE);
+    // the buttons only MOVE (their dialog-unit sizes must not turn into pixels)
+    HWND hBtn = GetDlgItem(hDlg, IDCANCEL);
+    HWND hBtnOpen = GetDlgItem(hDlg, IDOK);
+    RECT rcB, rcO;
+    GetWindowRect(hBtn, &rcB);
+    GetWindowRect(hBtnOpen, &rcO);
+    const int cxB = rcB.right - rcB.left, cyB = rcB.bottom - rcB.top;
+    const int cyO = rcO.bottom - rcO.top;
+    SetWindowPos(hBtn, nullptr, cx - cxB - 8, cy - cyB - 6, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(hBtnOpen, nullptr, cx - cxB - cxB - 16, cy - cyO - 6, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    // the sideways extent follows the wider box (wide paths must scroll, not clip)
+    SendDlgItemMessageW(hDlg, IDC_FIF_LIST, LB_SETHORIZONTALEXTENT, (cx > 2400) ? (UINT)cx : 2400, 0);
+}
+
+// The click that opens a hit: reuse the tab that already shows the file
+// (jump to the line there) or open the file in a NEW tab (the TabNewTab
+// freeze-and-switch discipline, without the Lister). Guarded by
+// TabOpsBlocked like every tab operation.
+static void FifOpenHit(HWND hDlg)
+{
+    const int i = (int)SendDlgItemMessageW(hDlg, IDC_FIF_LIST, LB_GETCURSEL, 0, 0);
+    if (i < 0 || i >= g_cFifHits || g_pFifHits == nullptr)
+    {
+        return;
+    }
+    if (TabOpsBlocked())
+    {
+        StatusFlash(L"Busy — try again when the current operation finishes.");
+        return;
+    }
+    const FifHit& h = g_pFifHits[i];
+    int iTab = -1;
+    if (g_szCurrentFile[0] != L'\0' && lstrcmpiW(g_szCurrentFile, h.szPath) == 0)
+    {
+        iTab = g_iTab;                                  // the hit's file IS the live document
+    }
+    else
+    {
+        for (int k = 0; k < g_cTabs; k++)
+        {
+            if (g_tabs[k].szFile[0] != L'\0' && lstrcmpiW(g_tabs[k].szFile, h.szPath) == 0)
+            {
+                iTab = k;
+                break;
+            }
+        }
+    }
+    if (iTab >= 0)
+    {
+        TabSwitchTo(iTab);                              // no-op when it is already live
+        GoToLine((h.iLine > 0) ? (ULONGLONG)h.iLine : 1);
+        return;
+    }
+    if (g_cTabs >= TABS_MAX)
+    {
+        StatusFlash(L"Tab limit reached (16 tabs).");
+        return;
+    }
+    SaveFilePosition();                                 // where the leaving document was left
+    TabSaveLive(g_tabs[g_iTab]);
+    g_iTab = g_cTabs++;                                 // fresh slot: a valid empty TabDoc by invariant
+    TabDocInitEmpty(g_tabs[g_iTab]);                    // belt and braces: an empty slot cannot double-free
+    g_qwPendingLine = (h.iLine > 0) ? (ULONGLONG)h.iLine : 0;
+    LoadFile(h.szPath);
+    TabRefreshUI();                                     // the strip shows the new tab now; content lands async
+}
+
+static INT_PTR CALLBACK FifResultsProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    UNREFERENCED_PARAMETER(lParam);
+    switch (message)
+    {
+    case WM_INITDIALOG:
+    {
+        WCHAR szSum[160];
+        wnsprintfW(szSum, (int)_countof(szSum), L"%d matches in %d files%s",
+            g_cFifHits, g_cFifFiles, g_bFifCap ? L" (result list capped)" : L"");
+        SetDlgItemTextW(hDlg, IDC_FIF_SUMMARY, szSum);
+        // 11.03: bulk-fill with redraw suspended (a capped result list is
+        // thousands of LB_ADDSTRINGs; each used to repaint while the flag
+        // was still on) and the list handle hoisted out of the loop.
+        HWND hList = GetDlgItem(hDlg, IDC_FIF_LIST);
+        SendMessageW(hList, WM_SETREDRAW, FALSE, 0);
+        const WCHAR* p = g_szFifResult;
+        while (*p != L'\0')
+        {
+            const WCHAR* e = p;
+            while (*e != L'\0' && *e != L'\n') e++;     // lines end "\r\n"
+            int cch = (int)(e - p);
+            if (cch > 0 && p[cch - 1] == L'\r') cch--;
+            if (cch > 0)
+            {
+                WCHAR szLine[512];
+                int c = (cch > (int)_countof(szLine) - 1) ? (int)_countof(szLine) - 1 : cch;
+                lstrcpynW(szLine, p, c + 1);
+                SendMessageW(hList, LB_ADDSTRING, 0, (LPARAM)szLine);
+            }
+            if (*e == L'\0') break;
+            p = e + 1;
+        }
+        SendMessageW(hList, WM_SETREDRAW, TRUE, 0);
+        SendMessageW(hList, LB_SETCURSEL, 0, 0);
+        InvalidateRect(hList, nullptr, TRUE);           // one paint for the whole list
+        FifResultsLayout(hDlg);                         // WM_SIZE may not fire before the first ShowWindow
+        SetFocus(hList);
+        return FALSE;                                   // we set the focus ourselves
+    }
+    case WM_SIZE:
+        FifResultsLayout(hDlg);
+        return 0;
+    case WM_GETMINMAXINFO:
+        {
+            MINMAXINFO* pMMI = (MINMAXINFO*)lParam;     // a small dialog cannot lay the list out
+            pMMI->ptMinTrackSize.x = 420;
+            pMMI->ptMinTrackSize.y = 280;
+        }
+        return 0;
+    case WM_COMMAND:
+        if ((LOWORD(wParam) == IDC_FIF_LIST && HIWORD(wParam) == LBN_DBLCLK) || LOWORD(wParam) == IDOK)
+        {
+            FifOpenHit(hDlg);                           // 11.03: direct call (the 11.01 modal self-message indirection is gone)
+            return TRUE;
+        }
+        if (LOWORD(wParam) == IDCANCEL)
+        {
+            DestroyWindow(hDlg);                        // modeless: DestroyWindow, not EndDialog
+            return TRUE;
+        }
+        break;
+    case WM_CLOSE:
+        DestroyWindow(hDlg);
+        return 0;
+    case WM_DESTROY:
+        g_hDlgFifResults = nullptr;
+        FifFreeHits();                                  // the table lives as long as the window
+        break;
+    }
+    return FALSE;
+}
+
+
+/* -------------------------------------------------------------------------------------------- */
+// 11.01: OPTIONS > PREFERENCES — every program option in one place, organized
+// as a category LISTBOX on the left and one child dialog per category on the
+// right. Extension recipe (why a listbox, not a tab control: no common-
+// control dependency, the pages are plain dialogs):
+//   * a new OPTION  = add the control to the matching IDD_PREFPAGE_* dialog
+//     and one load line + one apply line in that page's proc;
+//   * a new CATEGORY = one IDD_PREFPAGE_* dialog + one proc + one row in
+//     g_kPrefPages. Nothing else changes.
+// The menu carries fewer and fewer of these over time: Preferences is meant
+// to become their only home (the menu items stay in sync either way).
+// Pages load on creation and apply on OK (WM_APP_PREFAPPLY), then
+// PrefApplyEffects re-renders once for the whole shell.
+#define WM_APP_PREFAPPLY (WM_APP + 17)          // 11.01: private — shell OK → each page applies
+struct PrefPage { const WCHAR* pszTitle; int iRes; DLGPROC proc; };
+
+static INT_PTR CALLBACK PrefViewProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    UNREFERENCED_PARAMETER(lParam);
+    switch (message)
+    {
+    case WM_INITDIALOG:
+    {
+        CheckDlgButton(hDlg, ID_VIEW_LINENUMS, g_bLineNums ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, ID_VIEW_RULER, g_bRuler ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, ID_VIEW_GREENBAR, g_bGreenbar ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, ID_VIEW_HILITE, g_bHiliteLine ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, ID_VIEW_WHITESPACE, g_bShowWS ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, ID_OPTIONS_HILITEALL, g_bHiliteAll ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, ID_VIEW_WRAP, g_bWrap ? BST_CHECKED : BST_UNCHECKED);
+        SetDlgItemInt(hDlg, ID_VIEW_WRAPWIDTH, (UINT)g_iWrapWidth, TRUE);
+        SetDlgItemInt(hDlg, IDC_PREF_TABW, (UINT)g_iTabWidth, TRUE);
+        SetDlgItemInt(hDlg, ID_VIEW_FREEZECOLS, (UINT)g_iFreezeCols, TRUE);
+        WCHAR sz[24];
+        for (int i = 0; i < (int)_countof(g_iFontSizes); i++)
+        {
+            wsprintfW(sz, L"%d px", 0 - g_iFontSizes[i]);
+            SendDlgItemMessageW(hDlg, IDC_PREF_FONTSIZE, CB_ADDSTRING, 0, (LPARAM)sz);
+        }
+        SendDlgItemMessageW(hDlg, IDC_PREF_FONTSIZE, CB_SETCURSEL, g_iFontIndex, 0);
+        wsprintfW(sz, L"%d", 8);  SendDlgItemMessageW(hDlg, IDC_PREF_HEXBPL, CB_ADDSTRING, 0, (LPARAM)sz);
+        wsprintfW(sz, L"%d", 16); SendDlgItemMessageW(hDlg, IDC_PREF_HEXBPL, CB_ADDSTRING, 0, (LPARAM)sz);
+        wsprintfW(sz, L"%d", 32); SendDlgItemMessageW(hDlg, IDC_PREF_HEXBPL, CB_ADDSTRING, 0, (LPARAM)sz);
+        SendDlgItemMessageW(hDlg, IDC_PREF_HEXBPL, CB_SETCURSEL,
+            (g_iHexBpl == 8) ? 0 : (g_iHexBpl == 32) ? 2 : 1, 0);
+        wsprintfW(sz, L"%d", 1);  SendDlgItemMessageW(hDlg, IDC_PREF_HEXGROUP, CB_ADDSTRING, 0, (LPARAM)sz);
+        wsprintfW(sz, L"%d", 2);  SendDlgItemMessageW(hDlg, IDC_PREF_HEXGROUP, CB_ADDSTRING, 0, (LPARAM)sz);
+        wsprintfW(sz, L"%d", 4);  SendDlgItemMessageW(hDlg, IDC_PREF_HEXGROUP, CB_ADDSTRING, 0, (LPARAM)sz);
+        wsprintfW(sz, L"%d", 8);  SendDlgItemMessageW(hDlg, IDC_PREF_HEXGROUP, CB_ADDSTRING, 0, (LPARAM)sz);
+        SendDlgItemMessageW(hDlg, IDC_PREF_HEXGROUP, CB_SETCURSEL,
+            (g_iHexGroup == 1) ? 0 : (g_iHexGroup == 2) ? 1 : (g_iHexGroup == 4) ? 2 : 3, 0);
+        {
+            // the same names the View > Syntax menu carries (minus the prefix)
+            static const WCHAR* kSynNames[] = {
+                L"None", L"ASM", L"Basic/VB", L"C/C++", L"C#", L"Go", L"HTML / XML", L"Java",
+                L"JavaScript", L"JSON", L"Kotlin", L"Log", L"Pascal", L"PHP", L"Python",
+                L"Ruby", L"Rust", L"SQL", L"Swift"
+            };
+            static_assert(_countof(kSynNames) == SYN_LANG_COUNT, "Preferences syntax list must match SYN_LANG_COUNT");
+            for (int i = 0; i < (int)_countof(kSynNames); i++)
+            {
+                SendDlgItemMessageW(hDlg, IDC_PREF_SYNTAX, CB_ADDSTRING, 0, (LPARAM)kSynNames[i]);
+            }
+            SendDlgItemMessageW(hDlg, IDC_PREF_SYNTAX, CB_SETCURSEL,
+                (g_iSyntaxLang >= 0 && g_iSyntaxLang < SYN_LANG_COUNT) ? g_iSyntaxLang : 0, 0);
+        }
+        return TRUE;
+    }
+    case WM_APP_PREFAPPLY:
+    {
+        g_bLineNums = (IsDlgButtonChecked(hDlg, ID_VIEW_LINENUMS) == BST_CHECKED);
+        g_bRuler = (IsDlgButtonChecked(hDlg, ID_VIEW_RULER) == BST_CHECKED);
+        g_bGreenbar = (IsDlgButtonChecked(hDlg, ID_VIEW_GREENBAR) == BST_CHECKED);
+        g_bHiliteLine = (IsDlgButtonChecked(hDlg, ID_VIEW_HILITE) == BST_CHECKED);
+        g_bShowWS = (IsDlgButtonChecked(hDlg, ID_VIEW_WHITESPACE) == BST_CHECKED);
+        g_bHiliteAll = (IsDlgButtonChecked(hDlg, ID_OPTIONS_HILITEALL) == BST_CHECKED);
+        g_bWrap = (IsDlgButtonChecked(hDlg, ID_VIEW_WRAP) == BST_CHECKED);
+        const int iWW = GetDlgItemInt(hDlg, ID_VIEW_WRAPWIDTH, nullptr, FALSE);
+        g_iWrapWidth = (iWW > 0 && iWW <= 4096) ? iWW : 0;
+        int iTW = GetDlgItemInt(hDlg, IDC_PREF_TABW, nullptr, FALSE);
+        if (iTW < 1 || iTW > 16) iTW = 8;
+        g_iTabWidth = iTW;
+        int iFC = GetDlgItemInt(hDlg, ID_VIEW_FREEZECOLS, nullptr, FALSE);
+        if (iFC < 0 || iFC > 512) iFC = 0;
+        g_iFreezeCols = iFC;
+        const int iFont = (int)SendDlgItemMessageW(hDlg, IDC_PREF_FONTSIZE, CB_GETCURSEL, 0, 0);
+        if (iFont >= 0 && iFont != g_iFontIndex && iFont < (int)_countof(g_iFontSizes))
+        {
+            g_iFontIndex = iFont;
+            ApplyEditorFont();
+        }
+        const int iBpl = (int)SendDlgItemMessageW(hDlg, IDC_PREF_HEXBPL, CB_GETCURSEL, 0, 0);
+        if (iBpl >= 0) g_iHexBpl = (iBpl == 0) ? 8 : (iBpl == 2) ? 32 : 16;
+        const int iGrp = (int)SendDlgItemMessageW(hDlg, IDC_PREF_HEXGROUP, CB_GETCURSEL, 0, 0);
+        if (iGrp >= 0) g_iHexGroup = 1 << iGrp;
+        const int iSyn = (int)SendDlgItemMessageW(hDlg, IDC_PREF_SYNTAX, CB_GETCURSEL, 0, 0);
+        if (iSyn >= 0 && iSyn < SYN_LANG_COUNT && iSyn != g_iSyntaxLang)
+        {
+            g_iSyntaxLang = iSyn;
+        }
+        return TRUE;
+    }
+    }
+    return FALSE;
+}
+
+static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    UNREFERENCED_PARAMETER(lParam);
+    switch (message)
+    {
+    case WM_INITDIALOG:
+    {
+        CheckDlgButton(hDlg, ID_VIEW_ESCEXIT, g_bEscExit ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, ID_OPTIONS_LOADSESSION, g_bLoadSession ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, ID_PREF_REOPENLAST, g_bReopenLast ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, ID_PREF_REMEMBERPOS, g_bRememberPos ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, ID_PREF_PREFETCH, g_bPrefetch ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, ID_PREF_WATCH, g_bWatch ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, ID_OPTIONS_CTXMENU, g_bCtxMenuPref ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, ID_PREF_TAILJUMP, g_bTailJumpFirst ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, ID_PREF_WHOLEWORD, (fr.Flags & FR_WHOLEWORD) ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, ID_FIND_REGEX, g_bRegexFind ? BST_CHECKED : BST_UNCHECKED);
+        {
+            static const WCHAR* kThemes[] = { L"Auto", L"Light", L"Dark", L"Borland" };
+            for (int i = 0; i < (int)_countof(kThemes); i++)
+            {
+                SendDlgItemMessageW(hDlg, ID_PREF_THEME, CB_ADDSTRING, 0, (LPARAM)kThemes[i]);
+            }
+            SendDlgItemMessageW(hDlg, ID_PREF_THEME, CB_SETCURSEL,
+                (g_iTheme >= 0 && g_iTheme <= 3) ? g_iTheme : 0, 0);
+        }
+        return TRUE;
+    }
+    case WM_APP_PREFAPPLY:
+    {
+        g_bEscExit = (IsDlgButtonChecked(hDlg, ID_VIEW_ESCEXIT) == BST_CHECKED);
+        g_bLoadSession = (IsDlgButtonChecked(hDlg, ID_OPTIONS_LOADSESSION) == BST_CHECKED);
+        g_bReopenLast = (IsDlgButtonChecked(hDlg, ID_PREF_REOPENLAST) == BST_CHECKED);
+        g_bRememberPos = (IsDlgButtonChecked(hDlg, ID_PREF_REMEMBERPOS) == BST_CHECKED);
+        g_bPrefetch = (IsDlgButtonChecked(hDlg, ID_PREF_PREFETCH) == BST_CHECKED);
+        g_bWatch = (IsDlgButtonChecked(hDlg, ID_PREF_WATCH) == BST_CHECKED);
+        g_bCtxMenuPref = (IsDlgButtonChecked(hDlg, ID_OPTIONS_CTXMENU) == BST_CHECKED);
+        g_bTailJumpFirst = (IsDlgButtonChecked(hDlg, ID_PREF_TAILJUMP) == BST_CHECKED);
+        if (IsDlgButtonChecked(hDlg, ID_PREF_WHOLEWORD) == BST_CHECKED) fr.Flags |= FR_WHOLEWORD;
+        else fr.Flags &= ~FR_WHOLEWORD;
+        g_bRegexFind = (IsDlgButtonChecked(hDlg, ID_FIND_REGEX) == BST_CHECKED);
+        g_bRxCachedValid = false;
+        const int iTheme = (int)SendDlgItemMessageW(hDlg, ID_PREF_THEME, CB_GETCURSEL, 0, 0);
+        if (iTheme >= 0 && iTheme <= 3) g_iTheme = iTheme;
+        return TRUE;
+    }
+    }
+    return FALSE;
+}
+
+static INT_PTR CALLBACK PrefCsvProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    UNREFERENCED_PARAMETER(lParam);
+    switch (message)
+    {
+    case WM_INITDIALOG:
+        CheckDlgButton(hDlg, ID_CSV_HEADER, g_bCsvHeader ? BST_CHECKED : BST_UNCHECKED);
+        return TRUE;
+    case WM_APP_PREFAPPLY:
+        g_bCsvHeader = (IsDlgButtonChecked(hDlg, ID_CSV_HEADER) == BST_CHECKED);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static INT_PTR CALLBACK PrefColorsProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    UNREFERENCED_PARAMETER(lParam);
+    switch (message)
+    {
+    case WM_INITDIALOG:
+        return TRUE;
+    case WM_APP_PREFAPPLY:
+        return TRUE;                            // the pickers applied their own value live
+    case WM_COMMAND:
+    {
+        const UINT id = LOWORD(wParam);
+        if (id != ID_PREF_CLRWINDOW && id != ID_PREF_CLRTEXT && id != ID_PREF_CLRGREEN && id != ID_PREF_CLRGUTTER)
+        {
+            if (id == IDC_PREF_BTNRESET)
+            {
+                g_clrWindow = 0xFFFFFFFF;
+                g_clrText = 0xFFFFFFFF;
+                g_clrGreenbar = 0xFFFFFFFF;
+                g_clrGutter = 0xFFFFFFFF;
+                StatusFlash(L"Custom colors reset to the theme defaults.");
+            }
+            return TRUE;
+        }
+        COLORREF* pClr = (id == ID_PREF_CLRWINDOW) ? &g_clrWindow
+                       : (id == ID_PREF_CLRTEXT) ? &g_clrText
+                       : (id == ID_PREF_CLRGREEN) ? &g_clrGreenbar : &g_clrGutter;
+        COLORREF aclr[16] = {};
+        CHOOSECOLORW cc = {};
+        cc.lStructSize = sizeof(cc);
+        cc.hwndOwner = hDlg;
+        cc.rgbResult = (*pClr != 0xFFFFFFFF) ? *pClr : ThWindow();
+        cc.lpCustColors = aclr;
+        cc.Flags = CC_FULLOPEN;
+        if (ChooseColorW(&cc))
+        {
+            *pClr = cc.rgbResult;
+            ThemeApply();                       // brushes follow immediately
+            if (hWndMain != nullptr) InvalidateRect(hWndMain, nullptr, FALSE);
+            if (hEdit != nullptr) InvalidateRect(hEdit, nullptr, FALSE);
+        }
+        return TRUE;
+    }
+    }
+    return FALSE;
+}
+
+// The category table — one row per page, in display order. ADD A CATEGORY
+// HERE plus its dialog and proc; nothing else changes.
+static const PrefPage g_kPrefPages[] = {
+    { L"View",     IDD_PREFPAGE_VIEW,     PrefViewProc },
+    { L"Behavior", IDD_PREFPAGE_BEHAVIOR, PrefBehaviorProc },
+    { L"CSV",      IDD_PREFPAGE_CSV,      PrefCsvProc },
+    { L"Colors",   IDD_PREFPAGE_COLORS,   PrefColorsProc },
+};
+static HWND g_hPrefPages[_countof(g_kPrefPages)];
+
+static void PrefShowPage(HWND hDlg, int i)
+{
+    for (int k = 0; k < (int)_countof(g_kPrefPages); k++)
+    {
+        if (g_hPrefPages[k] != nullptr)
+        {
+            ShowWindow(g_hPrefPages[k], (k == i) ? SW_SHOW : SW_HIDE);
+        }
+    }
+    (void)hDlg;
+}
+
+static void PrefApplyEffects(void)
+{
+    ThemeApply();                               // theme + custom colors: brushes/fonts
+    TV_SyncState();                             // wrap / greenbar / hilite flags + scroll styles
+    // One re-render covers WrapWidth / TabWidth / HexBpl / HexGroup changes
+    // (a filtered view re-applies its filter only on load, so it is skipped).
+    if (pFileBytes != nullptr && cbFile > 0 && !g_bFilter)
+    {
+        ShowViewSafely();
+    }
+    LayoutEdit();                               // line numbers / ruler geometry may change
+    UpdateViewMenu();
+    UpdateMenuEnable();
+    if (hWndMain != nullptr)
+    {
+        InvalidateRect(hWndMain, nullptr, FALSE);
+        UpdateWindow(hWndMain);
+    }
+    if (hEdit != nullptr)
+    {
+        InvalidateRect(hEdit, nullptr, FALSE);
+    }
+}
+
+static INT_PTR CALLBACK PrefShellProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    UNREFERENCED_PARAMETER(lParam);
+    switch (message)
+    {
+    case WM_INITDIALOG:
+    {
+        // Create + position the pages: the content rect is everything right
+        // of the category listbox and above the buttons (pixel math from the
+        // actual controls — no dialog-unit conversion anywhere).
+        for (int i = 0; i < (int)_countof(g_kPrefPages); i++)
+        {
+            g_hPrefPages[i] = CreateDialogParamW(hInst, MAKEINTRESOURCEW(g_kPrefPages[i].iRes), hDlg, g_kPrefPages[i].proc, 0);
+            SendDlgItemMessageW(hDlg, IDC_PREF_TAB, LB_ADDSTRING, 0, (LPARAM)g_kPrefPages[i].pszTitle);
+        }
+        HWND hList = GetDlgItem(hDlg, IDC_PREF_TAB);
+        RECT rcList, rcDlg;
+        GetWindowRect(hList, &rcList);
+        GetWindowRect(hDlg, &rcDlg);
+        POINT ptTL = { rcList.right + 8, rcList.top + 4 };
+        POINT ptBR = { rcDlg.right - 8, rcList.bottom };
+        ScreenToClient(hDlg, &ptTL);
+        ScreenToClient(hDlg, &ptBR);
+        for (int i = 0; i < (int)_countof(g_kPrefPages); i++)
+        {
+            if (g_hPrefPages[i] != nullptr)
+            {
+                SetWindowPos(g_hPrefPages[i], HWND_TOP, ptTL.x, ptTL.y,
+                    ptBR.x - ptTL.x, ptBR.y - ptTL.y, SWP_NOACTIVATE);
+            }
+        }
+        SendDlgItemMessageW(hDlg, IDC_PREF_TAB, LB_SETCURSEL, 0, 0);
+        PrefShowPage(hDlg, 0);
+        return TRUE;
+    }
+    case WM_COMMAND:
+        if (LOWORD(wParam) == IDC_PREF_TAB && HIWORD(wParam) == LBN_SELCHANGE)
+        {
+            const int i = (int)SendDlgItemMessageW(hDlg, IDC_PREF_TAB, LB_GETCURSEL, 0, 0);
+            if (i >= 0 && i < (int)_countof(g_kPrefPages)) PrefShowPage(hDlg, i);
+            return TRUE;
+        }
+        if (LOWORD(wParam) == IDOK)
+        {
+            for (int i = 0; i < (int)_countof(g_kPrefPages); i++)
+            {
+                if (g_hPrefPages[i] != nullptr)
+                {
+                    SendMessageW(g_hPrefPages[i], WM_APP_PREFAPPLY, 0, 0);
+                }
+            }
+            PrefApplyEffects();
+            EndDialog(hDlg, 1);
+            return TRUE;
+        }
+        if (LOWORD(wParam) == IDCANCEL)
+        {
+            EndDialog(hDlg, 0);
+            return TRUE;
+        }
+        break;
+    case WM_DESTROY:
+        for (int i = 0; i < (int)_countof(g_kPrefPages); i++)
+        {
+            g_hPrefPages[i] = nullptr;          // the children die with the parent
+        }
+        break;
+    }
+    return FALSE;
+}
+
+// Options > Preferences (the first item): everything the menus carry and a
+// few things only the INI used to know, in one dialog.
+void OpenPreferences(HWND hWnd)
+{
+    DialogBoxParamW(hInst, MAKEINTRESOURCEW(IDD_PREFERENCES), hWnd, PrefShellProc, 0);
+}
+
+// The strip's height in PARENT client pixels (0 = hidden — the one-tab
+// default keeps the window pixel-identical to 10.x).
+int TabStripHeight(void)
+{
+    if (g_cTabs < 2 || iHexLineH <= 0) return 0;
+    return iHexLineH + 10;
+}
+
+// Repaint just the strip band (labels derive from the live document, so any
+// identity change — a load landing, Lister/ZIP entry — refreshes it).
+static void TabStripInvalidate(void)
+{
+    if (hWndMain == nullptr) return;
+    const int iH = TabStripHeight();
+    if (iH <= 0) return;
+    RECT rcClient;
+    if (!GetClientRect(hWndMain, &rcClient)) return;
+    RECT rc = { 0, 0, rcClient.right, iH };
+    InvalidateRect(hWndMain, &rc, FALSE);
+}
+
+// label rules: Lister: <leaf of dir>; ZIP list: <leaf> (archive); ZIP member /
+// file: <leaf>; clipboard / stdin: their marker; empty: "New".
+// bZipListOnScreen: ZIP mode with the ARCHIVE LIST on screen (no member bytes).
+static void TabLabelFromDoc(const WCHAR* szFile, bool bLister, const WCHAR* szListerDir,
+    bool bZip, bool bZipListOnScreen, const WCHAR* szZipPath, bool bStdin, bool bClip,
+    WCHAR* psz, int cch)
+{
+    const WCHAR* pszLeaf = PathFindFileNameW(szZipPath);
+    if (bLister)
+    {
+        const WCHAR* pszDirLeaf = PathFindFileNameW(szListerDir);
+        if (pszDirLeaf != nullptr && pszDirLeaf[0] != L'\0') wnsprintfW(psz, cch, L"Lister: %s", pszDirLeaf);
+        else lstrcpynW(psz, L"Lister", cch);
+    }
+    else if (bZip && bZipListOnScreen)
+    {
+        wnsprintfW(psz, cch, L"%s (archive)", (pszLeaf != nullptr && pszLeaf[0] != L'\0') ? pszLeaf : L"ZIP");
+    }
+    else if (bClip)
+    {
+        lstrcpynW(psz, L"Clipboard", cch);
+    }
+    else if (bStdin)
+    {
+        lstrcpynW(psz, L"STDIN", cch);
+    }
+    else if (szFile[0] == L'\0')
+    {
+        lstrcpynW(psz, L"New", cch);
+    }
+    else
+    {
+        const WCHAR* pszFileLeaf = PathFindFileNameW(szFile);
+        lstrcpynW(psz, (pszFileLeaf != nullptr && pszFileLeaf[0] != L'\0') ? pszFileLeaf : szFile, cch);
+    }
+}
+// The strip paints from the LIVE document (active tab) and the frozen slots
+// (the rest), so labels never go stale.
+static void TabLabelOf(int i, WCHAR* psz, int cch)
+{
+    if (i == g_iTab)
+    {
+        TabLabelFromDoc(g_szCurrentFile, g_bListerMode, g_szListerDir, g_bZipMode, pFileBytes == nullptr, g_szZipPath, g_bStdinDoc, g_bClipDoc, psz, cch);
+        return;
+    }
+    const TabDoc& t = g_tabs[i];
+    TabLabelFromDoc(t.szFile, t.bListerMode, t.szListerDir, t.bZipMode, t.pFileBytes == nullptr, t.szZipPath, t.bStdinDoc, t.bClipDoc, psz, cch);
+}
+
+
+// Owner-drawn tab strip: active tab on the window background with an accent
+// underline, the rest on the face color. Click = switch, middle-click = close.
+static void TabPaintStrip(HDC hdc, const RECT& rcClient)
+{
+    const int iH = TabStripHeight();
+    if (iH <= 0) return;
+    RECT rcStrip = { 0, 0, rcClient.right, iH };
+    FillRect(hdc, &rcStrip, ThBrushFace());
+    SetBkMode(hdc, TRANSPARENT);
+    HGDIOBJ hOldFont = SelectObject(hdc, hFont);
+    // The underline re-uses the selection color, cached on it (the SynColor
+    // idiom): one brush for the whole strip, rebuilt only when it changes.
+    static HBRUSH s_hbrAccent = nullptr;
+    static COLORREF s_clrAccent = 0xFFFFFFFF;
+    const COLORREF clrAccent = ThSelBg();
+    if (s_hbrAccent == nullptr || clrAccent != s_clrAccent)
+    {
+        if (s_hbrAccent != nullptr) DeleteObject(s_hbrAccent);
+        s_hbrAccent = CreateSolidBrush(clrAccent);
+        s_clrAccent = clrAccent;
+    }
+    int x = 2;
+    for (int i = 0; i < g_cTabs && x < rcClient.right; i++)
+    {
+        WCHAR szLabel[TAB_LABEL_MAX];
+        TabLabelOf(i, szLabel, TAB_LABEL_MAX);
+        SIZE sz = {};
+        GetTextExtentPoint32W(hdc, szLabel, lstrlenW(szLabel), &sz);
+        const bool bSel = (i == g_iTab);
+        int w = sz.cx + 2 * 10;
+        if (w < 4 * iHexCharW) w = 4 * iHexCharW;
+        if (w > 220) w = 220;
+        RECT rcTab = { x, 2, x + w, iH - (bSel ? 0 : 2) };
+        FillRect(hdc, &rcTab, bSel ? ThBrushWindow() : ThBrushFace());
+        if (bSel)
+        {
+            RECT rcLine = { x, iH - 3, x + w, iH };
+            FillRect(hdc, &rcLine, s_hbrAccent);
+        }
+        else
+        {
+            RECT rcSep = { x + w, 4, x + w + 1, iH - 4 };
+            FillRect(hdc, &rcSep, ThBrushLight());
+        }
+        SetTextColor(hdc, bSel ? GutterColor() : ColorOrDefault(g_clrText, ThText()));
+        RECT rcText = { x + 10, 0, x + w - 10, iH };
+        DrawTextW(hdc, szLabel, -1, &rcText, DT_LEFT | DT_END_ELLIPSIS | DT_SINGLELINE | DT_VCENTER);
+        x += w + (bSel ? 1 : 2);
+    }
+    SelectObject(hdc, hOldFont);
+}
+
+// Tab index under a strip point, -1 = none.
+static int TabHitTest(int x, int y)
+{
+    const int iH = TabStripHeight();
+    if (iH <= 0 || y < 0 || y >= iH) return -1;
+    // The paint walk is cheap (<= 16 tabs); replay its geometry exactly.
+    RECT rcClient;
+    if (hWndMain == nullptr || !GetClientRect(hWndMain, &rcClient)) return -1;
+    HDC hdc = GetDC(hWndMain);
+    if (hdc == nullptr) return -1;
+    HGDIOBJ hOldFont = SelectObject(hdc, hFont);
+    int xCur = 2;
+    int iHit = -1;
+    for (int i = 0; i < g_cTabs && xCur < rcClient.right; i++)
+    {
+        WCHAR szLabel[TAB_LABEL_MAX];
+        TabLabelOf(i, szLabel, TAB_LABEL_MAX);
+        SIZE sz = {};
+        GetTextExtentPoint32W(hdc, szLabel, lstrlenW(szLabel), &sz);
+        int w = sz.cx + 2 * 10;
+        if (w < 4 * iHexCharW) w = 4 * iHexCharW;
+        if (w > 220) w = 220;
+        if (x >= xCur && x < xCur + w) { iHit = i; break; }
+        xCur += w + ((i == g_iTab) ? 1 : 2);
+    }
+    SelectObject(hdc, hOldFont);
+    ReleaseDC(hWndMain, hdc);
+    return iHit;
 }
 
 
@@ -9030,6 +10731,20 @@ void LoadFile(const WCHAR* pacFilename)
         && ZipLooksLikeZip(pacFilename))
     {
         g_bZipEnterBackwards = bZipEnterBack;   // hand the one-shot over to EnterZipMode
+        if (g_bSessionRestoring)
+        {
+            // 11.04: an archive session doc cannot land a file load, so
+            // SessionRestoreStep would never fire — the restore stalled here
+            // and the next UNRELATED file the user opened resumed the queue
+            // (hijacking their document into a tab). The archive IS the
+            // queued doc: show it FIRST, then freeze its listing into its tab
+            // and continue the queue (freezing before EnterZipMode would have
+            // saved the pre-zip live view and the next entry's load would
+            // overwrite the listing).
+            EnterZipMode(pacFilename);
+            SessionRestoreNext(true);
+            return;
+        }
         EnterZipMode(pacFilename);
         return;
     }
@@ -9047,6 +10762,12 @@ LoadJob* BeginLoadJob(bool bStdin)
     // old file on screen with a status bar that says "0 bytes".
     ResetViewer();
     g_uAnsiCP = g_uCliCP;                  // 6.18: a fresh load starts with the command-line code page (not the last one picked)
+    // 11.00: the special identities ride their own flags (g_szCurrentFile
+    // stays empty for both — no path semantics may leak onto the markers).
+    // LoadStdin re-raises its flag right after this call; LoadFile's plain
+    // path never does, so a real file replaces a stdin/clipboard doc cleanly.
+    g_bStdinDoc = bStdin;
+    g_bClipDoc = false;
 
     LoadJob* pJob = new (std::nothrow) LoadJob();
     if (pJob == nullptr)
@@ -9091,6 +10812,7 @@ void LaunchLoadJob(LoadJob* pJob)
         return;
     }
     g_hLoadThread = (HANDLE)hThread;
+    TabStripInvalidate();           // 11.00: the active tab's label follows the new document
     if (hStatusBar != nullptr)
     {
         UpdateStatusBar();              // g_pJob is set: part 0 says "Loading..."
@@ -10482,6 +12204,7 @@ void ApplyLoadResult(LoadJob* pJob)
         wnsprintfW(szFull, (int)_countof(szFull), L"%s - %s", szTitle, pJob->bStdin ? L"STDIN" : pJob->szPath);
         SetWindowTextW(hWndMain, szFull);
     }
+    TabStripInvalidate();           // 11.00: the active tab's label follows the document
 
     WCHAR* pText = pJob->pText;
     pJob->pText = nullptr;
@@ -10656,7 +12379,7 @@ void ApplyLoadResult(LoadJob* pJob)
             {
                 // the offsets wait for their page: the GoToOffset below lands a
                 // NEW page and every landing clears the bookmarks
-                g_cPendingBm = (pe.cBm < 16) ? pe.cBm : 16;
+                g_cPendingBm = (pe.cBm < POS_BM_MAX) ? pe.cBm : POS_BM_MAX;
                 for (int i = 0; i < g_cPendingBm; i++)
                 {
                     g_qwPendingBm[i] = pe.qwbm[i];
@@ -10685,6 +12408,7 @@ void ApplyLoadResult(LoadJob* pJob)
         SetTimer(hWndMain, 1, 2000, nullptr);
     }
     ApplyPendingBookmarks();            // 6.22: a restore's bookmarks rebind on their page's landing
+    SessionRestoreStep(pJob);           // 11.01: the session queue advances when a file lands
     delete pJob;
 }
 
@@ -12099,6 +13823,8 @@ static void TV_ClearText(void)
     g_iLineMemo0Char = -1; g_iLineMemo0Line = -1;   // 5.6: the memos died with the old index
     g_iLineMemo1Char = -1; g_iLineMemo1Line = -1;
     WrapRowsMemoReset();   // 10.39: the wrap-row memo died with the old text too
+    TvVisMemoReset();      // 11.00: the VisCol memo slots die with the text too (the
+                           // allocator can hand the same address to another tab's document)
     g_tv.iMaxLineChars = 0;   // 5.2: horizontal range dies with the text
     g_tv.bTabs = false; g_tv.iMaxVisCols = 0;   // 6.08
     // 5.9.8: the SCROLLBAR RANGES die with the text too. TV_ClearText used
@@ -12469,7 +14195,10 @@ struct TvVisColMemo
     int iCol;
 };
 static TvVisColMemo s_visMemo0 = { nullptr, -1, false, -1, -1, 0 };
+static void TvVisMemoReset(void);   // defined once both slots exist (below)
+
 static TvVisColMemo s_visMemo1 = { nullptr, -1, false, -1, -1, 0 };
+static void TvVisMemoReset(void) { s_visMemo0.pText = nullptr; s_visMemo1.pText = nullptr; }
 
 static int TV_VisCol(int iLS, int iChar)
 {
@@ -12711,6 +14440,20 @@ static void TV_UpdateScrollRanges(void)
 // non-load paths) it builds the index inline as before.
 static void TV_SetText(WCHAR* pText, int cch, int* pLineStarts, int cLines, int iMaxLineChars, int iTabScan, int iMaxVisCols)
 {
+    // 11.00: ONE owner for whatever the control displays. g_pViewText used
+    // to be maintained only by the DeliverTextToEdit / ApplyView callers —
+    // the Lister and ZIP list delivered with a direct TV_SetText of a
+    // plain-new[] buffer, so the previous listing (and, after leaving the
+    // Lister, the listing itself) leaked on every F5 / sort / rebuild.
+    // The adoption below now frees the old view text and records the new
+    // one, whatever delivery path reached here. Mixed allocators are
+    // impossible by contract: every view text is an AllocViewText block
+    // (the Lister and ZIP listings were converted with this build).
+    if (g_pViewText != nullptr && g_pViewText != pText)
+    {
+        FreeViewText(g_pViewText);
+    }
+    g_pViewText = pText;
     TV_ClearText();
     g_tv.pText = pText;
     g_tv.cch = cch;
@@ -13320,6 +15063,8 @@ static bool ClipboardSetText(HWND hOwner, const WCHAR* psz, int cch, bool bAppen
     // (the process died over a Ctrl+C). Every other big allocation in the file
     // is guarded; this one joins them and fails like any clipboard failure.
     HGLOBAL hMem = nullptr;
+    HANDLE hExisting = nullptr;             // 11.04: at function scope — the catch jacket unlocks what the try locked
+    const WCHAR* pOld = nullptr;
     bool bOk = false;
     try
     {
@@ -13330,8 +15075,6 @@ static bool ClipboardSetText(HWND hOwner, const WCHAR* psz, int cch, bool bAppen
         // assign used to trust the terminator and could read past the block.
         SIZE_T cchOld = 0;
         SIZE_T cchSep = 0;
-        HANDLE hExisting = nullptr;
-        const WCHAR* pOld = nullptr;
         if (bAppend)
         {
             hExisting = GetClipboardData(CF_UNICODETEXT);
@@ -13391,7 +15134,17 @@ static bool ClipboardSetText(HWND hOwner, const WCHAR* psz, int cch, bool bAppen
     }
     catch (...)
     {
-        CloseClipboard();                   // the OpenClipboard above is the only resource the throw can leave behind
+        // 11.04: complete the jacket — a throw after the GlobalAlloc leaked the
+        // new block, one after the append-lock left hExisting locked.
+        if (hMem != nullptr)
+        {
+            GlobalFree(hMem);
+        }
+        if (pOld != nullptr)
+        {
+            GlobalUnlock(hExisting);
+        }
+        CloseClipboard();
         return false;
     }
     CloseClipboard();
@@ -14845,12 +16598,22 @@ static void TV_PaintSynRuns(HDC hdc, const WCHAR* pText, int xBase, int y, int i
     SetTextColor(hdc, clrText);
 }
 
+// 11.04: one spelling of the syntax-language decision — the tabs paint path
+// must seed block-comment state with the SAME language its delegate uses.
+static int TvSynLangOf(void)
+{
+    if (TvDecoOn())
+    {
+        return SYN_LANG_DECO;
+    }
+    return (iView != VIEW_HEX && g_iSyntaxLang > SYN_LANG_NONE && g_iSyntaxLang < SYN_LANG_COUNT) ? g_iSyntaxLang : SYN_LANG_NONE;
+}
+
 static void TV_PaintChunkText(HDC hdc, const WCHAR* pText, int xBase, int y, int iPos, int iChunkEnd,
     int iSelLo, int iSelHi, HBRUSH hbrBg, COLORREF clrBg, COLORREF clrText, COLORREF clrSelBg, COLORREF clrSelTx, int cxClient)
 {
     const bool bDeco = TvDecoOn();
-    const int iLang = bDeco ? SYN_LANG_DECO
-        : ((iView != VIEW_HEX && g_iSyntaxLang > SYN_LANG_NONE && g_iSyntaxLang < SYN_LANG_COUNT) ? g_iSyntaxLang : SYN_LANG_NONE);
+    const int iLang = TvSynLangOf();
     if (bDeco)
     {
         int bBand = 0;
@@ -14944,6 +16707,7 @@ static void TV_PaintChunkTabs(HDC hdc, const TextViewState* pState, int xBase, i
     const int colB = colB0;                  // 9.10: the probe bound already computed this formula + cap
     int nEx = 0;
     int col = 0;
+    int iFirst = -1;                            // 11.04: real index of the first EXPANDED char (the seed point)
     for (int i = iPos; i < iChunkEnd && col < colB; i++)
     {
         if (pText[i] == L'\t')
@@ -14951,12 +16715,20 @@ static void TV_PaintChunkTabs(HDC hdc, const TextViewState* pState, int xBase, i
             const int iNext = col + g_iTabWidth - (col % g_iTabWidth);
             for (; col < iNext && col < colB; col++)
             {
-                if (col >= colA) ex[nEx++] = L' ';
+                if (col >= colA)
+                {
+                    if (iFirst < 0) iFirst = i;
+                    ex[nEx++] = L' ';
+                }
             }
         }
         else
         {
-            if (col >= colA) ex[nEx++] = pText[i];
+            if (col >= colA)
+            {
+                if (iFirst < 0) iFirst = i;
+                ex[nEx++] = pText[i];
+            }
             col++;
         }
     }
@@ -14970,7 +16742,18 @@ static void TV_PaintChunkTabs(HDC hdc, const TextViewState* pState, int xBase, i
         if (iExHi < 0) iExHi = 0;
         if (iExHi > nEx) iExHi = nEx;
     }
+    // 11.04: `ex` is a scratch copy — a block comment opened LEFT of the visible
+    // columns is not in it, so the delegate's SynBlockStateAt seed/carry would
+    // read the wrong buffer (the 9.09/9.10 reseeds exist only on the real-text
+    // path). Seed the delegate with the REAL state at the first expanded char;
+    // re-derive the carry at the chunk's REAL end afterwards. Safe because the
+    // delegate runs with xBase >= 0 (no internal left skip): its seed is exactly
+    // the value installed here, and the final carry belongs to the real chunk
+    // end, the same contract the plain path keeps.
+    const int iLangSyn = TvSynLangOf();
+    s_bSynInBlock = SynBlockStateAt(pText, (iFirst >= 0) ? iFirst : iPos, iLangSyn);
     TV_PaintChunkText(hdc, ex, xBase + colA * iHexCharW, y, 0, nEx, iExLo, iExHi, hbrBg, clrBg, clrText, clrSelBg, clrSelTx, cxClient);
+    s_bSynInBlock = SynBlockStateAt(pText, iChunkEnd, iLangSyn);
 }
 
 // ============================================================================================
@@ -16092,31 +17875,45 @@ static void TV_ShowContextMenu(HWND hWnd, int x, int y)
         HMENU hAs = CreatePopupMenu();
         if (hAs != nullptr)
         {
-            AppendMenuW(hAs, MF_STRING, ID_COPY_ASMARRAY, L"A&SM Array");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_BASICARRAY, L"&Basic Array");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_CARRAY, L"C/C++ &Array\tCtrl+Alt+C");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_CSHARPARRAY, L"C# Array");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_GOARRAY, L"&Go Array");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_HTMLARRAY, L"HTM&L Array");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_JAVAARRAY, L"Ja&va Array");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_JSARRAY, L"&JS Array");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_JSONARRAY, L"JSO&N Array");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_KOTLINARRAY, L"&Kotlin Array");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_LOGARRAY, L"&Log Array");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_PASCALARRAY, L"Pa&scal Array");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_PHPARRAY, L"&PHP Array");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_PYARRAY, L"P&ython Array");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_RUBYARRAY, L"R&uby Array");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_RUSTARRAY, L"&Rust Array");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_SQLARRAY, L"S&QL Array");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_SWIFTARRAY, L"S&wift Array");
-            AppendMenuW(hAs, MF_SEPARATOR, 0, nullptr);
-            AppendMenuW(hAs, MF_STRING, ID_COPY_BASE32, L"Base&32");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_B64, L"&Base64\tCtrl+Alt+B");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_B64MIME, L"Base64 &MIME");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_B64URL, L"Base64 &URL-safe");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_DATAURI, L"&Data URI");
-            AppendMenuW(hAs, MF_STRING, ID_COPY_HEXSTR, L"He&x String");
+            // 11.04: table + loop (id 0 = separator) — one line per format now
+            static const struct { UINT id; const WCHAR* psz; } kCopyAs[] = {
+                { ID_COPY_ASMARRAY,    L"A&SM Array" },
+                { ID_COPY_BASICARRAY,  L"&Basic Array" },
+                { ID_COPY_CARRAY,      L"C/C++ &Array\tCtrl+Alt+C" },
+                { ID_COPY_CSHARPARRAY, L"C# Array" },
+                { ID_COPY_GOARRAY,     L"&Go Array" },
+                { ID_COPY_HTMLARRAY,   L"HTM&L Array" },
+                { ID_COPY_JAVAARRAY,   L"Ja&va Array" },
+                { ID_COPY_JSARRAY,     L"&JS Array" },
+                { ID_COPY_JSONARRAY,   L"JSO&N Array" },
+                { ID_COPY_KOTLINARRAY, L"&Kotlin Array" },
+                { ID_COPY_LOGARRAY,    L"&Log Array" },
+                { ID_COPY_PASCALARRAY, L"Pa&scal Array" },
+                { ID_COPY_PHPARRAY,    L"&PHP Array" },
+                { ID_COPY_PYARRAY,     L"P&ython Array" },
+                { ID_COPY_RUBYARRAY,   L"R&uby Array" },
+                { ID_COPY_RUSTARRAY,   L"&Rust Array" },
+                { ID_COPY_SQLARRAY,    L"S&QL Array" },
+                { ID_COPY_SWIFTARRAY,  L"S&wift Array" },
+                { 0,                   nullptr },                 // separator
+                { ID_COPY_BASE32,      L"Base&32" },
+                { ID_COPY_B64,         L"&Base64\tCtrl+Alt+B" },
+                { ID_COPY_B64MIME,     L"Base64 &MIME" },
+                { ID_COPY_B64URL,      L"Base64 &URL-safe" },
+                { ID_COPY_DATAURI,     L"&Data URI" },
+                { ID_COPY_HEXSTR,      L"He&x String" },
+            };
+            for (const auto& e : kCopyAs)
+            {
+                if (e.id == 0)
+                {
+                    AppendMenuW(hAs, MF_SEPARATOR, 0, nullptr);
+                }
+                else
+                {
+                    AppendMenuW(hAs, MF_STRING, e.id, e.psz);
+                }
+            }
             AppendMenuW(hMenu, MF_POPUP | (bSel ? 0 : MF_GRAYED), (UINT_PTR)hAs, L"C&opy as");     // the popup is destroyed with hMenu
         }
     }
@@ -16424,16 +18221,11 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             {
                 if (pState->bWrap && iMaxChars > 0)
                 {
+                    // 11.04: rowsLeft >= 1 by the loop condition (y < yBottom) —
+                    // the old zero-rows else was unreachable.
                     const int rowsLeft = (yBottom - y + iHexLineH - 1) / iHexLineH;
-                    if (rowsLeft > 0)
-                    {
-                        const int iLim = iLineStart + rowsLeft * iMaxChars;
-                        if (iHiHi > iLim) iHiHi = iLim;
-                    }
-                    else
-                    {
-                        iHiHi = iLineStart;
-                    }
+                    const int iLim = iLineStart + rowsLeft * iMaxChars;
+                    if (iHiHi > iLim) iHiHi = iLim;
                 }
                 else if (iHexCharW > 0)
                 {
@@ -16497,6 +18289,13 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                 {
                     RECT rcRow = { 0, y, rc.right, y + iHexLineH };
                     FillRect(hdcPaint, &rcRow, hbrBg);
+                    if (g_bShowWS && iView != VIEW_HEX)
+                    {
+                        // 11.04: blank lines get the pilcrow too — the overlay
+                        // builder already emits one for an empty chunk, but it
+                        // was reachable only through the non-empty chunk path.
+                        TV_PaintWhitespace(hdcPaint, pState, -iScrollX, y, iLineStart, iLineStart, rc.right);
+                    }
                 }
                 y += iHexLineH;
             }
@@ -16581,6 +18380,19 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         }
 
         SelectObject(hdcPaint, hOld);
+        // 11.01: V's column grid line — a vertical guide at g_iGuideCol,
+        // painted on the buffer before the blit (no-wrap views only: in
+        // wrap mode the columns have no stable x). Set by CLICKING THE
+        // RULER (click the same column again to clear it).
+        if (g_iGuideCol > 0 && !pState->bWrap && iHexCharW > 0 && hbmMem != nullptr)
+        {
+            const int xG = g_iGuideCol * iHexCharW - pState->iScrollX;
+            if (xG >= 0 && xG < rc.right)
+            {
+                RECT rcGuide = { xG, 0, xG + 1, rc.bottom };
+                FillRect(hdcMem, &rcGuide, ThBrushShadow());
+            }
+        }
         // 6.02: present the finished frame in one BitBlt (or nothing if we
         // fell back to painting directly on the screen DC).
         if (hbmMem != nullptr)
@@ -16634,7 +18446,8 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             if (GetClientRect(hWndMain, &rcParent))
             {
                 int iGutter = GutterWidth();
-                RECT rcRuler = { iGutter, 0, rcParent.right, iHexLineH };
+                const int iStripH = TabStripHeight();   // 11.00: the strip sits above the ruler
+                RECT rcRuler = { iGutter, iStripH, rcParent.right, iStripH + iHexLineH };
                 HDC hdcParent = GetDC(hWndMain);
                 if (hdcParent != nullptr)
                 {
@@ -16961,10 +18774,32 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                 else
                 {
                     TV_MoveCaretLines(pState, (wParam == VK_NEXT) ? cStep : -cStep, bShift);
-                }
-            }
-            return 0;
+                 }
+             }
+             return 0;
         }
+        case VK_ADD:
+        case VK_OEM_PLUS:
+            // 11.01: the font keys' table-less fallback (the F5-F8 pattern).
+            // In table builds TranslateAccelerator consumes these before the
+            // control ever sees them, so there is no double-fire; a stale
+            // .res (the 9.14 class of bug) used to leave Lister / ZIP mode
+            // without font zoom at all. Lister and ZIP branches fall through
+            // here for every key they do not take.
+            if (bCtrl)
+            {
+                ChangeEditorFont(1);
+                return 0;
+            }
+            break;
+        case VK_SUBTRACT:
+        case VK_OEM_MINUS:
+            if (bCtrl)
+            {
+                ChangeEditorFont(-1);
+                return 0;
+            }
+            break;
         }
         break;
     }
@@ -17237,6 +19072,7 @@ void DeliverTextToEdit(WCHAR* pText, int cch, bool bPreNormalized, int cExpandKn
         return;
     }
     WCHAR* pNorm = pText;
+    const int cchRaw = cch;              // 11.04: the pre-normalization length (the stale-index guard needs both)
     int cchNorm = cch;   // V5: track the normalized length (may differ from cch)
     if (pText != nullptr && cch > 0 && !bPreNormalized)
     {
@@ -17251,9 +19087,13 @@ void DeliverTextToEdit(WCHAR* pText, int cch, bool bPreNormalized, int cExpandKn
         cch = cchNorm;   // V5: use the normalized length from here on
         // Prebuilt line index is relative to the raw buffer; after CRLF expansion
         // those offsets are stale — force a rebuild in TV_SetText.
+        // 11.04: the guard must also catch the IN-PLACE expansion path — it
+        // returns the same pointer with a LARGER length, and pointer identity
+        // alone would adopt the stale index (every current index-carrying caller
+        // passes pre-normalized text, so this protects the next caller).
         // 10.37: the tab scan dies with the index (its line starts are the
         // stale ones); TV_SetText rescans.
-        if (pNorm != pText && pLineStarts != nullptr)
+        if ((pNorm != pText || cchNorm != cchRaw) && pLineStarts != nullptr)
         {
             delete[] pLineStarts;
             pLineStarts = nullptr;
@@ -17268,14 +19108,8 @@ void DeliverTextToEdit(WCHAR* pText, int cch, bool bPreNormalized, int cExpandKn
     // the pointer (zero-copy) and builds its line index with two wmemchr
     // passes. The EM_SETHANDLE branch of the hex view is gone.
     SendMessage(hEdit, WM_SETREDRAW, FALSE, 0);
-    // Free the PREVIOUS view text (the custom control pointed to it)
-    if (g_pViewText != nullptr && g_pViewText != pNorm)
-    {
-        FreeViewText(g_pViewText);
-    }
-    g_pViewText = pNorm;   // the custom control now points to this
-    // 5.6: pLineStarts carries the index the load worker prebuilt (nullptr
-    // on every other path): the adoption is O(1), no wmemchr passes here.
+    // 11.00: the previous view text is freed by TV_SetText (the one owner);
+    // this site used to duplicate the free-and-record here.
     TV_SetText(pNorm, cch, pLineStarts, cLines, iMaxLineChars, iTabScan, iMaxVisCols);
     // pNorm is NOT freed here — the custom control points to it.
     // It will be freed on the next delivery (above) or on ResetViewer.
@@ -17503,6 +19337,17 @@ void UpdateMenuEnable(void)
 
     // File
     MenuEnableCmd(hBar, ID_FILE_ADS, bFile);
+    // 11.01: the Lister is already on screen in Lister mode — re-running it
+    // would only rebuild the same folder; gray it while it is the view.
+    MenuEnableCmd(hBar, ID_FILE_LISTER, !g_bListerMode);
+    // 11.00: tabs — New Tab caps at TABS_MAX; Close Tab always applies (the
+    // last tab closes the window, its own honest semantics).
+    MenuEnableCmd(hBar, ID_FILE_NEWTAB, g_cTabs < TABS_MAX);
+    MenuEnableCmd(hBar, ID_FILE_CLOSETAB, true);
+    // 11.01: Preferences (always available) + the session flag's check mark
+    MenuEnableCmd(hBar, ID_OPTIONS_PREFERENCES, true);
+    CheckMenuItem(hBar, ID_OPTIONS_LOADSESSION, MF_BYCOMMAND | (g_bLoadSession ? MF_CHECKED : MF_UNCHECKED));
+    MenuEnableCmd(hBar, ID_OPTIONS_LOADSESSION, true);
     MenuEnableCmd(hBar, ID_FILE_EXPORT, bContent);
     MenuEnableCmd(hBar, ID_FILE_EXPORTSEL, bSel);
     MenuEnablePopupHolding(hBar, ID_FILE_EXPORT, bContent);
@@ -18092,7 +19937,10 @@ void LayoutEdit(void)
     // the parent's WM_PAINT, so the EDIT must start below it.
     // 5.9.6: the hex view reserves the same strip: its ruler is the
     // byte-position header over the dump (PaintHexRuler).
-    int iRulerH = (g_bRuler && iHexLineH > 0) ? iHexLineH : 0;
+    // 11.00: the tab strip (when two or more tabs are open) sits above the
+    // ruler and is painted by the parent too.
+    const int iStripH = TabStripHeight();
+    int iRulerH = ((g_bRuler && iHexLineH > 0) ? iHexLineH : 0) + iStripH;
     int yEdit = iRulerH;
     if (iWidth < x)
     {
@@ -19472,6 +21320,22 @@ static bool JsonParseValue(const WCHAR* p, int cch, int* pi,
 
 // .json → one table. Root array of objects: each element is a row (paths relative
 // to the element). Root object: one data row. Nested arrays keep [i] in the path.
+// 11.04: one spelling of "pad earlier rows when a later element introduced
+// new keys" (JsonFlattenParse and NdjsonParse used two copies).
+static void JsonPadRows(const size_t nk)
+{
+    if (!g_csvRows.empty() && g_csvRows[0].size() < nk)
+    {
+        for (size_t r = 0; r < g_csvRows.size(); r++)
+        {
+            while (g_csvRows[r].size() < nk)
+            {
+                g_csvRows[r].push_back(L"");
+            }
+        }
+    }
+}
+
 static void JsonFlattenParse(const WCHAR* p, int cch)
 {
     g_csvRows.clear();
@@ -19509,13 +21373,7 @@ static void JsonFlattenParse(const WCHAR* p, int cch)
                 if (!JsonParseValue(p, cch, &i, L"", keys, vals, 0)) break;
             }
             if (vals.size() < keys.size()) vals.resize(keys.size());
-            // pad earlier rows only when this element introduced new keys
-            const size_t nk = keys.size();
-            if (!g_csvRows.empty() && g_csvRows[0].size() < nk)
-            {
-                for (size_t r = 0; r < g_csvRows.size(); r++)
-                    while (g_csvRows[r].size() < nk) g_csvRows[r].push_back(L"");
-            }
+            JsonPadRows(keys.size());           // 11.04: pad earlier rows only when this element introduced new keys
             g_csvRows.push_back(std::move(vals));
             JsonSkipWs(p, cch, &i);
             if (i < cch && p[i] == L',') { i++; continue; }
@@ -19574,12 +21432,7 @@ static void NdjsonParse(const WCHAR* p, int cch)
         if (!JsonParseObject(p, lineEnd, &j, L"", keys, vals, 0))
             continue;
         if (vals.size() < keys.size()) vals.resize(keys.size());
-        const size_t nk = keys.size();
-        if (!g_csvRows.empty() && g_csvRows[0].size() < nk)
-        {
-            for (size_t r = 0; r < g_csvRows.size(); r++)
-                while (g_csvRows[r].size() < nk) g_csvRows[r].push_back(L"");
-        }
+        JsonPadRows(keys.size());
         g_csvRows.push_back(std::move(vals));
     }
     if (!keys.empty())
@@ -19592,8 +21445,7 @@ struct DbfField {
     char name[12];
     char type;          // C N F L D M G ...
     unsigned length;
-    unsigned decimals;
-    unsigned offset;    // within record (after delete flag)
+    unsigned offset;    // within record (after delete flag) — decimals was parsed but never read (11.04)
 };
 
 static BYTE* DbfLoadMemo(LPCWSTR pszDbfPath, size_t* pLen, int* pBlockSize, int* pIsFpt)
@@ -19742,7 +21594,6 @@ static bool DbfParse(const BYTE* data, DWORD cb, LPCWSTR pszPath)
         for (int k = 10; k >= 0 && (f.name[k] == ' ' || f.name[k] == 0); k--) f.name[k] = 0;
         f.type = (char)data[off + 11];
         f.length = data[off + 16];
-        f.decimals = data[off + 17];
         f.offset = fieldOff;
         fieldOff += f.length;
         nFields++;
@@ -19778,9 +21629,8 @@ static bool DbfParse(const BYTE* data, DWORD cb, LPCWSTR pszPath)
         g_csvMinW[(size_t)i] = w;
     }
 
-    // Records
+    // Records (11.04: the write-only `shown` counter is gone)
     size_t pos = hdrLen;
-    unsigned shown = 0;
     for (unsigned r = 0; r < nRec && pos + recLen <= cb; r++, pos += recLen)
     {
         if (data[pos] == '*') continue; // deleted
@@ -19858,11 +21708,24 @@ static bool DbfParse(const BYTE* data, DWORD cb, LPCWSTR pszPath)
                 const int n = len - lo;
                 if (n > 0)
                 {
-                    int wlen = MultiByteToWideChar(CP_ACP, 0, (const char*)cell + lo, n, nullptr, 0);
+                    // 11.04: one API call per cell into a bounded stack buffer
+                    // (the value is clamped to kCsvMaxW right after) — the
+                    // query+convert pair only when the cell does not fit.
+                    // A capped table paid up to ~1.28M conversions on the UI thread.
+                    WCHAR wval[65];
+                    int wlen = MultiByteToWideChar(CP_ACP, 0, (const char*)cell + lo, n, wval, (int)_countof(wval));
                     if (wlen > 0)
                     {
-                        val.resize((size_t)wlen);
-                        MultiByteToWideChar(CP_ACP, 0, (const char*)cell + lo, n, &val[0], wlen);
+                        val.assign(wval, (size_t)wlen);
+                    }
+                    else if (GetLastError() == ERROR_INSUFFICIENT_BUFFER)
+                    {
+                        wlen = MultiByteToWideChar(CP_ACP, 0, (const char*)cell + lo, n, nullptr, 0);
+                        if (wlen > 0)
+                        {
+                            val.resize((size_t)wlen);
+                            MultiByteToWideChar(CP_ACP, 0, (const char*)cell + lo, n, &val[0], wlen);
+                        }
                     }
                 }
             }
@@ -19870,7 +21733,6 @@ static bool DbfParse(const BYTE* data, DWORD cb, LPCWSTR pszPath)
             row.push_back(std::move(val));
         }
         g_csvRows.push_back(std::move(row));
-        shown++;
     }
     delete[] memo;
     return nFields > 0;   // 10.01: header-only / all-deleted is still a valid table
@@ -22586,6 +24448,7 @@ void ViewClipboardAsFile(void)
         return;
     }
     ResetViewer();                         // clears whatever was on screen (and the current file)
+    g_bClipDoc = true;                     // 11.00: identity for the tab title / label (11.00 flags)
     pFileBytes = pClip;
     cbFile = cbClip;
     g_cbFileTotal = cbClip;
@@ -22598,6 +24461,7 @@ void ViewClipboardAsFile(void)
     WCHAR szFull[MAX_LOADSTRING + 32];
     wsprintfW(szFull, L"%s - CLIPBOARD", szTitle);
     SetWindowTextW(hWndMain, szFull);
+    TabStripInvalidate();           // 11.00
     AddRecentEntry(RECENT_CLIPBOARD);       // MRU: the clipboard counts as a place
     try
     {
@@ -22826,7 +24690,9 @@ static int GutterLineAt(int x, int y)
     {
         return -1;
     }
-    const int iRulerH = (g_bRuler && iHexLineH > 0) ? iHexLineH : 0;      // the view starts one row down when the ruler is on
+    // the view starts one row down when the ruler is on (11.00: plus the tab
+    // strip — GutterLineAt must not fire inside the strip either)
+    const int iRulerH = ((g_bRuler && iHexLineH > 0) ? iHexLineH : 0) + TabStripHeight();
     const int yRel = y - iRulerH;
     if (yRel < 0 || yRel >= rcEdit.bottom)
     {
@@ -22937,7 +24803,8 @@ void PaintGutter(void)
     // unlabeled. Use the same offset LayoutEdit does.
     // 5.9.6: the hex view's ruler counts too (its byte-position header
     // occupies the same strip the text ruler uses).
-    int iRulerH = (g_bRuler && iHexLineH > 0) ? iHexLineH : 0;
+    // 11.00: LayoutEdit's offset includes the tab strip when it is shown.
+    int iRulerH = ((g_bRuler && iHexLineH > 0) ? iHexLineH : 0) + TabStripHeight();
     HDC hdc = GetDC(hWndMain);
     if (hdc == nullptr)
     {
@@ -23596,7 +25463,9 @@ static void ZipRefreshView(void)
     listing += footer;
 
     const size_t cch = listing.size();
-    WCHAR* pText = new (std::nothrow) WCHAR[cch + 1];
+    // 11.00: AllocViewText — every view text is one owner class (FreeViewText);
+    // the plain new[] here used to leak the listing on every rebuild.
+    WCHAR* pText = AllocViewText((DWORD)cch);
     if (pText == nullptr)
     {
         StatusFlash(L"ZIP: out of memory.");
@@ -23611,6 +25480,21 @@ static void ZipRefreshView(void)
         wnsprintfW(title, (int)_countof(title), L"4More — Archive: %s", g_szZipPath);
         SetWindowTextW(hWndMain, title);
     }
+    TabStripInvalidate();           // 11.00
+}
+
+// 11.04: the viewer-to-listing transitions must not carry text-view state:
+// a stale filter or CSV table decorated/mislabelled the ZIP list and the
+// Lister (status "(CSV)"/"(filtered)", deco bands, tag fast-path disabled),
+// and stale bookmark offsets painted blue bands over listing rows.
+static void ViewerStateReset(void)
+{
+    g_bFilter = false;
+    FilterFreeOrig();
+    g_bCsvMode = false;
+    g_bCsvAuto = false;
+    g_csvValid = false;
+    ClearBookmarks();
 }
 
 void EnterZipMode(LPCWSTR pszPath)
@@ -23686,6 +25570,7 @@ void EnterZipMode(LPCWSTR pszPath)
     g_cbFileTotal = 0;
     iView = VIEW_UTF16;
     g_iLastTextView = VIEW_UTF16;
+        ViewerStateReset();                       // 11.04: the archive list is a listing, not the file we left
     ZipRefreshView();
     ZipFocusSel();     // 9.08: the backwards entry may have picked the last row — bring it into view
     AddRecentEntry(pszPath);
@@ -23851,8 +25736,8 @@ static void ZipStartExtract(unsigned iEntry)
     g_iZipSel = (int)iEntry;
 
     StatusFlash(L"Extracting ZIP member… (ESC cancels)");
-    if (hStatusBar != nullptr)
-        SendMessageW(hStatusBar, SB_SETTEXTW, 0, (LPARAM)L"Extracting ZIP member…");
+    // 11.04: the SB_SETTEXTW that used to follow overwrote pane 0 the same
+    // instant — the ESC hint (which lives only in the flash) could never show.
 
     // 9.18: the thread starts SUSPENDED and g_hZipThread is published before
     // it runs. Before, a worker that failed its done-post at once ran its
@@ -24081,6 +25966,7 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
             wnsprintfW(title, (int)_countof(title), L"4More — ZIP member");
         SetWindowTextW(hWndMain, title);
     }
+    TabStripInvalidate();           // 11.00
     UpdateStatusBar(true);
     StatusFlash(L"ZIP member in memory — ESC returns to the archive list.");
     delete pJob;
@@ -24581,7 +26467,9 @@ static void ListerRefreshView(void)
     }
 
     const size_t cch = listing.size();
-    WCHAR* pText = new (std::nothrow) WCHAR[cch + 1];
+    // 11.00: AllocViewText — every view text is one owner class (FreeViewText);
+    // the plain new[] here used to leak the listing on every F5 / sort.
+    WCHAR* pText = AllocViewText((DWORD)cch);
     if (pText == nullptr) { StatusFlash(L"Lister: out of memory."); return; }
     memcpy(pText, listing.c_str(), (cch + 1) * sizeof(WCHAR));
     TV_SetText(pText, (int)cch);
@@ -24594,6 +26482,7 @@ static void ListerRefreshView(void)
         wnsprintfW(title, (int)_countof(title), L"4More \x2014 Lister: %s", g_szListerDir);
         SetWindowTextW(hWndMain, title);
     }
+    TabStripInvalidate();           // 11.00
 }
 
 
@@ -25193,8 +27082,7 @@ static void ListerLoadDir(const WCHAR* pszDir)
     g_bListerMode = true;
     g_bListerReturn = false;
     g_iListerSel = 0;
-    if (g_bCsvAuto) { g_bCsvMode = false; g_bCsvAuto = false; }   // the table belongs to the file we left
-    g_csvValid = false;
+    ViewerStateReset();                         // 11.04: was conditional on g_bCsvAuto — a manual table and a live filter leaked into the listing
 
     if (pFileBytes != nullptr)
     {
@@ -25259,8 +27147,14 @@ void EnterListerMode(const WCHAR* pszDir)
         lstrcpynW(szDir, g_szCurrentFile, MAX_PATH);
         PathRemoveFileSpecW(szDir);
     }
-    if (szDir[0] == L'\0')
-        GetCurrentDirectoryW(MAX_PATH, szDir);
+    if (szDir[0] == L'\0' && GetCurrentDirectoryW(MAX_PATH, szDir) == 0)
+    {
+        // 11.04: on failure the buffer content is undefined (not even
+        // NUL-terminated) — the lstrlen/slash scan below would read past it.
+        szDir[0] = L'\0';
+        StatusFlash(L"Cannot resolve the working directory.");
+        return;
+    }
 
     size_t n = (size_t)lstrlenW(szDir);
     while (n > 3 && (szDir[n - 1] == L'\\' || szDir[n - 1] == L'/'))
@@ -25363,7 +27257,13 @@ void PaintRuler(HDC hdc, RECT rcRuler)
     // 9.10: the ticks land in ONE region and one FillRgn paints them — a
     // 2K/4K window used to issue a FillRect per visible column on every
     // horizontal-scroll tick (~90% of the columns, hundreds of GDI draws).
+    // 11.01: measuring-tape look (V File Viewer style): the label sits
+    // CENTERED over its tick, decads carry a tall tick, the 5s a medium one
+    // and every other column a small one — the eye reads position by height
+    // before it reads the number.
     HRGN hTicks = CreateRectRgn(0, 0, 0, 0);
+    const int iH = iRulerH;
+    const int yMinor = y + iH - 2, yMid = y + iH - 4, yMajor = y + iH - 6;
     for (int pass = 0; pass < 2; pass++)
     {
         // pass 0: the frozen prefix (fixed); pass 1: the scrolling part
@@ -25375,23 +27275,22 @@ void PaintRuler(HDC hdc, RECT rcRuler)
             const int x = rcRuler.left + iCol * iHexCharW - ((iCol >= iFreeze) ? iScrollXPx : 0);
             if (x > rcRuler.right) break;
             if (iFreeze > 0 && iCol >= iFreeze && x < xFreezeEnd) continue;   // hidden under the frozen block
+            const int iTickTop = (iCol % 10 == 0) ? yMajor : ((iCol % 5 == 0) ? yMid : yMinor);
+            RECT rcTick = { x, iTickTop, x + 1, y + iH };
+            HRGN hTick = CreateRectRgnIndirect(&rcTick);
+            if (hTick != nullptr)
+            {
+                CombineRgn(hTicks, hTicks, hTick, RGN_OR);
+                DeleteObject(hTick);
+            }
             if (iCol % 10 == 0)
             {
                 WCHAR szLabel[12];
                 int cch = wsprintfW(szLabel, L"%d", iCol);
-                RECT rcCell = { x, y, x + 10 * iHexCharW, y + iRulerH };
+                RECT rcCell = { x - (iH * 4) / 2 + 1, y, x + (iH * 4) / 2, y + iH - 6 };  // above the tick zone
+                if (rcCell.left < rcRuler.left) rcCell.left = rcRuler.left;
                 if (iCol < iFreeze && iScrollXPx > 0 && rcCell.right > xFreezeEnd) rcCell.right = xFreezeEnd;
-                DrawTextW(hdc, szLabel, cch, &rcCell, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            }
-            else
-            {
-                RECT rcTick = { x, y + iRulerH - 4, x + 1, y + iRulerH };
-                HRGN hTick = CreateRectRgnIndirect(&rcTick);
-                if (hTick != nullptr)
-                {
-                    CombineRgn(hTicks, hTicks, hTick, RGN_OR);
-                    DeleteObject(hTick);
-                }
+                DrawTextW(hdc, szLabel, cch, &rcCell, DT_LEFT | DT_BOTTOM | DT_SINGLELINE);
             }
         }
     }
@@ -25898,12 +27797,40 @@ void LoadSettings(void)
     if (g_iSyntaxLang < 0 || g_iSyntaxLang >= SYN_LANG_COUNT) g_iSyntaxLang = 0;
     g_bWatch = (ProfileLong(L"WatchChanges", 1) != 0);
     g_bReopenLast = (ProfileLong(L"ReopenLastFile", 0) != 0);
+    g_bLoadSession = (ProfileLong(L"LoadSession", 1) != 0);   // 11.01: restore the tab set on start
+    g_iGuideCol = (int)ProfileLong(L"GuideCol", 0);           // 11.01: V-style column guide
+    g_bTailJumpFirst = (ProfileLong(L"TailJumpFirst", 0) != 0);   // 11.01: exposed in Preferences
     g_bCtxMenuPref = (ProfileLong(L"ContextMenu", 0) != 0);   // 8.13
     if (ProfileLong(L"WholeWord", 0) != 0)
     {
         fr.Flags |= FR_WHOLEWORD;               // the Find dialog starts checked (it reports its own flags at Find Next)
     }
     GetPrivateProfileStringW(L"Session", L"LastFile", L"", g_szLastSession, MAX_PATH, g_szIniPath);
+    // 11.01: the saved tab set (real files only; see SaveSettings)
+    g_cSession = 0;
+    g_iSessionActive = 0;
+    {
+        const int cS = (int)GetPrivateProfileIntW(L"Session", L"Count", 0, g_szIniPath);
+        for (int i = 0; i < cS && i < SESSION_MAX; i++)
+        {
+            WCHAR szKey[8], szVal[MAX_PATH + 24];
+            wsprintfW(szKey, L"%d", i);
+            GetPrivateProfileStringW(L"Session", szKey, L"", szVal, (int)_countof(szVal), g_szIniPath);
+            WCHAR* pBar = szVal;
+            while (*pBar != L'\0' && *pBar != L'|') pBar++;
+            if (*pBar != L'|' || szVal[0] == L'\0') continue;
+            *pBar = L'\0';
+            lstrcpynW(g_kSession[g_cSession].szPath, szVal, MAX_PATH);
+            int iL = 0;                                  // plain digit walk (no CRT dep)
+            for (const WCHAR* d = pBar + 1; *d >= L'0' && *d <= L'9'; d++)
+            {
+                if (iL < 100000000) iL = iL * 10 + (*d - L'0');
+            }
+            g_kSession[g_cSession].iLine = (iL > 0) ? iL : 1;
+            g_cSession++;
+        }
+        g_iSessionActive = (int)GetPrivateProfileIntW(L"Session", L"Active", 0, g_szIniPath);
+    }
     // Colors: 0xFFFFFFFF = default; absent or out of range = default.
     // 7.03: unsigned strings — see ProfileColor (the signed read lost every
     // colour above 0x7FFFFFFF).
@@ -26006,6 +27933,9 @@ void SaveSettings(void)
     p += wsprintfW(p, L"SyntaxLang=%d", g_iSyntaxLang) + 1;
     p += wsprintfW(p, L"WatchChanges=%d", g_bWatch ? 1 : 0) + 1;
     p += wsprintfW(p, L"ReopenLastFile=%d", g_bReopenLast ? 1 : 0) + 1;
+    p += wsprintfW(p, L"LoadSession=%d", g_bLoadSession ? 1 : 0) + 1;   // 11.01
+    p += wsprintfW(p, L"TailJumpFirst=%d", g_bTailJumpFirst ? 1 : 0) + 1;   // 11.01: an INI-only key until now
+    if (g_iGuideCol > 0) p += wsprintfW(p, L"GuideCol=%d", g_iGuideCol) + 1;   // 11.01: the column guide survives restarts
     p += wsprintfW(p, L"ContextMenu=%d", g_bCtxMenuPref ? 1 : 0) + 1;   // 8.13
     p += wsprintfW(p, L"WholeWord=%d", (fr.Flags & FR_WHOLEWORD) ? 1 : 0) + 1;
     // 7.03: unsigned — see ProfileColor; the signed %d mangled colours above 0x7FFFFFFF.
@@ -26045,20 +27975,48 @@ void SaveSettings(void)
     }
     // 6.22: the last session's file (ReopenLastFile=1 restarts on it when no
     // argument arrives). Only a REAL file that still exists qualifies.
-    if (g_szCurrentFile[0] != L'\0' && g_szCurrentFile[0] != L'(' &&
-        GetFileAttributesW(g_szCurrentFile) != INVALID_FILE_ATTRIBUTES)
+    // 11.01: the section now carries the whole tab set — one "N=path|line"
+    // entry per real-file tab (the active slot's document lives in the live
+    // globals) — plus which tab was active. Lister / archive / STDIN /
+    // clipboard tabs are session-transient and are simply not written.
+    // Collect the tab entries FIRST (they need the count for the header).
+    WCHAR szEnt[SESSION_MAX * (MAX_PATH + 24)] = {};
+    int cSaved = 0;
+    int iSavedActive = 0;
+    WCHAR* e = szEnt;
+    for (int i = 0; i < g_cTabs; i++)
     {
-        // WritePrivateProfileSectionW needs a double-NUL terminator. Zero the
-        // whole buffer so the trailing second NUL is always present, and use
-        // a bounded format (leave one WCHAR for that terminator).
-        WCHAR szSes[MAX_PATH + 18] = {};
-        wnsprintfW(szSes, (int)_countof(szSes) - 1, L"LastFile=%s", g_szCurrentFile);
-        WritePrivateProfileSectionW(L"Session", szSes, g_szIniPath);
+        const WCHAR* szPath = (i == g_iTab) ? g_szCurrentFile : g_tabs[i].szFile;
+        const int iLine = (i == g_iTab) ? g_tv.iFirstVisible : g_tabs[i].tv.iFirstVisible;
+        if (szPath[0] == L'\0' || szPath[0] == L'(' ||
+            GetFileAttributesW(szPath) == INVALID_FILE_ATTRIBUTES)
+        {
+            continue;
+        }
+        if (cSaved >= SESSION_MAX) break;
+        e += wsprintfW(e, L"%d=%s|%d", cSaved, szPath, (iLine > 0) ? iLine : 1) + 1;
+        if (i == g_iTab) iSavedActive = cSaved;
+        cSaved++;
     }
-    else
+    // One section write: LastFile (ReopenLastFile compat) + the tab set.
+    WCHAR szSes[(MAX_PATH + 12) + SESSION_MAX * (MAX_PATH + 24) + 32] = {};
+    WCHAR* q = szSes;
+    q += wsprintfW(q, L"LastFile=%s", g_szCurrentFile) + 1;
+    if (cSaved > 0)
     {
-        WritePrivateProfileStringW(L"Session", nullptr, nullptr, g_szIniPath);
+        q += wsprintfW(q, L"Count=%d", cSaved) + 1;
+        q += wsprintfW(q, L"Active=%d", iSavedActive) + 1;
+        for (const WCHAR* r = szEnt; *r != L'\0'; )
+        {
+            const WCHAR* rEnd = r + lstrlenW(r);
+            const size_t cb = (size_t)(rEnd - r) + 1;
+            CopyMemory(q, r, cb * sizeof(WCHAR));
+            q += cb;
+            r = rEnd + 1;
+        }
     }
+    *q = L'\0';
+    WritePrivateProfileSectionW(L"Session", szSes, g_szIniPath);
 }
 
 /* -------------------------------------------------------------------------------------------- */

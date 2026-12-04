@@ -373,6 +373,9 @@ BEGIN
     BEGIN
         MENUITEM "&Open...\tCtrl+O",                    ID_FILE_OPEN
         MENUITEM "&Lister...\tCtrl+L",                  ID_FILE_LISTER
+        MENUITEM "&New Tab\tCtrl+T",                    ID_FILE_NEWTAB
+        MENUITEM "C&lose Tab\tCtrl+W",                  ID_FILE_CLOSETAB
+        MENUITEM SEPARATOR
         MENUITEM "&View Clipboard as File",             ID_FILE_VIEWCLIP
         MENUITEM "&Alternate Data Streams...",          ID_FILE_ADS
         MENUITEM SEPARATOR
@@ -511,7 +514,7 @@ BEGIN
         MENUITEM "&Next Page\tPgDn",                    ID_VIEW_NEXTPAGE
         MENUITEM "&Previous Page\tPgUp",                ID_VIEW_PREVPAGE
         MENUITEM "&Refresh\tF5",                        ID_VIEW_REFRESH
-        MENUITEM "&Tail File\tCtrl+T",                  ID_VIEW_TAIL
+        MENUITEM "&Tail File\tAlt+T",                   ID_VIEW_TAIL
         MENUITEM SEPARATOR
         POPUP "He&x Layout"
         BEGIN
@@ -555,6 +558,8 @@ BEGIN
     END
     POPUP "&Options"
     BEGIN
+        MENUITEM "&Preferences...",                     ID_OPTIONS_PREFERENCES
+        MENUITEM SEPARATOR
         MENUITEM "&Line Numbers",                       ID_VIEW_LINENUMS
         MENUITEM "&Word Wrap",                          ID_VIEW_WRAP
         MENUITEM "Wrap to &Fixed Width...",              ID_VIEW_WRAPWIDTH
@@ -573,6 +578,7 @@ BEGIN
         END
         MENUITEM "&Highlight Current Line",              ID_VIEW_HILITE
         MENUITEM "ESC to E&xit",                         ID_VIEW_ESCEXIT
+        MENUITEM "&Load Session on Start",               ID_OPTIONS_LOADSESSION
         MENUITEM SEPARATOR
         MENUITEM "&Context Menu / Send To",              ID_OPTIONS_CTXMENU
     END
@@ -592,6 +598,8 @@ IDC_MY4MORE ACCELERATORS
 BEGIN
     "O",            ID_FILE_OPEN,           VIRTKEY, CONTROL, NOINVERT
     "L",            ID_FILE_LISTER,         VIRTKEY, CONTROL, NOINVERT
+    "T",            ID_FILE_NEWTAB,         VIRTKEY, CONTROL, NOINVERT
+    "W",            ID_FILE_CLOSETAB,       VIRTKEY, CONTROL, NOINVERT
     "P",            ID_FILE_PRINT,          VIRTKEY, CONTROL, NOINVERT
     "X",            ID_EXIT,                VIRTKEY, ALT, NOINVERT
     "C",            ID_COPY,                VIRTKEY, CONTROL, NOINVERT
@@ -601,7 +609,7 @@ BEGIN
     "F",            ID_FIND,                VIRTKEY, CONTROL, NOINVERT
     VK_F3,          ID_FIND_ALL,            VIRTKEY, CONTROL, SHIFT, NOINVERT
     "G",            ID_SEARCH_GOTO,         VIRTKEY, CONTROL, NOINVERT
-    "T",            ID_VIEW_TAIL,           VIRTKEY, CONTROL, NOINVERT
+    "T",            ID_VIEW_TAIL,           VIRTKEY, ALT, NOINVERT
     "F",            ID_SEARCH_BYTES,        VIRTKEY, CONTROL, SHIFT, NOINVERT
     "E",            ID_FILE_EXPORT,         VIRTKEY, CONTROL, NOINVERT
     "Q",            ID_INSPECT_CHAR,        VIRTKEY, CONTROL, NOINVERT
@@ -774,6 +782,103 @@ BEGIN
     DEFPUSHBUTTON   "&Find", IDOK, 158, 88, 50, 14
     PUSHBUTTON      "Cancel", IDCANCEL, 214, 88, 50, 14
 END
+
+// 11.02: Find in Files result list — every hit as "path:line: snippet".
+// A PERSISTENT MODELESS working window (The V File Viewer's search-results
+// behavior): resizable (WM_SIZE lays it out; the template only sets the
+// start size), it stays open while the user clicks through hits — each one
+// opens its file in a tab and jumps to the line — and closes only when the
+// user closes it (or ESC, or a new search replaces it).
+IDD_FIFRESULTS DIALOGEX 0, 0, 380, 220
+STYLE WS_CAPTION | WS_SYSMENU | WS_POPUP | WS_THICKFRAME | WS_MAXIMIZEBOX
+CAPTION "Find in Files - Results"
+FONT 8, "MS Shell Dlg 2", 400, 0, 0x1
+BEGIN
+    LTEXT           "", IDC_FIF_SUMMARY, 8, 6, 360, 10
+    LISTBOX         IDC_FIF_LIST, 8, 18, 360, 182, LBS_NOINTEGRALHEIGHT | LBS_NOTIFY | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP
+    DEFPUSHBUTTON   "&Open", IDOK, 264, 200, 50, 14
+    PUSHBUTTON      "&Close", IDCANCEL, 320, 200, 50, 14
+END
+
+// 11.01: Preferences — a category listbox on the left, one child dialog per
+// category on the right (IDD_PREFPAGE_*). Adding a preference = add the
+// control to the matching page's dialog and one line in that page's
+// load/apply pair; adding a CATEGORY = one dialog + one row in g_kPrefPages.
+IDD_PREFERENCES DIALOGEX 0, 0, 380, 200
+STYLE DS_MODALFRAME | WS_CAPTION | WS_SYSMENU | WS_POPUP
+CAPTION "Preferences"
+FONT 8, "MS Shell Dlg 2", 400, 0, 0x1
+BEGIN
+    LISTBOX         IDC_PREF_TAB, 8, 8, 62, 178, LBS_NOINTEGRALHEIGHT | LBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
+    DEFPUSHBUTTON   "OK", IDOK, 268, 182, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 324, 182, 48, 14
+END
+
+IDD_PREFPAGE_VIEW DIALOGEX 0, 0, 280, 154
+STYLE WS_CHILD | DS_CONTROL | DS_SETFONT
+FONT 8, "MS Shell Dlg 2", 400, 0, 0x1
+BEGIN
+    AUTOCHECKBOX    "Line &Numbers", ID_VIEW_LINENUMS, 10, 6, 120, 10
+    AUTOCHECKBOX    "&Ruler", ID_VIEW_RULER, 10, 20, 120, 10
+    AUTOCHECKBOX    "&Greenbar", ID_VIEW_GREENBAR, 10, 34, 120, 10
+    AUTOCHECKBOX    "Highlight &Current Line", ID_VIEW_HILITE, 10, 48, 120, 10
+    AUTOCHECKBOX    "Show &Whitespace", ID_VIEW_WHITESPACE, 10, 62, 120, 10
+    AUTOCHECKBOX    "Highlight &Matches (Find)", ID_OPTIONS_HILITEALL, 10, 76, 120, 10
+    AUTOCHECKBOX    "&Word Wrap", ID_VIEW_WRAP, 10, 90, 120, 10
+    LTEXT           "Wrap to fixed &width (0 = window):", IDC_STATIC, 140, 7, 130, 8
+    EDITTEXT        ID_VIEW_WRAPWIDTH, 272, 5, 26, 13, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "&Tab width (1..16):", IDC_STATIC, 140, 23, 130, 8
+    EDITTEXT        IDC_PREF_TABW, 272, 21, 26, 13, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "&Freeze columns (0 = off):", IDC_STATIC, 140, 39, 130, 8
+    EDITTEXT        ID_VIEW_FREEZECOLS, 272, 37, 26, 13, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "Font si&ze:", IDC_STATIC, 140, 55, 60, 8
+    COMBOBOX        IDC_PREF_FONTSIZE, 200, 53, 98, 120, CBS_DROPDOWNLIST | WS_TABSTOP
+    LTEXT           "Hex bytes / &line:", IDC_STATIC, 140, 71, 70, 8
+    COMBOBOX        IDC_PREF_HEXBPL, 212, 69, 86, 100, CBS_DROPDOWNLIST | WS_TABSTOP
+    LTEXT           "Hex &group:", IDC_STATIC, 140, 87, 70, 8
+    COMBOBOX        IDC_PREF_HEXGROUP, 212, 85, 86, 100, CBS_DROPDOWNLIST | WS_TABSTOP
+    LTEXT           "Syntax &highlighting:", IDC_STATIC, 10, 110, 80, 8
+    COMBOBOX        IDC_PREF_SYNTAX, 90, 108, 208, 160, CBS_DROPDOWNLIST | WS_TABSTOP
+END
+
+IDD_PREFPAGE_BEHAVIOR DIALOGEX 0, 0, 280, 154
+STYLE WS_CHILD | DS_CONTROL | DS_SETFONT
+FONT 8, "MS Shell Dlg 2", 400, 0, 0x1
+BEGIN
+    AUTOCHECKBOX    "ESC e&xits 4More when idle", ID_VIEW_ESCEXIT, 10, 6, 200, 10
+    AUTOCHECKBOX    "&Load session on start (tabs and positions)", ID_OPTIONS_LOADSESSION, 10, 20, 200, 10
+    AUTOCHECKBOX    "Reopen &last file (single)", ID_PREF_REOPENLAST, 10, 34, 200, 10
+    AUTOCHECKBOX    "Remember where each &file was left", ID_PREF_REMEMBERPOS, 10, 48, 198, 10
+    AUTOCHECKBOX    "Prefetch neighbour &pages", ID_PREF_PREFETCH, 10, 62, 200, 10
+    AUTOCHECKBOX    "&File changed notices (outside tail)", ID_PREF_WATCH, 10, 76, 198, 10
+    AUTOCHECKBOX    "&Context Menu / Send To integration", ID_OPTIONS_CTXMENU, 10, 90, 198, 10
+    AUTOCHECKBOX    "Tail starts at the &end of the file", ID_PREF_TAILJUMP, 10, 104, 198, 10
+    AUTOCHECKBOX    "Find: whole &word only (default)", ID_PREF_WHOLEWORD, 10, 118, 200, 10
+    AUTOCHECKBOX    "Find: &regular expressions (default)", ID_FIND_REGEX, 10, 132, 200, 10
+    LTEXT           "The&me:", IDC_STATIC, 214, 46, 32, 8
+    COMBOBOX        ID_PREF_THEME, 214, 56, 62, 100, CBS_DROPDOWNLIST | WS_TABSTOP
+END
+
+IDD_PREFPAGE_CSV DIALOGEX 0, 0, 280, 154
+STYLE WS_CHILD | DS_CONTROL | DS_SETFONT
+FONT 8, "MS Shell Dlg 2", 400, 0, 0x1
+BEGIN
+    AUTOCHECKBOX    "First row is the &header", ID_CSV_HEADER, 10, 8, 200, 10
+    LTEXT           "Sort (F6), filter (F7) and clear (F8) keep working on the column under the caret; this flag says whether row 0 is data or labels.", IDC_STATIC, 10, 24, 260, 24
+END
+
+IDD_PREFPAGE_COLORS DIALOGEX 0, 0, 280, 154
+STYLE WS_CHILD | DS_CONTROL | DS_SETFONT
+FONT 8, "MS Shell Dlg 2", 400, 0, 0x1
+BEGIN
+    LTEXT           "Custom colors override the theme. Empty = the theme's own value; they survive restarts in the INI.", IDC_STATIC, 10, 6, 260, 18
+    PUSHBUTTON      "Window &background...", ID_PREF_CLRWINDOW, 20, 30, 160, 14
+    PUSHBUTTON      "&Text...", ID_PREF_CLRTEXT, 20, 50, 160, 14
+    PUSHBUTTON      "&Greenbar...", ID_PREF_CLRGREEN, 20, 70, 160, 14
+    PUSHBUTTON      "&Gutter / ruler labels...", ID_PREF_CLRGUTTER, 20, 90, 160, 14
+    PUSHBUTTON      "Re&set to theme defaults", IDC_PREF_BTNRESET, 20, 118, 160, 14
+END
+
 
 /////////////////////////////////////////////////////////////////////////////
 // 6.25: Compare results

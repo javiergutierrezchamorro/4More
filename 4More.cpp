@@ -1,5 +1,37 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
+   Build 11.06 (The V File Viewer, closer still):
+   - FIND IN FILES, ONE WINDOW: the search fields and the results list share one
+     modeless, resizable dialog — pattern / folder / subfolders / match case on
+     top, the hit list docked underneath (V's docked GREP results; no second
+     window to chase). The folder ALWAYS defaults to the current one (Lister's
+     folder, else the document's, else the working directory). Find runs in
+     place; the list fills in the same window; double-click opens the hit in a
+     tab; the first ESC cancels the run, the next closes the window; a run
+     closed mid-flight frees its table safely on completion.
+   - HEX SELECTION MIRROR: selecting inside one pane of a byte row also
+     highlights the twin characters in the other pane — the two hex digits of
+     every selected byte AND its ASCII echo, and the other way round (a real
+     hex editor's behavior). Paint-time only: the stored selection and Copy
+     stay exactly what the user dragged.
+   - LISTER, V-STYLE COLUMNS: Name | Ext | Size | Date | Time | Attr — the
+     extension split out, date and time in separate columns, and the "rhsa"
+     attribute letters per entry, all under sortable headers (F6/F7/F8) and the
+     same zebra + tag marks as before.
+   - CSV TABLE, V-STYLE ROW NUMBERS: a leading "#" gutter column shows each
+     row's ORIGINAL record number, stable through sorts and filters; F6/F7
+     answer "no column" on it; caret restore skips it.
+   Build 11.05 (Find in Files results window):
+   - SCROLL: the results list scrolled very slowly (the system's smooth-scrolling
+     list box animation on every wheel notch). A small subclass moves the top
+     index straight away, with the same lines-per-notch as the viewer.
+   - FONT: the list now uses the viewer's own font and size (Consolas, View >
+     Font Size / Ctrl+wheel) and follows size changes while the window is open;
+     the sideways extent is measured from the longest line and that font.
+   - ICON: the window shows the application icon (caption and Alt+Tab).
+   - LAYOUT: the horizontal scrollbar was drawn over the Open / Close buttons
+     (the list height ignored the button height in pixels). It now stops above
+     the buttons, which keep their size and margin at any DPI.
    Build 11.04 (deep full-tree review: 7 section reviewers, every finding verified, then fixed):
 
    ERRORS fixed (each verified in the code first):
@@ -1675,7 +1707,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"11.04"
+#define APP_VERSION L"11.05"
 
 // Posted by the load worker when the job is done; lParam = LoadJob* that the
 // UI thread adopts (and frees). WM_APP keeps it clear of system messages.
@@ -1890,9 +1922,10 @@ int g_iListerSort = 0;                         // 0=name, 1=size, 2=date
 bool g_bListerSortDesc = false;                // false=ascending, true=descending
 enum { LISTER_HDR_LINES = 5 };                 // fixed header lines before the first entry (title, 2 key lines, column header, rule)
 enum { kListerMax = 20000 };                   // 10.30: hard cap (same order as kZipListMax) — huge folders must not freeze the UI
-struct ListerEntry                             // 9.01: 24 bytes (was 560): the names live in one pool
+struct ListerEntry                             // 9.01: the names live in one pool
 {
     DWORD nameOff;                             // offset of the NUL-terminated name in g_listerPool
+    DWORD attr;                                // 11.06: FindFirstFile attributes (the Attr column, V-style)
     bool isDir;
     bool tagged;                               // 9.00: Ins / search-tag
     bool isZip;                                // 9.01: archive by extension, marked like a folder
@@ -2540,6 +2573,7 @@ LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
 // 6.21: the wheel's cached "lines per notch" (defined with the TextView);
 // WM_SETTINGCHANGE in WndProc refreshes the cache.
 static void WheelLinesPerNotchRefresh(void);
+static UINT WheelLinesPerNotch(void);       // 11.05: the Find in Files list shares the viewer's lines per notch
 INT_PTR CALLBACK About(HWND, UINT, WPARAM, LPARAM);
 void ShowCommandLineHelp(void);
 void LoadFile(const WCHAR* pacFilename);
@@ -2685,8 +2719,7 @@ static int g_cFifHits = 0;
 static int g_cFifCap = 0;
 static int g_cFifFiles = 0;
 static bool g_bFifCap = false;
-static HWND g_hDlgFifResults = nullptr;         // 11.02: the persistent results window (modeless)
-static INT_PTR CALLBACK FifResultsProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam);
+static HWND g_hDlgFifResults = nullptr;         // 11.06: the merged Find in Files dialog (modeless; was the separate results window)
 static void FifFreeHits(void)
 {
     free(g_pFifHits);
@@ -2700,16 +2733,69 @@ static bool g_bFifMatchCase = false;                // 7.01: snapshot of the Fin
 static BYTE* g_pFifBuf = nullptr;                   // 7.01: ONE scan buffer for the whole walk (was new[]/delete[] per file)
 #define FIF_CAP (2 * 1024 * 1024)                   // bytes read per file
 
+INT_PTR CALLBACK FindInFilesDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam);
+
+// 11.06: the search dialog and the results window are ONE modeless dialog
+// (The V File Viewer's docked GREP results: fields on top, the hit list
+// docked underneath, no second window to chase). g_hDlgFifResults keeps its
+// name — it now points at that merged dialog, created in FindInFilesDialog.
+static void FifDialogLayout(HWND hDlg);
+static void FifResultsFill(HWND hDlg);
+static void FifOpenHit(HWND hDlg);                     // 11.06: defined with the results code below
+static unsigned __stdcall FifThreadProc(void* pParameter);
+static LRESULT CALLBACK FifListProc(HWND hList, UINT message, WPARAM wParam, LPARAM lParam);
+static int g_iFifMaxCch = 0;                    // 11.06: longest list line (chars) — declared here: the merged dialog inits it on WM_INITDIALOG
+static WNDPROC g_pfnFifListProc = nullptr;      // 11.06: the list box previous window procedure (saved when subclassed)
+
 INT_PTR CALLBACK FindInFilesDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 {
     UNREFERENCED_PARAMETER(lParam);
     switch (message)
     {
     case WM_INITDIALOG:
+    {
+        // 11.06: the merged dialog owns the hit table from creation on.
+        g_hDlgFifResults = hDlg;
+        // 11.05: the application icon (caption + Alt+Tab; shared handles, nothing to free)
+        SendMessageW(hDlg, WM_SETICON, ICON_BIG, (LPARAM)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_MY4MORE), IMAGE_ICON,
+            GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED));
+        SendMessageW(hDlg, WM_SETICON, ICON_SMALL, (LPARAM)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_SMALL), IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
         SetDlgItemTextW(hDlg, IDC_FIF_PATTERN, g_szFifPattern[0] ? g_szFifPattern : szFind);
+        // 11.06: the folder ALWAYS defaults to the current one — the Lister's
+        // folder in Lister mode, else the open document's folder, else the
+        // working directory (a stale folder from an older search must not win).
+        {
+            WCHAR szDef[MAX_PATH] = {};
+            if (g_bListerMode && g_szListerDir[0] != L'\0')
+            {
+                lstrcpynW(szDef, g_szListerDir, MAX_PATH);
+            }
+            else if (g_szCurrentFile[0] != L'\0' && g_szCurrentFile[0] != '(')
+            {
+                lstrcpynW(szDef, g_szCurrentFile, MAX_PATH);
+                PathRemoveFileSpecW(szDef);
+            }
+            else if (GetCurrentDirectoryW(MAX_PATH, szDef) == 0)
+            {
+                szDef[0] = L'\0';                       // undefined buffer on failure: treat as empty
+            }
+            lstrcpynW(g_szFifFolder, szDef, MAX_PATH);
+        }
         SetDlgItemTextW(hDlg, IDC_FIF_FOLDER, g_szFifFolder);
         CheckDlgButton(hDlg, IDC_FIF_SUBDIRS, g_bFifSubdirs ? BST_CHECKED : BST_UNCHECKED);
-        return (INT_PTR)TRUE;
+        CheckDlgButton(hDlg, IDC_FIF_MATCHCASE, g_bFifMatchCase ? BST_CHECKED : BST_UNCHECKED);
+        if (hFont != nullptr)
+        {
+            // 11.05: the list uses the viewer's font and size (and follows changes while open)
+            SendDlgItemMessageW(hDlg, IDC_FIF_LIST, WM_SETFONT, (WPARAM)hFont, FALSE);
+        }
+        g_pfnFifListProc = (WNDPROC)SetWindowLongPtrW(GetDlgItem(hDlg, IDC_FIF_LIST), GWLP_WNDPROC, (LONG_PTR)FifListProc);
+        g_iFifMaxCch = 0;
+        FifDialogLayout(hDlg);                          // WM_SIZE may not fire before the first ShowWindow
+        SetFocus(GetDlgItem(hDlg, IDC_FIF_PATTERN));
+        return FALSE;                                   // we set the focus ourselves
+    }
     case WM_COMMAND:
         if (LOWORD(wParam) == IDC_FIF_BROWSE)
         {
@@ -2737,17 +2823,81 @@ INT_PTR CALLBACK FindInFilesDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPAR
         }
         if (LOWORD(wParam) == IDOK)
         {
+            // 11.06: Find starts the worker in place; the results land in the
+            // list UNDER the fields (FifResultsFill, via WM_APP_FIFDONE).
             GetDlgItemTextW(hDlg, IDC_FIF_PATTERN, g_szFifPattern, (int)_countof(g_szFifPattern));
             GetDlgItemTextW(hDlg, IDC_FIF_FOLDER, g_szFifFolder, (int)_countof(g_szFifFolder));
             g_bFifSubdirs = (IsDlgButtonChecked(hDlg, IDC_FIF_SUBDIRS) == BST_CHECKED);
-            EndDialog(hDlg, 1);
+            g_bFifMatchCase = (IsDlgButtonChecked(hDlg, IDC_FIF_MATCHCASE) == BST_CHECKED);
+            if (g_szFifPattern[0] == L'\0' || g_szFifFolder[0] == L'\0')
+            {
+                SetDlgItemTextW(hDlg, IDC_FIF_SUMMARY, L"Enter a pattern and a folder.");
+                return (INT_PTR)TRUE;
+            }
+            // a fresh run: clear the old hits before the worker starts
+            FifFreeHits();
+            g_szFifResult[0] = L'\0';
+            g_cchFif = 0;
+            g_iFifMaxCch = 0;
+            SendDlgItemMessageW(hDlg, IDC_FIF_LIST, LB_RESETCONTENT, 0, 0);
+            SendDlgItemMessageW(hDlg, IDC_FIF_LIST, LB_SETHORIZONTALEXTENT, 0, 0);
+            SetDlgItemTextW(hDlg, IDC_FIF_SUMMARY, L"Searching...");
+            EnableWindow(GetDlgItem(hDlg, IDOK), FALSE);
+            StatusFlash(L"Find in Files... (ESC cancels)");
+            InterlockedExchange(&g_bFifCancel, 0);
+            uintptr_t u = _beginthreadex(nullptr, 0, FifThreadProc, nullptr, 0, nullptr);
+            if (u == 0)
+            {
+                EnableWindow(GetDlgItem(hDlg, IDOK), TRUE);
+                SetDlgItemTextW(hDlg, IDC_FIF_SUMMARY, L"Not enough memory to start the search.");
+            }
+            else
+            {
+                g_hFifThread = (HANDLE)u;
+            }
             return (INT_PTR)TRUE;
         }
         if (LOWORD(wParam) == IDCANCEL)
         {
-            EndDialog(hDlg, 0);
+            if (g_hFifThread != nullptr)
+            {
+                // 11.06: the first ESC cancels the running search (like the
+                // frame's cancel chain); the next one closes the window.
+                InterlockedExchange(&g_bFifCancel, 1);
+                SetDlgItemTextW(hDlg, IDC_FIF_SUMMARY, L"Cancelling...");
+                return (INT_PTR)TRUE;
+            }
+            DestroyWindow(hDlg);                        // modeless: DestroyWindow, not EndDialog
             return (INT_PTR)TRUE;
         }
+        if (LOWORD(wParam) == IDC_FIF_LIST && HIWORD(wParam) == LBN_DBLCLK)
+        {
+            FifOpenHit(hDlg);                           // double-click opens the hit in a tab
+            return (INT_PTR)TRUE;
+        }
+        break;
+    case WM_SIZE:
+        FifDialogLayout(hDlg);
+        return 0;
+    case WM_GETMINMAXINFO:
+        {
+            MINMAXINFO* pMMI = (MINMAXINFO*)lParam;     // a small dialog cannot lay the list out
+            pMMI->ptMinTrackSize.x = 420;
+            pMMI->ptMinTrackSize.y = 300;
+        }
+        return 0;
+    case WM_CLOSE:
+        DestroyWindow(hDlg);
+        return 0;
+    case WM_DESTROY:
+        g_hDlgFifResults = nullptr;
+        if (g_hFifThread == nullptr)
+        {
+            FifFreeHits();                              // the hit table lives as long as the dialog
+        }
+        // else: a worker is STILL scanning (the dialog was closed mid-run) —
+        // it owns the table and the text buffer until its WM_APP_FIFDONE,
+        // which frees them (the handle is null there).
         break;
     }
     return (INT_PTR)FALSE;
@@ -3131,33 +3281,23 @@ void FindInFilesDialog(HWND hWnd)
     }
     if (g_hDlgFifResults != nullptr)
     {
-        DestroyWindow(g_hDlgFifResults);            // 11.02: a new search replaces the old results
-    }
-    if (g_szFifFolder[0] == L'\0' && g_szCurrentFile[0] != L'\0')
-    {
-        lstrcpynW(g_szFifFolder, g_szCurrentFile, MAX_PATH);
-        PathRemoveFileSpecW(g_szFifFolder);
-    }
-    if (DialogBox(hInst, MAKEINTRESOURCE(IDD_FINDINFILES), hWnd, FindInFilesDlgProc) != 1)
-    {
+        // 11.06: the merged window already exists — raise it instead of a second copy
+        ShowWindow(g_hDlgFifResults, SW_RESTORE);
+        SetForegroundWindow(g_hDlgFifResults);
         return;
     }
-    if (g_szFifPattern[0] == L'\0' || g_szFifFolder[0] == L'\0')
+    // 11.06: ONE modeless window: the pattern / folder fields on top and the
+    // results list docked underneath. The search starts from the dialog's
+    // Find button; WM_APP_FIFDONE fills the list in the same window.
+    g_hDlgFifResults = CreateDialogParamW(hInst, MAKEINTRESOURCEW(IDD_FINDINFILES), hWnd, FindInFilesDlgProc, 0);
+    if (g_hDlgFifResults == nullptr)
     {
+        StatusFlash(L"Could not open the Find in Files window.");
         return;
     }
-    g_bFifMatchCase = (fr.Flags & FR_MATCHCASE) != 0;
-    StatusFlash(L"Find in Files... (ESC cancels)");
-    InterlockedExchange(&g_bFifCancel, 0);
-    uintptr_t u = _beginthreadex(nullptr, 0, FifThreadProc, nullptr, 0, nullptr);
-    if (u == 0)
-    {
-        StatusFlash(L"Not enough memory to start Find in Files.");
-    }
-    else
-    {
-        g_hFifThread = (HANDLE)u;
-    }
+    ShowWindow(g_hDlgFifResults, SW_SHOW);
+    SetFocus(g_hDlgFifResults);
+    UNREFERENCED_PARAMETER(hWnd);
 }
 
 // 6.24: Split View — launch a second 4More instance on the same file (independent
@@ -5329,31 +5469,16 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             CloseHandle(g_hFifThread);
             g_hFifThread = nullptr;
         }
-        // 11.02: results with hits open the persistent results WINDOW
-        // (modeless: the app stays usable while the user clicks through
-        // hits). The window owns the hit table and frees it on destroy. A
-        // cancelled run (or no matches) keeps the plain report box.
-        const bool bCancelled = (InterlockedCompareExchange(&g_bFifCancel, 0, 0) != 0);
-        if (!bCancelled && g_cFifHits > 0)
+        // 11.06: the results land in the SAME window that started the search
+        // (the merged dialog: fields on top, hit list docked underneath). The
+        // dialog owns the hit table and frees it on destroy; if the user
+        // closed it while the worker ran, the table is freed here.
+        if (g_hDlgFifResults != nullptr)
         {
-            // 11.04: no "replace a previous window" guard here — FindInFilesDialog
-            // destroys the results window before starting a worker and the window
-            // is only created at WM_APP_FIFDONE, so it cannot exist here; and if
-            // it ever did, its WM_DESTROY would free THIS run's hit table.
-            g_hDlgFifResults = CreateDialogParamW(hInst, MAKEINTRESOURCEW(IDD_FIFRESULTS), hWndMain, FifResultsProc, 0);
-            if (g_hDlgFifResults != nullptr)
-            {
-                ShowWindow(g_hDlgFifResults, SW_SHOWNOACTIVATE);
-                SetFocus(g_hDlgFifResults);
-            }
-            else
-            {
-                FifFreeHits();                          // the window never came up
-            }
+            FifResultsFill(g_hDlgFifResults);
         }
         else
         {
-            AppMsgBox(hWndMain, g_szFifResult, L"4More - Find in Files", MB_OK | MB_ICONINFORMATION);
             FifFreeHits();
         }
         return(0);
@@ -5976,6 +6101,7 @@ static const std::wregex* GetCachedRegex(void);
 static bool RegexHasAnchor(const WCHAR* p);     // 9.09: GetCachedRegex records the anchor verdict at (re)compile time
 static int TV_DispEnd(const WCHAR* pText, int iLS, int iLE);          // 5.9.10
 static int HexByteOfCol(int col);                                     // 6.17's byte-of-column helper (defined near FindPlainBefore)
+static bool HexMirrorSelRow(int iPos, int iChunkEnd, int iSelLo, int iSelHi, int* piMirLo, int* piMirHi);   // 11.06: the selection mirror
 static const WCHAR* ViewLabel(int iV);                                // the view's name for the status / dialogs
 
 // The Find word-boundary rule: the same classes the double-click word logic uses
@@ -10010,7 +10136,44 @@ static void SessionRestoreStep(LoadJob* pJob)
     SessionRestoreNext(!pJob->bOpenFailed);
 }
 
-static void FifResultsLayout(HWND hDlg)
+
+// 11.05: the system's smooth-scrolling list box animated every wheel notch
+// (very slow on a long result list). The top index is set straight away,
+// with the viewer's lines per notch (a page when Windows says so).
+static LRESULT CALLBACK FifListProc(HWND hList, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    if (message == WM_MOUSEWHEEL && (GET_KEYSTATE_WPARAM(wParam) & (MK_CONTROL | MK_SHIFT)) == 0)
+    {
+        static int s_iWheelAcc = 0;
+        s_iWheelAcc += GET_WHEEL_DELTA_WPARAM(wParam);
+        const int cNotch = s_iWheelAcc / WHEEL_DELTA;
+        s_iWheelAcc -= cNotch * WHEEL_DELTA;
+        const UINT uLines = WheelLinesPerNotch();
+        if (cNotch == 0 || uLines == 0)
+        {
+            return 0;
+        }
+        RECT rc;
+        GetClientRect(hList, &rc);
+        const int iItemH = (int)SendMessageW(hList, LB_GETITEMHEIGHT, 0, 0);
+        int cPage = (iItemH > 0) ? (int)(rc.bottom / iItemH) : 1;
+        if (cPage < 1) cPage = 1;
+        const int cStep = (uLines == WHEEL_PAGESCROLL) ? cPage : (int)uLines;
+        int iMaxTop = (int)SendMessageW(hList, LB_GETCOUNT, 0, 0) - cPage;
+        if (iMaxTop < 0) iMaxTop = 0;
+        int iTop = (int)SendMessageW(hList, LB_GETTOPINDEX, 0, 0) - cNotch * cStep;
+        if (iTop > iMaxTop) iTop = iMaxTop;
+        if (iTop < 0) iTop = 0;
+        SendMessageW(hList, LB_SETTOPINDEX, (WPARAM)iTop, 0);
+        return 0;
+    }
+    return CallWindowProcW(g_pfnFifListProc, hList, message, wParam, lParam);
+}
+
+// 11.06: the merged Find in Files dialog's layout. The field block keeps its
+// dialog-template geometry; only the results LIST grows with the window
+// (the summary line stays glued above it, the list takes the rest).
+static void FifDialogLayout(HWND hDlg)
 {
     RECT rc;
     if (!GetClientRect(hDlg, &rc))
@@ -10019,21 +10182,26 @@ static void FifResultsLayout(HWND hDlg)
     }
     const int cx = rc.right - rc.left;
     const int cy = rc.bottom - rc.top;
-    SetWindowPos(GetDlgItem(hDlg, IDC_FIF_SUMMARY), nullptr, 8, 6, cx - 16, 12, SWP_NOZORDER | SWP_NOACTIVATE);
-    HWND hList = GetDlgItem(hDlg, IDC_FIF_LIST);
-    SetWindowPos(hList, nullptr, 8, 22, cx - 16, cy - 22 - 8 - 14, SWP_NOZORDER | SWP_NOACTIVATE);
-    // the buttons only MOVE (their dialog-unit sizes must not turn into pixels)
-    HWND hBtn = GetDlgItem(hDlg, IDCANCEL);
-    HWND hBtnOpen = GetDlgItem(hDlg, IDOK);
-    RECT rcB, rcO;
-    GetWindowRect(hBtn, &rcB);
-    GetWindowRect(hBtnOpen, &rcO);
-    const int cxB = rcB.right - rcB.left, cyB = rcB.bottom - rcB.top;
-    const int cyO = rcO.bottom - rcO.top;
-    SetWindowPos(hBtn, nullptr, cx - cxB - 8, cy - cyB - 6, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-    SetWindowPos(hBtnOpen, nullptr, cx - cxB - cxB - 16, cy - cyO - 6, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-    // the sideways extent follows the wider box (wide paths must scroll, not clip)
-    SendDlgItemMessageW(hDlg, IDC_FIF_LIST, LB_SETHORIZONTALEXTENT, (cx > 2400) ? (UINT)cx : 2400, 0);
+    // the list's template geometry (dialog units) -> pixels once per layout,
+    // so the row block above keeps its height at any DPI
+    RECT rcL = { 8, 78, 336, 196 };                     // the template's list rect, dialog units
+    MapDialogRect(hDlg, &rcL);
+    const int yList = rcL.top;
+    int cyList = cy - yList - 8;
+    if (cyList < 0) cyList = 0;
+    // the summary line keeps its template position (just wider, with the window)
+    HWND hSum = GetDlgItem(hDlg, IDC_FIF_SUMMARY);
+    RECT rcS;
+    if (hSum != nullptr && GetWindowRect(hSum, &rcS))
+    {
+        POINT pt = { rcS.left, rcS.top };
+        ScreenToClient(hDlg, &pt);
+        SetWindowPos(hSum, nullptr, pt.x, pt.y, cx - pt.x - 8, rcS.bottom - rcS.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    SetWindowPos(GetDlgItem(hDlg, IDC_FIF_LIST), nullptr, 8, yList, cx - 16, cyList, SWP_NOZORDER | SWP_NOACTIVATE);
+    // the sideways extent follows the longest line in the viewer's font (wide paths must scroll, not clip)
+    const int iExtent = g_iFifMaxCch * iHexCharW + 16;
+    SendDlgItemMessageW(hDlg, IDC_FIF_LIST, LB_SETHORIZONTALEXTENT, (WPARAM)((iExtent > cx) ? iExtent : cx), 0);
 }
 
 // The click that opens a hit: reuse the tab that already shows the file
@@ -10089,77 +10257,56 @@ static void FifOpenHit(HWND hDlg)
     TabRefreshUI();                                     // the strip shows the new tab now; content lands async
 }
 
-static INT_PTR CALLBACK FifResultsProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
+// 11.06: the worker finished — fill the merged dialog's list. Hits: one list
+// line per hit ("path:line: snippet"), bulk-filled with redraw suspended
+// (11.03), plus the "N matches in M files" summary. No hits (cancelled, OOM,
+// nothing found): the reason goes to the summary line, the list stays empty.
+static void FifResultsFill(HWND hDlg)
 {
-    UNREFERENCED_PARAMETER(lParam);
-    switch (message)
+    EnableWindow(GetDlgItem(hDlg, IDOK), TRUE);         // Find is ready again
+    if (g_cFifHits <= 0)
     {
-    case WM_INITDIALOG:
-    {
-        WCHAR szSum[160];
-        wnsprintfW(szSum, (int)_countof(szSum), L"%d matches in %d files%s",
-            g_cFifHits, g_cFifFiles, g_bFifCap ? L" (result list capped)" : L"");
+        // "(no matches)", "(cancelled)", the OOM text...
+        WCHAR szSum[320];
+        lstrcpynW(szSum, (g_szFifResult[0] != L'\0') ? g_szFifResult : L"(no matches)", (int)_countof(szSum));
+        for (WCHAR* q = szSum; *q != L'\0'; q++)
+        {
+            if (*q == L'\r' || *q == L'\n') { *q = L'\0'; break; }
+        }
         SetDlgItemTextW(hDlg, IDC_FIF_SUMMARY, szSum);
-        // 11.03: bulk-fill with redraw suspended (a capped result list is
-        // thousands of LB_ADDSTRINGs; each used to repaint while the flag
-        // was still on) and the list handle hoisted out of the loop.
-        HWND hList = GetDlgItem(hDlg, IDC_FIF_LIST);
-        SendMessageW(hList, WM_SETREDRAW, FALSE, 0);
-        const WCHAR* p = g_szFifResult;
-        while (*p != L'\0')
-        {
-            const WCHAR* e = p;
-            while (*e != L'\0' && *e != L'\n') e++;     // lines end "\r\n"
-            int cch = (int)(e - p);
-            if (cch > 0 && p[cch - 1] == L'\r') cch--;
-            if (cch > 0)
-            {
-                WCHAR szLine[512];
-                int c = (cch > (int)_countof(szLine) - 1) ? (int)_countof(szLine) - 1 : cch;
-                lstrcpynW(szLine, p, c + 1);
-                SendMessageW(hList, LB_ADDSTRING, 0, (LPARAM)szLine);
-            }
-            if (*e == L'\0') break;
-            p = e + 1;
-        }
-        SendMessageW(hList, WM_SETREDRAW, TRUE, 0);
-        SendMessageW(hList, LB_SETCURSEL, 0, 0);
-        InvalidateRect(hList, nullptr, TRUE);           // one paint for the whole list
-        FifResultsLayout(hDlg);                         // WM_SIZE may not fire before the first ShowWindow
-        SetFocus(hList);
-        return FALSE;                                   // we set the focus ourselves
+        FifDialogLayout(hDlg);
+        return;
     }
-    case WM_SIZE:
-        FifResultsLayout(hDlg);
-        return 0;
-    case WM_GETMINMAXINFO:
+    WCHAR szSum[160];
+    wnsprintfW(szSum, (int)_countof(szSum), L"%d matches in %d files%s",
+        g_cFifHits, g_cFifFiles, g_bFifCap ? L" (result list capped)" : L"");
+    SetDlgItemTextW(hDlg, IDC_FIF_SUMMARY, szSum);
+    HWND hList = GetDlgItem(hDlg, IDC_FIF_LIST);
+    g_iFifMaxCch = 0;
+    SendMessageW(hList, WM_SETREDRAW, FALSE, 0);
+    const WCHAR* p = g_szFifResult;
+    while (*p != L'\0')
+    {
+        const WCHAR* e = p;
+        while (*e != L'\0' && *e != L'\n') e++;         // lines end "\r\n"
+        int cch = (int)(e - p);
+        if (cch > 0 && p[cch - 1] == L'\r') cch--;
+        if (cch > 0)
         {
-            MINMAXINFO* pMMI = (MINMAXINFO*)lParam;     // a small dialog cannot lay the list out
-            pMMI->ptMinTrackSize.x = 420;
-            pMMI->ptMinTrackSize.y = 280;
+            WCHAR szLine[512];
+            int c = (cch > (int)_countof(szLine) - 1) ? (int)_countof(szLine) - 1 : cch;
+            lstrcpynW(szLine, p, c + 1);
+            SendMessageW(hList, LB_ADDSTRING, 0, (LPARAM)szLine);
+            if (c > g_iFifMaxCch) g_iFifMaxCch = c;
         }
-        return 0;
-    case WM_COMMAND:
-        if ((LOWORD(wParam) == IDC_FIF_LIST && HIWORD(wParam) == LBN_DBLCLK) || LOWORD(wParam) == IDOK)
-        {
-            FifOpenHit(hDlg);                           // 11.03: direct call (the 11.01 modal self-message indirection is gone)
-            return TRUE;
-        }
-        if (LOWORD(wParam) == IDCANCEL)
-        {
-            DestroyWindow(hDlg);                        // modeless: DestroyWindow, not EndDialog
-            return TRUE;
-        }
-        break;
-    case WM_CLOSE:
-        DestroyWindow(hDlg);
-        return 0;
-    case WM_DESTROY:
-        g_hDlgFifResults = nullptr;
-        FifFreeHits();                                  // the table lives as long as the window
-        break;
+        if (*e == L'\0') break;
+        p = e + 1;
     }
-    return FALSE;
+    SendMessageW(hList, WM_SETREDRAW, TRUE, 0);
+    SendMessageW(hList, LB_SETCURSEL, 0, 0);
+    InvalidateRect(hList, nullptr, TRUE);               // one paint for the whole list
+    FifDialogLayout(hDlg);
+    SetFocus(hList);                                    // the wheel / arrows walk the hits right away
 }
 
 
@@ -17042,11 +17189,31 @@ static void TV_PaintChunk(HDC hdc, const TextViewState* pState, int xBase, int y
     const COLORREF clrAscTx = TV_HexAsciiText(clrBg);
     const int xSplit = xBase + HexAsciiCol() * iHexCharW;
     const int iSplit = iPos + HexAsciiCol();
+    // 11.06: the selection mirror — a selection inside ONE pane of this row
+    // also highlights its twin characters in the other pane (hex digits ↔
+    // ASCII echo). The stored selection is unchanged; this only widens the
+    // highlight each pane draws.
+    int iMirLo = 0, iMirHi = 0;
+    const bool bMirror = HexMirrorSelRow(iPos, iChunkEnd, iSelLo, iSelHi, &iMirLo, &iMirHi);
+    int iHexLo = iSelLo, iHexHi = iSelHi, iAscLo = iSelLo, iAscHi = iSelHi;
+    if (bMirror)
+    {
+        if (iSelLo - iPos < HexAsciiCol())                  // the user selected in the hex pane: mirror into ASCII
+        {
+            iAscLo = iMirLo;
+            iAscHi = iMirHi;
+        }
+        else                                                // the user selected in the ASCII pane: mirror into hex
+        {
+            iHexLo = iMirLo;
+            iHexHi = iMirHi;
+        }
+    }
     if (xSplit > 0)                                         // the hex block (unless it is scrolled out to the left)
     {
         const int iSaved = SaveDC(hdc);
         IntersectClipRect(hdc, 0, y, (xSplit < cxClient) ? xSplit : cxClient, y + iHexLineH);
-        TV_PaintChunkTabs(hdc, pState, xBase, y, iPos, iSplit, iSelLo, iSelHi, hbrBg, clrBg, clrText, clrSelBg, clrSelTx, cxClient);
+        TV_PaintChunkTabs(hdc, pState, xBase, y, iPos, iSplit, iHexLo, iHexHi, hbrBg, clrBg, clrText, clrSelBg, clrSelTx, cxClient);
         RestoreDC(hdc, iSaved);
     }
     if (xSplit < cxClient)                                  // the ASCII block
@@ -17054,7 +17221,7 @@ static void TV_PaintChunk(HDC hdc, const TextViewState* pState, int xBase, int y
         const int iSaved = SaveDC(hdc);
         IntersectClipRect(hdc, (xSplit > 0) ? xSplit : 0, y, cxClient, y + iHexLineH);
         SetTextColor(hdc, clrAscTx);
-        TV_PaintChunkTabs(hdc, pState, xSplit, y, iSplit, iChunkEnd, iSelLo, iSelHi, hbrAsc, clrAscBg, clrAscTx, clrSelBg, clrSelTx, cxClient);
+        TV_PaintChunkTabs(hdc, pState, xSplit, y, iSplit, iChunkEnd, iAscLo, iAscHi, hbrAsc, clrAscBg, clrAscTx, clrSelBg, clrSelTx, cxClient);
         RestoreDC(hdc, iSaved);
     }
     // 9.11: the byte under a COLLAPSED caret — a soft highlight on its 2 hex
@@ -17344,6 +17511,63 @@ static int HexByteOfCol(int col)
         }
     }
     return bpl - 1;
+}
+
+// 11.06: the SELECTION MIRROR — selecting in one pane of a byte row also
+// highlights the twin characters in the other pane (a real hex editor's
+// behavior): the two hex digits of every selected byte AND its ASCII echo,
+// and the other way round. Paint-time only: the stored selection (and what
+// Copy takes) stays exactly what the user dragged; the mirror is computed
+// per row for the highlight. True when the selection lives entirely inside
+// ONE pane of THIS row and *piMirLo/*piMirHi (absolute, clamped to the row)
+// receive the twin range; false = the row already shows the selection as-is
+// (it spans both panes, the separator gap or the CRLF tail).
+static bool HexMirrorSelRow(int iPos, int iChunkEnd, int iSelLo, int iSelHi, int* piMirLo, int* piMirHi)
+{
+    if (iSelLo >= iSelHi)
+    {
+        return false;
+    }
+    const int bpl = HexBpl();
+    const int grp = HexGrp();
+    const int iAsc = HexAsciiCol();
+    int lo = iSelLo - iPos; if (lo < 0) lo = 0;
+    int hi = iSelHi - iPos;
+    const int rowLen = iChunkEnd - iPos;
+    if (hi > rowLen) hi = rowLen;
+    if (lo >= hi)
+    {
+        return false;
+    }
+    if (lo < iAsc && hi <= iAsc)                        // entirely in the hex pane
+    {
+        const int bLo = HexByteOfCol(lo);
+        int bHi = HexByteOfCol(hi - 1);
+        if (bHi >= bpl) bHi = bpl - 1;
+        if (bHi < bLo)
+        {
+            return false;
+        }
+        *piMirLo = iPos + iAsc + bLo;
+        *piMirHi = iPos + iAsc + bHi + 1;
+        return (*piMirHi <= iChunkEnd);                 // a partial last row: the twin byte must exist
+    }
+    if (lo >= iAsc && lo < iAsc + bpl)                  // entirely in the ASCII pane
+    {
+        int bLo = lo - iAsc;
+        int bHi = hi - 1 - iAsc;
+        if (bHi >= bpl) bHi = bpl - 1;
+        if (bHi < bLo)
+        {
+            return false;
+        }
+        const int c0 = 3 * bLo + bLo / grp;             // inverse of HexByteOfCol's walk
+        const int c1 = 3 * bHi + 2 + bHi / grp;         // last digit of byte bHi
+        *piMirLo = iPos + c0;
+        *piMirHi = iPos + c1 + 1;
+        return (*piMirHi <= iChunkEnd);
+    }
+    return false;
 }
 
 static void U64ToHex(WCHAR* d, ULONGLONG v)          // at least 8 digits
@@ -19837,6 +20061,12 @@ void ApplyEditorFont(void)
         TV_UpdateScrollRanges();
         InvalidateRect(hEdit, nullptr, FALSE);
     }
+    if (g_hDlgFifResults != nullptr)
+    {
+        // 11.05: the open results window follows the font BEFORE the old one is deleted
+        SendDlgItemMessageW(g_hDlgFifResults, IDC_FIF_LIST, WM_SETFONT, (WPARAM)hFont, TRUE);
+        FifDialogLayout(g_hDlgFifResults);
+    }
     if (hOld != nullptr)
     {
         DeleteObject(hOld);
@@ -20050,7 +20280,21 @@ void UpdateStatusBar(bool bForce)
         WCHAR szHex[24], szDec[40];
         U64ToHex(szHex, qwOff);
         FormatU64Locale(szDec, _countof(szDec), qwOff);
-        wsprintfW(szPos, L"Offset 0x%s (%s)  |  %d%%", szHex, szDec, iPct);
+        if (dwSelStart != dwSelEnd)
+        {
+            // 11.06 (2nd pass): V-style selection range ("Offset: 4Eh->73h Len=38").
+            // The length is the INCLUSIVE byte count between the two ends.
+            const ULONGLONG qwA = HexCaretOffset(dwSelStart);
+            const ULONGLONG qwLen = (qwOff > qwA) ? (qwOff - qwA + 1) : 1;
+            WCHAR szHexA[24], szLen[32];
+            U64ToHex(szHexA, qwA);
+            FormatU64Locale(szLen, _countof(szLen), qwLen);
+            wsprintfW(szPos, L"Offset %sh->%sh  Len=%s  |  %d%%", szHexA, szHex, szLen, iPct);
+        }
+        else
+        {
+            wsprintfW(szPos, L"Offset 0x%s (%s)  |  %d%%", szHex, szDec, iPct);
+        }
     }
     else if (g_bFilter)
     {
@@ -21959,19 +22203,46 @@ static void CsvRender(int iKeepLine, int iKeepCol)
     }
 
     std::wstring out;
+    // 11.06: the V File Viewer's table shows the RECORD NUMBER of every row —
+    // a leading gutter column, right-aligned, that survives sorts and filters
+    // (it names the row's place in the ORIGINAL data, so a filtered view still
+    // says which record you are on). Its width follows the row count.
+    int iGutW = 3;
+    {
+        int nMax = (int)ord.size();
+        int nDig = 1;
+        while (nMax >= 10) { nMax /= 10; nDig++; }
+        if (iGutW < nDig + 1) iGutW = nDig + 1;         // room for "#" and one pad
+        if (iGutW > 8) iGutW = 8;
+    }
     // 10.35: reserve from real column widths. *80 under-sized wide tables
     // (10+ columns) and forced repeated geometric reallocs of `out`.
     {
-        size_t rowW = 2;                        // CRLF
+        size_t rowW = 2 + (size_t)iGutW + 3;            // CRLF + gutter + " │ "
         for (int c = 0; c < nc; c++)
         {
             rowW += (size_t)w[(size_t)c];
-            if (c + 1 < nc) rowW += 3;          // " │ "
+            if (c + 1 < nc) rowW += 3;                  // " │ "
         }
         out.reserve((ord.size() + 2) * rowW + 64);
     }
-    auto emit = [&](const std::vector<std::wstring>& cells)
+    auto emit = [&](const std::vector<std::wstring>& cells, int iRec)
     {
+        // 11.06: the record-number gutter (the header row shows "#")
+        if (iRec < 0)
+        {
+            out.append((size_t)(iGutW - 1), L' ');
+            out += L'#';
+        }
+        else
+        {
+            WCHAR szRec[16];
+            wsprintfW(szRec, L"%d", iRec);
+            const int nRec = lstrlenW(szRec);
+            for (int p = nRec; p < iGutW; p++) out += L' ';
+            out += szRec;
+        }
+        out += L" \x2502 ";
         for (int c = 0; c < nc; c++)
         {
             // 9.05: the cell is appended straight from the model (same cut rule as CsvFit: a too-long cell
@@ -21995,15 +22266,16 @@ static void CsvRender(int iKeepLine, int iKeepCol)
         }
         out += L"\r\n";
     };
-    emit(head);
+    emit(head, -1);
+    out.append((size_t)iGutW, L'\x2500');
     for (int c = 0; c < nc; c++)
     {
+        out += L"\x2500\x253C\x2500";
         out.append((size_t)w[(size_t)c], L'\x2500');
-        if (c + 1 < nc) out += L"\x2500\x253C\x2500";
     }
     out += L"\r\n";
     for (size_t k = 0; k < ord.size(); k++)
-        emit(g_csvRows[(size_t)ord[k]]);
+        emit(g_csvRows[(size_t)ord[k]], ord[k] - (int)d0 + 1);      // the ORIGINAL record number (1-based, data rows)
 
     WCHAR* pNew = AllocViewText((DWORD)out.size());
     if (pNew == nullptr)
@@ -22019,12 +22291,31 @@ static void CsvRender(int iKeepLine, int iKeepCol)
     {
         int ln = iKeepLine;
         if (ln > g_tv.cLines - 1) ln = g_tv.cLines - 1;
-        int off = 0;
+        int off = (iKeepCol >= 0) ? (iGutW + 3) : 0;    // 11.06: the caret restore skips the record-number gutter
         for (int c = 0; c < iKeepCol && c < nc; c++) off += w[(size_t)c] + 3;
         int pos = g_tv.pLineStarts[ln] + off;
         if (pos > g_tv.cch) pos = g_tv.cch;
         TV_SetSel(pos, pos);
         TV_ScrollCaret();
+    }
+
+    // 11.06 (2nd pass): V-style running total of the ACTIVE column — the
+    // sorted column when one is set, otherwise the caret's column. Only
+    // numeric columns add a sum (the ord[] rows already exclude filtered-out
+    // ones, so the sum always matches what is on screen).
+    int iSumCol = (g_csvSortCol >= 0) ? g_csvSortCol : iKeepCol;
+    double sum = 0.0;
+    const bool bSum = (iSumCol >= 0 && iSumCol < nc && g_csvNum[iSumCol] != 0);
+    if (bSum)
+    {
+        const size_t sc = (size_t)iSumCol;
+        for (size_t k2 = 0; k2 < ord.size(); k2++)
+        {
+            const std::vector<std::wstring>& row = g_csvRows[(size_t)ord[k2]];
+            double v = 0;
+            if (sc < row.size()) CsvNum(row[sc], &v);
+            sum += v;
+        }
     }
 
     WCHAR msg[300];
@@ -22036,6 +22327,12 @@ static void CsvRender(int iKeepLine, int iKeepCol)
     if (g_csvCut) k += wsprintfW(msg + k, L" (first %d only)", kCsvMaxRows);
     if (bFilter) k += wsprintfW(msg + k, L" | filter col %d %s \"%s\"", g_csvFilCol + 1, bNeg ? L"excludes" : L"contains", needle);
     if (g_csvSortCol >= 0) k += wsprintfW(msg + k, L" | sorted col %d %s", g_csvSortCol + 1, g_csvSortDesc ? L"desc" : L"asc");
+    if (bSum && k < (int)_countof(msg) - 8)
+    {
+        // swprintf_s, not wsprintfW: wsprintf has no floating-point support (7.01)
+        const int nS = swprintf_s(msg + k, (size_t)(_countof(msg) - k), L" | sum col %d = %g", iSumCol + 1, sum);
+        if (nS > 0) k += nS;
+    }
     lstrcpynW(msg + k, L" | F6 sort  F7 filter  F8 clear", (int)_countof(msg) - k);
     StatusFlash(msg);
 }
@@ -22050,6 +22347,9 @@ static int CsvCaretCol(int* pLine)
     int c = 0;
     for (int i = g_tv.pLineStarts[iL]; i < g_tv.iSelEnd && i < g_tv.cch; i++)
         if (g_tv.pText[i] == 0x2502 || g_tv.pText[i] == 0x253C) c++;
+    // 11.06: column 0 of the count is the record-number GUTTER — a caret
+    // there names no data column (F6 / F7 answer "no column" for it).
+    c--;
     if (c >= g_csvNCols) c = g_csvNCols - 1;
     return c;
 }
@@ -26295,13 +26595,62 @@ static void ListerPadLeft(WCHAR* dst, int width, const WCHAR* src)
     dst[i] = L'\0';
 }
 
-static void ListerRule(std::wstring& out, int nName, int nSize, int nDate, WCHAR cJoin)
+// 11.06: one rule for ALL the columns (V-style list: Name | Ext | Size | Date |
+// Time | Attr). The widths line up with the " | " separators between columns.
+static void ListerRule(std::wstring& out, const int* pw, int cw, WCHAR cJoin)
 {
-    out.append((size_t)nName, L'\x2500');
-    out += L'\x2500'; out += cJoin; out += L'\x2500';        // lines up with the " | " between the columns
-    out.append((size_t)nSize, L'\x2500');
-    out += L'\x2500'; out += cJoin; out += L'\x2500';
-    out.append((size_t)nDate, L'\x2500');
+    for (int k = 0; k < cw; k++)
+    {
+        if (k > 0)
+        {
+            out += L'\x2500'; out += cJoin; out += L'\x2500';
+        }
+        out.append((size_t)pw[k], L'\x2500');
+    }
+}
+
+// 11.06: the entry's extension WITHOUT the dot ("cpp"), empty when the name
+// has none (dotfiles like ".gitignore" keep the whole name in the Name column).
+static void ListerExtOf(WCHAR* pszExt, int cchExt, const WCHAR* pszName)
+{
+    pszExt[0] = L'\0';
+    const WCHAR* p = pszName + lstrlenW(pszName);
+    while (p > pszName && p[-1] != L'.' && p[-1] != L'\\' && p[-1] != L'/')
+    {
+        p--;
+    }
+    if (p > pszName && p[-1] == L'.' && p[-2] != L'\\' && p[-2] != L'/' && p[0] != L'\0')
+    {
+        lstrcpynW(pszExt, p, cchExt);
+    }
+}
+
+// 11.06: "r h s a" attribute letters (read-only, hidden, system, archive), V-style.
+static void ListerAttrOf(WCHAR* pszAttr, int cchAttr, const ListerEntry& e)
+{
+    int i = 0;
+    if (i < cchAttr - 1 && (e.attr & FILE_ATTRIBUTE_READONLY)) pszAttr[i++] = L'r';
+    if (i < cchAttr - 1 && (e.attr & FILE_ATTRIBUTE_HIDDEN)) pszAttr[i++] = L'h';
+    if (i < cchAttr - 1 && (e.attr & FILE_ATTRIBUTE_SYSTEM)) pszAttr[i++] = L's';
+    if (i < cchAttr - 1 && (e.attr & FILE_ATTRIBUTE_ARCHIVE)) pszAttr[i++] = L'a';
+    pszAttr[i] = L'\0';
+}
+
+// 11.06 (2nd pass): human file size, V-style ("6.59 MB"). One shared
+// formatter so no per-row formatting ever enters the hot row loop (10.32).
+// swprintf_s, not wsprintfW: wsprintf has no floating-point support (7.01).
+static void ListerHumanSize(WCHAR* pszDst, int cchDst, ULONGLONG cb)
+{
+    static const WCHAR* const kUnit[] = { L"bytes", L"KB", L"MB", L"GB", L"TB", L"PB" };
+    double v = (double)cb;
+    int u = 0;
+    while (v >= 1024.0 && u < 5) { v /= 1024.0; u++; }
+    if (u == 0)
+    {
+        FormatU64Locale(pszDst, cchDst, cb);
+        return;
+    }
+    swprintf_s(pszDst, (size_t)cchDst, L"%.2f %s", v, kUnit[u]);
 }
 
 static void ListerRefreshView(void)
@@ -26315,16 +26664,17 @@ static void ListerRefreshView(void)
         TV_SyncState();
     }
     LayoutEdit();                                // 9.01: drop the line-number / offset column left by the previous view
-    enum { kName = 44, kSize = 15, kDate = 16, kPrefix = 5 };
+    // 11.06: the V File Viewer's list — Name | Ext | Size | Date | Time | Attr
+    enum { kName = 36, kExt = 5, kSize = 15, kDate = 11, kTime = 5, kAttr = 5, kPrefix = 5 };
     const WCHAR arrow = g_bListerSortDesc ? L'\x25BC' : L'\x25B2';  // down / up triangle
 
     WCHAR hdrName[24], hdrSize[24], hdrDate[24];
     if (g_iListerSort == 0) wsprintfW(hdrName, L"Name %c", arrow); else lstrcpynW(hdrName, L"Name", 24);
     if (g_iListerSort == 1) wsprintfW(hdrSize, L"Size %c", arrow); else lstrcpynW(hdrSize, L"Size", 24);
-    if (g_iListerSort == 2) wsprintfW(hdrDate, L"Modified %c", arrow); else lstrcpynW(hdrDate, L"Modified", 24);
+    if (g_iListerSort == 2) wsprintfW(hdrDate, L"Date %c", arrow); else lstrcpynW(hdrDate, L"Date", 24);
 
     std::wstring listing;
-    listing.reserve((size_t)g_cLister * 96 + 1200);   // 9.09 (2nd pass): the fixed header/footer block is ~1100 chars — the old 600 forced one extra full-buffer realloc+copy per refresh
+    listing.reserve((size_t)g_cLister * 112 + 1200);  // 11.06: rows grew with the Ext / Time / Attr columns (9.09: the header/footer block is ~1100 chars)
 
     // 0: title
     listing += L" \x25BA ";                              // U+25BA is in every Windows monospace font (U+25A3 drew a tofu box)
@@ -26344,15 +26694,21 @@ static void ListerRefreshView(void)
 
     // 3: column header (built with the same pad helpers as the rows)
     {
-        WCHAR a[64], b[64], c[64], line[200];
+        WCHAR a[64], b[64], c[64], d[64], e2[64], f[64], line[240];
         ListerFitField(a, kName, hdrName);
-        ListerPadLeft(b, kSize, hdrSize);
-        ListerFitField(c, kDate, hdrDate);
-        wsprintfW(line, L"     %s \x2502 %s \x2502 %s\r\n", a, b, c);   // 5 blanks = kPrefix
+        ListerFitField(b, kExt, L"Ext");
+        ListerPadLeft(c, kSize, hdrSize);
+        ListerFitField(d, kDate, hdrDate);
+        ListerFitField(e2, kTime, L"Time");
+        ListerFitField(f, kAttr, L"Attr");
+        wsprintfW(line, L"     %s \x2502 %s \x2502 %s \x2502 %s \x2502 %s \x2502 %s\r\n", a, b, c, d, e2, f);   // 5 blanks = kPrefix
         listing += line;
     }
     // 4: rule
-    ListerRule(listing, kPrefix + kName, kSize, kDate, L'\x253C');
+    {
+        const int aw[6] = { kPrefix + kName, kExt, kSize, kDate, kTime, kAttr };
+        ListerRule(listing, aw, 6, L'\x253C');
+    }
     listing += L"\r\n";
 
     int nFiles = 0, nDirs = 0, nZips = 0;
@@ -26362,6 +26718,11 @@ static void ListerRefreshView(void)
         const ListerEntry& e = g_pLister[i];
         WCHAR nameField[kName + 4];
         ListerFitField(nameField, kName, LName(e));
+
+        // 11.06: the extension column (V-style list)
+        WCHAR extRaw[16], extField[16];
+        ListerExtOf(extRaw, (int)_countof(extRaw), LName(e));
+        ListerFitField(extField, kExt, (e.isUp) ? L"" : extRaw);
 
         WCHAR sizeRaw[40], sizeField[40];
         if (e.isDir)
@@ -26385,10 +26746,15 @@ static void ListerRefreshView(void)
         }
         ListerPadLeft(sizeField, kSize, sizeRaw);
 
+        // 11.06: the attribute letters (r h s a), empty for the ".." row
+        WCHAR attrRaw[8], attrField[8];
+        ListerAttrOf(attrRaw, (int)_countof(attrRaw), e);
+        ListerFitField(attrField, kAttr, (e.isUp) ? L"" : attrRaw);
+
         // 10.34: ONE stack buffer + one append per row. The old path did
         // ~12 wstring appends per entry (and digit loops into the string);
         // on a 20k-file folder that was tens of thousands of small growths.
-        WCHAR row[kPrefix + kName + 3 + kSize + 3 + kDate + 4];
+        WCHAR row[kPrefix + kName + 3 + kExt + 3 + kSize + 3 + kDate + 3 + kTime + 3 + kAttr + 4];
         int r = 0;
         row[r++] = L' ';
         row[r++] = e.tagged ? L'\x25CF' : L' ';
@@ -26400,63 +26766,113 @@ static void ListerRefreshView(void)
         row[r++] = L' ';
         row[r++] = L'\x2502';
         row[r++] = L' ';
+        memcpy(row + r, extField, (size_t)kExt * sizeof(WCHAR));
+        r += kExt;
+        row[r++] = L' ';
+        row[r++] = L'\x2502';
+        row[r++] = L' ';
         memcpy(row + r, sizeField, (size_t)kSize * sizeof(WCHAR));
         r += kSize;
         row[r++] = L' ';
         row[r++] = L'\x2502';
         row[r++] = L' ';
-        if (!e.isUp)
         {
+            // 11.06: the date and time live in SEPARATE columns (V-style). The
+            // grid is always emitted: a failed conversion shows blank cells
+            // instead of a row whose columns slide left.
             FILETIME ftLocal = {};
             SYSTEMTIME st = {};
-            if (FileTimeToLocalFileTime(&e.ft, &ftLocal) && FileTimeToSystemTime(&ftLocal, &st)
-                && r + 16 <= (int)_countof(row))
+            const bool bTime = (!e.isUp && FileTimeToLocalFileTime(&e.ft, &ftLocal)
+                && FileTimeToSystemTime(&ftLocal, &st) && r + 19 <= (int)_countof(row));
+            if (bTime)
+            {
+                // 11.06 (2nd pass): dd/mm/yyyy, like V's Lister (same 10 cells)
+                WCHAR* d = row + r;
+                d[0] = (WCHAR)(L'0' + (st.wDay / 10) % 10);
+                d[1] = (WCHAR)(L'0' + st.wDay % 10);
+                d[2] = L'/';
+                d[3] = (WCHAR)(L'0' + (st.wMonth / 10) % 10);
+                d[4] = (WCHAR)(L'0' + st.wMonth % 10);
+                d[5] = L'/';
+                d[6] = (WCHAR)(L'0' + (st.wYear / 1000) % 10);
+                d[7] = (WCHAR)(L'0' + (st.wYear / 100) % 10);
+                d[8] = (WCHAR)(L'0' + (st.wYear / 10) % 10);
+                d[9] = (WCHAR)(L'0' + st.wYear % 10);
+                r += kDate;                                 // the date column (11 cells)
+            }
+            else
+            {
+                for (int k = 0; k < kDate; k++) row[r++] = L' ';
+            }
+            row[r++] = L' ';
+            row[r++] = L'\x2502';
+            row[r++] = L' ';
+            if (bTime)
             {
                 WCHAR* d = row + r;
-                d[0] = (WCHAR)(L'0' + (st.wYear / 1000) % 10);
-                d[1] = (WCHAR)(L'0' + (st.wYear / 100) % 10);
-                d[2] = (WCHAR)(L'0' + (st.wYear / 10) % 10);
-                d[3] = (WCHAR)(L'0' + st.wYear % 10);
-                d[4] = L'-';
-                d[5] = (WCHAR)(L'0' + (st.wMonth / 10) % 10);
-                d[6] = (WCHAR)(L'0' + st.wMonth % 10);
-                d[7] = L'-';
-                d[8] = (WCHAR)(L'0' + (st.wDay / 10) % 10);
-                d[9] = (WCHAR)(L'0' + st.wDay % 10);
-                d[10] = L' ';
-                d[11] = (WCHAR)(L'0' + (st.wHour / 10) % 10);
-                d[12] = (WCHAR)(L'0' + st.wHour % 10);
-                d[13] = L':';
-                d[14] = (WCHAR)(L'0' + (st.wMinute / 10) % 10);
-                d[15] = (WCHAR)(L'0' + st.wMinute % 10);
-                r += 16;
+                d[0] = (WCHAR)(L'0' + (st.wHour / 10) % 10);
+                d[1] = (WCHAR)(L'0' + st.wHour % 10);
+                d[2] = L':';
+                d[3] = (WCHAR)(L'0' + (st.wMinute / 10) % 10);
+                d[4] = (WCHAR)(L'0' + st.wMinute % 10);
+                r += kTime;                                 // the time column (5 cells)
+            }
+            else
+            {
+                for (int k = 0; k < kTime; k++) row[r++] = L' ';
             }
         }
+        row[r++] = L' ';
+        row[r++] = L'\x2502';
+        row[r++] = L' ';
+        memcpy(row + r, attrField, (size_t)kAttr * sizeof(WCHAR));
+        r += kAttr;
         row[r++] = L'\r';
         row[r++] = L'\n';
         listing.append(row, (size_t)r);
     }
 
+    // 11.06 (2nd pass): the drive's free/total space for the V-style footer.
+    // Fetched ONCE per rebuild (the 10.32 ban on per-row system calls covers
+    // this too); a non-drive path or a failing volume just leaves it blank.
+    WCHAR szDisk[96] = L"";
+    {
+        ULARGE_INTEGER qwFree = {}, qwTot = {};
+        if (GetDiskFreeSpaceExW(g_szListerDir, &qwFree, &qwTot, nullptr)
+            && g_szListerDir[0] != L'\0' && g_szListerDir[1] == L':')
+        {
+            WCHAR szFree[32], szTot[32];
+            ListerHumanSize(szFree, 32, qwFree.QuadPart);
+            ListerHumanSize(szTot, 32, qwTot.QuadPart);
+            wnsprintfW(szDisk, 96, L"%c: %s free, %s total", g_szListerDir[0], szFree, szTot);
+        }
+    }
+
     // footer: blank, rule, summary
     listing += L"\r\n ";
-    ListerRule(listing, kPrefix + kName - 1, kSize, kDate, L'\x2534');
+    {
+        const int aw[6] = { kPrefix + kName - 1, kExt, kSize, kDate, kTime, kAttr };
+        ListerRule(listing, aw, 6, L'\x2534');
+    }
     listing += L"\r\n";
     {
         WCHAR szTotal[48], szFiles[48], footer[300];
-        FormatU64Locale(szTotal, 48, totalBytes);
+        // 11.06 (2nd pass): the total goes human, V-style ("20 files  6.59 MB");
+        // the Size column still shows every file's exact byte count.
+        ListerHumanSize(szTotal, 48, totalBytes);
         FormatU64Locale(szFiles, 48, (ULONGLONG)nFiles);
         const int nTag = ListerTaggedCount();
         // 10.31: each append is bounded by remaining room (was unbounded
         // wsprintfW chain into footer[300] with optional mask/cap clauses).
-        int k = wnsprintfW(footer, (int)_countof(footer), L"  %s file(s)   %d folder(s)", szFiles, nDirs);
+        int k = wnsprintfW(footer, (int)_countof(footer), L"  %s files   %d folders   %s", szFiles, nDirs, szTotal);
         if (k < 0) k = 0;
         auto rem = [&]() { return (int)_countof(footer) - k - 3; };   // reserve CRLF + NUL
         int n;
         if (nZips > 0 && rem() > 1 && (n = wnsprintfW(footer + k, rem(), L"   %d archive(s)", nZips)) > 0) k += n;
-        if (rem() > 1 && (n = wnsprintfW(footer + k, rem(), L"   %s bytes", szTotal)) > 0) k += n;
         if (nTag > 0 && rem() > 1 && (n = wnsprintfW(footer + k, rem(), L"   %d tagged", nTag)) > 0) k += n;
         if (g_cListerHidden > 0 && rem() > 1 && (n = wnsprintfW(footer + k, rem(), L"   %d hidden by mask", g_cListerHidden)) > 0) k += n;
         if (g_cLister >= (int)kListerMax && rem() > 1 && (n = wnsprintfW(footer + k, rem(), L"   (list capped at %d)", (int)kListerMax)) > 0) k += n;
+        if (szDisk[0] != L'\0' && rem() > 1 && (n = wnsprintfW(footer + k, rem(), L"   |   %s", szDisk)) > 0) k += n;
         if (k + 2 < (int)_countof(footer))
         {
             footer[k++] = L'\r';
@@ -27042,7 +27458,7 @@ static void ViewSiblingFile(int delta)
 
 
 // Append one entry (name into the pool). False on out-of-memory.
-static bool ListerAdd(const WCHAR* pszName, bool bDir, bool bUp, ULONGLONG qwSize, const FILETIME& ft)
+static bool ListerAdd(const WCHAR* pszName, bool bDir, bool bUp, ULONGLONG qwSize, const FILETIME& ft, DWORD dwAttr)
 {
     if (g_cLister >= g_cListerCap)
     {
@@ -27063,6 +27479,7 @@ static bool ListerAdd(const WCHAR* pszName, bool bDir, bool bUp, ULONGLONG qwSiz
         e.isUp = bUp;
         e.isZip = !bDir && ZipExtIsArchive(pszName) != 0;
         e.tagged = false;
+        e.attr = dwAttr;
         e.size = qwSize;
         e.ft = ft;
     }
@@ -27098,7 +27515,7 @@ static void ListerLoadDir(const WCHAR* pszDir)
     try { g_listerPool.reserve(16384); } catch (...) {}
     const FILETIME ftNone = {};
     if (!PathIsRootW(pszDir))
-        ListerAdd(L"..", true, true, 0, ftNone);
+        ListerAdd(L"..", true, true, 0, ftNone, 0);
 
     WCHAR szMask[MAX_PATH + 4];
     ListerJoinPath(szMask, MAX_PATH + 4, pszDir, L"*");
@@ -27122,7 +27539,7 @@ static void ListerLoadDir(const WCHAR* pszDir)
             if (g_cLister >= (int)kListerMax)
                 break;
             const ULONGLONG qw = bDir ? 0ULL : (((ULONGLONG)fd.nFileSizeHigh << 32) | (ULONGLONG)fd.nFileSizeLow);
-            if (!ListerAdd(fd.cFileName, bDir, false, qw, fd.ftLastWriteTime))
+            if (!ListerAdd(fd.cFileName, bDir, false, qw, fd.ftLastWriteTime, fd.dwFileAttributes))
                 break;
         } while (FindNextFileW(hFind, &fd));
         FindClose(hFind);

@@ -212,15 +212,17 @@
 #define ID_OPTIONS_PREFERENCES          32937   // Options > Preferences (first item)
 #define ID_OPTIONS_LOADSESSION          32938   // Options > Load Session on Start
 
-#define IDD_FIFRESULTS                  136     // Find in Files result list
+// 11.06: IDD_FIFRESULTS is gone — the search fields and the results list now
+// share one modeless dialog (IDD_FINDINFILES).
 #define IDD_PREFERENCES                 137     // Preferences shell (tab control)
 #define IDD_PREFPAGE_VIEW               138     // Preferences: View page
 #define IDD_PREFPAGE_BEHAVIOR           139     // Preferences: Behavior page
 #define IDD_PREFPAGE_CSV                140     // Preferences: CSV page
 #define IDD_PREFPAGE_COLORS             141     // Preferences: Colors page
 
-#define IDC_FIF_LIST                    1125    // the result lines (path (line): snippet)
+#define IDC_FIF_LIST                    1125    // the result lines (path:line: snippet)
 #define IDC_FIF_SUMMARY                 1126    // "N matches in M files (capped at K)"
+#define IDC_FIF_MATCHCASE               1128    // 11.06: the merged dialog's own Match case checkbox
 #define IDC_PREF_TAB                    1127    // the Preferences category listbox
 #define IDC_PREF_BTNRESET               1129    // colors: back to the theme defaults
 #define IDC_PREF_TABW                   1130    // tab width edit

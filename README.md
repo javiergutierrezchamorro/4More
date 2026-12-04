@@ -21,7 +21,19 @@ dir | 4More               view a command’s output (stdin)
 
 ---
 
-## Highlights (build 11.04)
+## Highlights (build 11.06)
+
+- **Find in Files is one window.** The pattern / folder fields and the results list share a single modeless, resizable dialog — search on top, hits docked underneath (The V File Viewer's docked GREP results). The folder defaults to the current one every time (Lister folder, document folder, or working directory); a Match case checkbox lives in the dialog; double-click opens a hit in a tab; the first ESC cancels the run, the next closes the window.
+- **Hex selection mirror.** Selecting inside the hex pane also highlights the corresponding ASCII characters, and selecting in the ASCII pane highlights the corresponding hex digits — like a real hex editor. What you copy stays exactly what you selected.
+- **Lister like V.** The directory list gained real columns: Name | Ext | Size | Date | Time | Attr — extension split out, date and time separate, "rhsa" attribute letters, under the same sortable headers, zebra rows and tag marks.
+- **CSV like V.** Every table row carries a "#" record-number gutter with the row's ORIGINAL number, stable through sorts and filters.
+- **V-style touches (2nd pass).** Lister dates render as dd/mm/yyyy; the footer shows the folder's total as a human size plus the drive's free/total space ("C: 75.61 GB free, 395.35 GB total"), like V's status bar; the CSV status line adds the sum of the active (sorted or caret) numeric column; the hex status bar reads "Offset 4Eh->73h Len=38" while a selection is active.
+
+### The rest (build 11.05)
+
+- **Find in Files results window polished.** The list scrolls instantly with the wheel (no smooth-scroll animation), uses the viewer's own font and size (and follows Font Size +/- while open), shows the application icon, and its horizontal scrollbar no longer covers the Open / Close buttons.
+
+### The rest (build 11.04)
 
 - **Deep full-tree review** (7 section reviewers, every finding verified in the code before fixing): **stdin/redirection now actually reads the input** (`4More < file` used to open the Lister), ReopenLastFile works from Explorer, Find-in-Files results can no longer open the wrong file after an OOM, the session restore survives archive docs and failed opens, whole-file find finds straddling/large-pattern matches, tab+syntax block-comment state comes from the real text, blank lines get their pilcrow, listings no longer inherit filter/CSV/bookmark state — plus dead code removed and the worker joins / copy-as menu / JSON / DBF paths simplified and sped up.
 

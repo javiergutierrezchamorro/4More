@@ -1,5 +1,142 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
+   Build 12.12 (full-tree audit: bugs, dead code, performance):
+   - FIX (double free): WM_APP_ZIPDONE now drops a done-post whose pointer is
+     not g_pZipJob (the load path's guard). WM_DESTROY deletes the job and
+     joins the worker; the queued post used to be delivered afterwards and
+     double-freed via the cancel branch or read freed memory.
+   - FIX (leak): the Lister scan hand-off checks PostMessageW like every other
+     cross-thread post and frees the job on failure.
+   - FIX (wrong window destroyed): the Find-in-Files dialog's WM_DESTROY
+     called LvDestroy — that is the FRAME's Lister/ZIP ListView, not the
+     dialog's listbox; closing Find took the visible listing down. LvDestroy
+     is gone (the frame ListView dies with its parent).
+   - FIX (spec): Enter with the results list focused opens the hit (11.02
+     said "ENTER (open hit)") instead of restarting the search.
+   - FIX (FIF lockstep): the hit table and the results list are index-aligned
+     again — past the 512-hit cap the text line no longer appends without a
+     table entry, and the buffer-space check runs BEFORE the table append.
+   - FIX (stale job, list state): nested/pop archive lists used the member
+     state (mode=1, ret=1), which LayoutEdit's list test cannot represent —
+     the freshly shown ListView was hidden on the next layout pass. Both
+     sites now use the list state (mode=1, ret=0).
+   - FIX (input acceptance): GzInflate accepts a gzip of an empty payload
+     (DONE with 0 bytes was misread as failure); TarParseOctal understands
+     GNU base-256 sizes (> 8 GiB members parsed as 0 and their data was
+     walked as headers).
+   - FIX (tray): the fallback tray icon is CopyIcon'd, so the DestroyIcon in
+     TrayRemove is legal (DestroyIcon on a shared icon is documented misuse).
+   - FIX (limits): Preferences accepted Freeze columns up to 512 while the
+     dialog/INI cap is 200 (the value silently dropped after restart); the
+     accelerator table now carries Shift+F3 = Find Previous as the menu says;
+     resource.h's _APS_NEXT generators moved above the hand-assigned IDs.
+   - DEAD: g_bListerScanning (write-only) and LvDestroy removed.
+   - FIX (CSV band): the 11.07 active-column band is real now. It used to be
+     painted BEFORE the row painter, whose opaque row fill erased it on every
+     data row (only the two edge lines survived). The row loop stages the
+     band rect (CsvBandStage); TV_PaintChunkText fills it as part of the row
+     background (all three background paths, minus the selection span), and
+     the edge lines go on top of the glyphs (CsvBandEdges). The edge pen is
+     cached (was Create/Delete per row, twice under freeze columns).
+   - PERF (ZIP list): one row snapshot per LvFillFromZip (ZipRowSnap + a
+     name pool, the ListerEntry idiom). LvGetDispInfo used to re-parse the
+     central directory (ZipEntryStat + strict UTF-8 decode) for EVERY cell
+     of every repaint — 6 columns x N rows per paint tick; the width
+     measure reads the snapshot too. The direct parse stays as fallback.
+   - PERF (deco paint): the CSV/decro run painter now applies the same
+     visible-window clamp the tab path has (9.09) — a row with a huge field
+     walked the whole line for every painted row.
+   - FIX (caret): changing the font size recreated every metric EXCEPT the
+     caret, which kept the old height until the next focus change.
+   - PERF (whole-file find): ONE grow-only decode buffer per scan (was one
+     heap block per chunk, freed through pPendingFree at every loop head);
+     the SEH publish-before-decode contract is unchanged, and the export
+     thread's per-chunk decode keeps its own ownership pattern.
+   - FIX (DBCS chunk cut): a trail byte that also tests as a lead (CP932)
+     made the chunk-boundary step-back split the pair it just avoided —
+     the dangling lead decoded as U+FFFD and a hit behind it was missed.
+     One extra boundary probe fixes the common case.
+   - FIX (build, MSVC ARM64): the ARM64 CRC32 path emitted GCC attribute
+     syntax (__attribute__((target("crc")))) whenever _M_ARM64 was defined —
+     MSVC ARM64 answered C4430/C3861/C2146/C2556 at Crc32Update and the
+     overload fallout at its two call sites. Both gates are now clang/GCC-
+     only: the attribute, and the ACLE __crc32* intrinsics behind
+     TV_HAVE_ARM_CRC32 (MSVC ARM64 has no CRC32 intrinsics — it builds the
+     proven slicing-by-8 table path).
+   - AUDIT PASS (whole tree): both toolchains (gcc-mingw x86/x64, clang
+     aarch64) rebuilt with -Wshadow -Wlogical-op -Wnull-dereference
+     -Wdouble-promotion -Wformat=2 and a dead-symbol sweep over all 263
+     static functions / 175 static globals of 4More.cpp and 4MoreZip.cpp.
+     Removed: the dead LvDestroy declaration left behind by the 12.12
+     cleanup, 3 unused wParam parameters (PrefView/PrefBehavior/PrefCsv —
+     silences MSVC /W4 too), one local shadowing the cMax parameter in the
+     syntax number scanner. The 8 remaining iView shadows are deliberate
+     parameters (snapshot-the-view-by-design), left alone. No unsafe CRT
+     calls (strcpy/sprintf/strcat/sscanf: zero). Vendored miniz.c left
+     untouched; its 2 unused statics are stripped by --gc-sections.
+   - Also verified clean this pass: load-job ownership triangle, SEH
+     jackets, TV index builder races, SIMD CRLF/hilite paths, the 12.11
+     scan-job restore + footer math.
+
+
+   Build 12.11 (F5 keeps its old promises; startup/paint re-audit):
+   - FIX (F5, the 12.01 regression): the async Lister scan made ListerRescan
+     re-apply the tags and the selection right after ListerLoadDir — on the
+     list ListerFree had JUST EMPTIED — so every F5 silently dropped the
+     tagged rows, the selection and the "refreshed — N entries" flash (it
+     always said 0). The selection and the sorted tag names now ride in the
+     scan job and WM_APP_LISTERSCAN restores them over the NEW list
+     (order-independent per-entry lower_bound; the list is group → size/date
+     → name ordered, not by name). Enter / Bksp / drop paths are untouched.
+   - FIX (same-folder re-entry): EnterListerMode's "keep the selected entry"
+     ran ListerFindName on the emptied list too; szKeep now rides the job.
+   - FIX (mask, same regression): the F key's status flash read the hidden
+     count before the scan landed (always "0 file(s) hidden"); the real count
+     arrives with the scan-done flash.
+   - FIX (selection restore, same regression): three more paths ran their
+     ListerSelectByName right after EnterListerMode — on the list ListerFree
+     had just emptied: ESC out of a ZIP never re-selected the .zip row, Bksp
+     to the parent never re-selected the folder we left, and ESC back without
+     a cached listing never re-selected the viewed file. EnterListerMode now
+     takes pszSelectLeaf and it rides the scan job; ListerSelectByName is
+     dead and gone.
+   - KEYS (restored, lost when the ListView took the focus in 11.07): the
+     '*' refresh, T tag and U clear-tags keys answer with the ListView
+     focused again (their 9.00 WM_CHAR routes live in the text view, which is
+     hidden while the listing shows); the same Ctrl/Alt guards as F apply.
+   - STATUS (restored, the 11.06 footer): the Lister status line shows the
+     selection, the tagged count, files/dirs and the folder's total as a
+     human size plus the drive's free/total (V-style); the ZIP list line
+     shows the member counts. Totals are computed once per scan; the drive
+     sizes are cached per directory.
+   - STARTUP / FIRST PAINT audit: the first frame is already drawn before any
+     heavy work (deferred Lister scan 10.36, async loads 3.02, ThemeApply
+     before ShowWindow, no-erase background 5.4, ShellWarmThread 12.10);
+     verified no synchronous file I/O or enumeration remains before paint.
+   Build 12.10 (archive + whole-file find fixes, dead code):
+   - FIX: whole-file Find without Match case was case-sensitive on the byte scan
+     (WfEncodePattern never set the fold flag); ASCII patterns now fold.
+   - FIX: ZIP Date/Time columns were always blank (MINIZ_NO_TIME); dates now come
+     from the central directory (mz4_zip_dos_time in miniz_build.c).
+   - FIX: gzip inflate is capped while it runs (no gzip-bomb allocation).
+   - FIX: ZIP list names use ZipUtf8ToWide (strict UTF-8, ANSI fallback).
+   - FIX: TAR GNU LongLink / pax path headers; ustar prefix only for POSIX ustar.
+   - FIX: Tail ignored the archive guard (it reloaded the .zip path every tick in archive mode);
+     Preferences: Colors reset repaints and the picker starts on the current color; an invalid
+     tab width / freeze entry keeps the current value; a bad JSON unicode escape no longer stores a NUL;
+     the column-guide message names the same column number as the ruler;
+     Pascal (* *) block comments now close at "*)" across rows (the opener kind was not carried);
+     Find Bytes accepts tabs between hex digits.
+   - FIX: Space opens the selected row in the Lister / archive list again (the ListView swallowed it).
+   - PERF (Lister): the folder is sorted by the scan worker, not by a qsort inside WM_APP_LISTERSCAN;
+     FindFirstFileEx with FindExInfoBasic + LARGE_FETCH (plain call as the fallback); the entries move
+     with one memcpy; the icon cache and the prewarm key list compare hashes (no lstrcmpiW per entry);
+     while the icon prewarm runs, unknown extensions show the generic icon (no cold SHGetFileInfo storm
+     inside the first paint) and the real icons arrive on WM_APP_ICONPREWARM; a shell warm-up thread starts
+     with the window when the Lister is the first screen; column widths: constants measured once, one repaint.
+   - DEAD: TvInvalidateTextRow, TvFocusRow, ListerAdd, g_cListerCap, CopyFmtAppendByte
+     cchCap, WfEncodePattern out-param, unused locals.
+
    Build 12.09 (ruler column alignment fix):
    - DEEP AUDIT: icon-prewarm seq reads Interlocked; cancel prewarm on destroy.
      Load/Find/Export/Hex/ZIP worker ownership model reviewed intact.
@@ -1475,14 +1612,25 @@
 // Mirrors the SSE2 paths so x64 keeps its measured wins and ARM64 stops
 // falling back to scalar memchr loops on 128 MB pages.
 #if (defined(_M_ARM64) || defined(__aarch64__)) && (defined(_WIN32) || defined(_WIN64))
-#include <arm64_neon.h>
+#ifdef _MSC_VER
+#include <arm64_neon.h>                        // MSVC: SDK wrapper over arm_neon.h
+#else
+#include <arm_neon.h>                          // clang (llvm-mingw): the SDK wrapper arm64_neon.h does not exist here
+#include <arm_acle.h>                          // __crc32b / __crc32w / __crc32h / __crc32d are ACLE intrinsics on clang
+#endif
 #include <intrin.h>                             // __crc32b / __crc32w / __crc32d
 #define TV_HAVE_NEON 1
+#if defined(__GNUC__)                           // 12.12 build fix: __crc32b/w/h/d are ACLE clang/GCC intrinsics — MSVC ARM64 has none, so it builds the slicing-by-8 table path
 #define TV_HAVE_ARM_CRC32 1                     // WoA devices ship the CRC extension
+#endif
 // L1 prefetch: cheap on Snapdragon / SQ; no-ops the address into the cache
 // ahead of a sequential scan (hash worker, large decode passes).
 #ifndef TV_PREFETCH
+#ifdef _MSC_VER
 #define TV_PREFETCH(p) __prefetch((const void*)(p))
+#else
+#define TV_PREFETCH(p) __builtin_prefetch((const void*)(p))
+#endif
 #endif
 #endif
 
@@ -1522,20 +1670,20 @@
    // Windows Structured Exception Handling is the last-resort guard for the two
    // paths that were seen dying (loading a file, switching to Hexadecimal).
    // Three toolchains reach this file:
-   //   - MSVC: __try/__except are native keywords; nothing to define here.
-   //   - 64-bit MinGW: the same keywords exist natively, but libstdc++'s
-   //     <bits/exception_defines.h> hijacks __try as a macro (its internal
-   //     no-exceptions shim); undo it so the native keywords shine through.
-   //   - Other compilers (the Linux audit bench): map the SEH statements onto
-   //     always-taken / never-taken branches so this same source compiles and
-   //     every normal path is still exercised.
+   //   - MSVC (and clang-cl): __try/__except are native keywords; nothing here.
+   //   - GCC / other compilers: __try/__except are NOT supported at all (GCC never
+   //     implemented MS SEH — even though it defines __SEH__ on x64 targets, the
+   //     keywords do not parse). Undo the libstdc++ <bits/exception_defines.h>
+   //     hijack of __try (its internal no-exceptions shim), then map the SEH
+   //     statements onto always-taken / never-taken branches so this same source
+   //     still compiles; the fault-guard is then unhandled on those toolchains
+   //     (same behaviour as before the jackets existed).
    // NOTE: this block must come after every #include, so no later header can
    // redefine the macros back (4More.cpp includes nothing after it).
 #if !defined(_MSC_VER)
 #ifdef __try
 #undef __try
 #endif
-#if !(defined(__MINGW32__) && defined(__SEH__))
 #ifndef __try
 #define __try if (1)
 #endif
@@ -1544,7 +1692,6 @@
 #endif
 #ifndef EXCEPTION_EXECUTE_HANDLER
 #define EXCEPTION_EXECUTE_HANDLER 1
-#endif
 #endif
 #endif
 
@@ -1788,7 +1935,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"12.09"
+#define APP_VERSION L"12.12"
 
 // Posted by the load worker when the job is done; lParam = LoadJob* that the
 // UI thread adopts (and frees). WM_APP keeps it clear of system messages.
@@ -1971,6 +2118,20 @@ int g_iZipSel = 0;
 // ZipMoveSel / END / the backwards-arrival walks.
 enum { kZipListMax = 20000 };
 
+// 12.12: one row snapshot per LvFillFromZip — the virtual list used to
+// re-parse the central directory (ZipEntryStat + UTF-8 decode) for EVERY
+// cell of every repaint (6 columns x N rows per paint tick). Names live in
+// a shared pool (the ListerEntry pool idiom).
+struct ZipRowSnap
+{
+    unsigned nameOff;                       // offset into g_zipSnapNames (NUL-terminated slice)
+    int isDir;
+    ULONGLONG size;
+    FILETIME ft;
+};
+static std::vector<ZipRowSnap> g_zipSnap;
+static std::vector<WCHAR> g_zipSnapNames;
+
 // 9.08: set by ViewSiblingFile(-1) before LoadFile hands a .zip to
 // EnterZipMode; consumed (cleared) there. Walking BACKWARDS into an archive
 // starts at its LAST file member (Bksp from there keeps walking back); Space
@@ -2023,7 +2184,13 @@ static std::vector<WCHAR> g_listerPool;        // every entry name, back to back
 static inline const WCHAR* LName(const ListerEntry& e) { return g_listerPool.data() + e.nameOff; }
 static ListerEntry* g_pLister = nullptr;
 static int g_cLister = 0;
-static int g_cListerCap = 0;
+// 12.11: Lister footer totals — filled once per scan (WM_APP_LISTERSCAN),
+// the status bar only formats them (they must exist this early: the scan-done
+// handler runs before the footer code below UpdateStatusBar).
+ULONGLONG g_qwListerBytes = 0;                 // sum of the file (non-dir) sizes
+int g_cListerFiles = 0;
+int g_cListerDirs = 0;
+int g_cListerTagged = 0;
 static WCHAR g_szListerTagPat[128] = {};        // last "tag matching" pattern
 static WCHAR g_szListerMask[96] = {};           // 9.01: F = file mask ("*.cpp;*.h"); empty = every file. Folders always show
 static int   g_cListerHidden = 0;               // files the mask hid in the current folder
@@ -2031,7 +2198,34 @@ static int   g_cListerHidden = 0;               // files the mask hid in the cur
 // 12.01: async directory scan
 static volatile LONG g_listerScanSeq = 0;
 static volatile LONG g_iconPrewarmSeq = 0;   // 12.06/12.09: icon prewarm generation
-static bool g_bListerScanning = false;
+// 12.10: while the prewarm worker runs, an extension the UI has not cached yet shows the generic file icon
+// instead of calling the shell inside the first paint (that cold SHGetFileInfo storm is what made the
+// Lister's first listing slow); WM_APP_ICONPREWARM clears the flag and repaints with the real icons.
+static bool s_bIconWarm = false;
+static DWORD s_tIconWarm = 0;                // GetTickCount at the start; the flag expires after 1.5 s on its own
+
+// 12.10: 32-bit FNV-1a of an extension, ASCII letters folded: the cache and the prewarm key list compare
+// hashes (a locale-aware lstrcmpiW per entry per row was the cost); a collision only costs an icon.
+static DWORD IconKeyHash(const WCHAR* p)
+{
+    DWORD h = 2166136261u;
+    for (; *p != 0; p++)
+    {
+        const DWORD c = (*p >= L'A' && *p <= L'Z') ? (DWORD)(*p + 32) : (DWORD)*p;
+        h = (h ^ c) * 16777619u;
+    }
+    return h;
+}
+
+// 12.10: cold-start warm-up of the shell's icon machinery, in parallel with the window's first paint and
+// the directory scan (the first SHGetFileInfo of a process loads and initializes a lot of shell code).
+static unsigned __stdcall ShellWarmThread(void*)
+{
+    SHFILEINFOW sfi = {};
+    SHGetFileInfoW(L".", FILE_ATTRIBUTE_DIRECTORY, &sfi, sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
+    SHGetFileInfoW(L"x.txt", FILE_ATTRIBUTE_NORMAL, &sfi, sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
+    return 0;
+}
 struct ListerScanJob
 {
     WCHAR szDir[MAX_PATH];
@@ -2040,6 +2234,15 @@ struct ListerScanJob
     std::vector<ListerEntry> ents;
     int cHidden;
     LONG seq;
+    int iSort;                                 // 12.10: the sort the worker applies (sorted off the UI thread)
+    bool bDesc;
+    // 12.11: state F5 / a same-folder re-entry want back when the scan lands.
+    // They used to be re-applied right after ListerLoadDir — on the list
+    // ListerFree had just emptied (the scan is async since 12.01) — so every
+    // F5 silently dropped the tags, the selection and the entry-count flash.
+    WCHAR szSel[MAX_PATH] = {};
+    std::vector<std::wstring> tags;            // sorted tagged names, order-independent lookup
+    bool bRescan = false;                      // flash "refreshed — N entries" on completion
 };
 
 // 6.22: the per-file position record of [Positions] (defined early: ApplyLoadResult
@@ -2728,7 +2931,7 @@ HMENU FindSubMenuWithCommand(HWND hWnd, UINT uCommand);   // the bar popup ownin
 void UpdateViewMenu(void);
 static bool CtxMenuIsInstalled(void);          // 8.13
 void ToggleContextMenu(void);                  // 8.13
-void EnterListerMode(const WCHAR* pszDir);     // 8.13 Phase 2
+void EnterListerMode(const WCHAR* pszDir, const WCHAR* pszSelectLeaf = nullptr);   // 8.13 Phase 2; 12.11: pszSelectLeaf lands on the scan job (the search ran on the emptied list)
 static void CsvSortCmd(void);                  // 9.01: F6 in CSV mode
 static void CsvFilterCmd(void);                // 9.01: F7
 static void CsvClearCmd(void);                 // 9.01: F8
@@ -2750,7 +2953,6 @@ static void ZipReturnFromEntry(void);
 static void ZipExitToLister(void);  // ESC from ZIP list → parent Lister, select the .zip
 static void ListerRefreshView(void);           // rebuild listing text + focus selection
 static void LvEnsure(void);                    // 11.07: create SysListView32 once
-static void LvDestroy(void);
 static void LvShow(bool bShow, bool bZip);
 static void LvFillFromLister(void);
 static void LvFillFromZip(void);
@@ -2768,15 +2970,13 @@ static void ListerFocusSel(void);              // move caret/hilite to selected 
 static void ListerMoveSel(int delta);          // arrow / page navigation
 static void ListerSort(int iSort);             // 0=name 1=size 2=date 3=ext 4=time 5=attr
 static void ListerRescan(void);                // 9.00: F5 / * refresh directory
-static void ListerLoadDir(const WCHAR* pszDir);  // 9.01: scan + sort, no repaint
+static void ListerLoadDir(const WCHAR* pszDir, const WCHAR* pszSelKeep, const std::vector<std::wstring>* pTagsKeep, bool bRescan);  // 9.01: scan + sort on the worker; 12.11 carries the selection/tags to restore
 static void ListerMaskCmd(void);                 // 9.01: F
 static int  ListerFindName(const WCHAR* pszName);
-static void ListerSelectByName(const WCHAR* pszName);
 static int  ListerPageRows(void);                // 9.01: visible rows - 1 (PgUp / PgDn)
 static void ListerToggleTag(void);             // Ins: tag/untag selection
 static void ListerTagMatching(void);           // / : regex tag by name
 static void ListerClearTags(void);
-static int  ListerTaggedCount(void);
 static void ListerOpenSelected(void);
 static void ListerViewSelected(void);  // 10.10/10.13: F3 — open as file (text/hex), skip archive list
 static void ListerGoParent(void);
@@ -2966,6 +3166,14 @@ INT_PTR CALLBACK FindInFilesDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPAR
         }
         if (LOWORD(wParam) == IDOK)
         {
+            // 12.12: with the focus on the results list, Enter opens the hit
+            // (the 11.02 spec said "ENTER (open hit)") — it used to restart
+            // the search, wiping the list the user was trying to open.
+            if (GetFocus() == GetDlgItem(hDlg, IDC_FIF_LIST))
+            {
+                FifOpenHit(hDlg);
+                return (INT_PTR)TRUE;
+            }
             // 11.06: Find starts the worker in place; the results land in the
             // list UNDER the fields (FifResultsFill, via WM_APP_FIFDONE).
             GetDlgItemTextW(hDlg, IDC_FIF_PATTERN, g_szFifPattern, (int)_countof(g_szFifPattern));
@@ -3033,7 +3241,10 @@ INT_PTR CALLBACK FindInFilesDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPAR
         DestroyWindow(hDlg);
         return 0;
     case WM_DESTROY:
-        LvDestroy();                                    // 11.07
+        // 12.12: no LvDestroy here — g_hLv is the FRAME's Lister/ZIP ListView
+        // (child of hWndMain), not this dialog's listbox; closing the Find
+        // window used to take the visible directory/archive list down with
+        // it (the dialog's own listbox dies with DestroyWindow anyway).
         g_hDlgFifResults = nullptr;
         if (g_hFifThread == nullptr)
         {
@@ -3123,6 +3334,18 @@ static WCHAR* FifDecode(const BYTE* p, DWORD n, bool bTruncated, int* pcch)
 
 static void FifAppendHit(const WCHAR* pszPath, int iLine, const WCHAR* pszLine, int cchLine)
 {
+    // 12.12: the hit table and the results list are INDEX-ALIGNED — both must
+    // be appended together or both dropped. The buffer-space check used to
+    // run AFTER the table append (an entry with no list line), and past the
+    // FIF_MAX_HITS cap the text line still appended with no table entry: from
+    // then on every click opened the WRONG hit.
+    WCHAR* p = g_szFifResult + g_cchFif;
+    const WCHAR* pEnd = g_szFifResult + (_countof(g_szFifResult) - 8);
+    if (p + lstrlenW(pszPath) + 112 >= pEnd)        // path + ":123456789: " + 80 snippet chars + CRLF
+    {
+        return;
+    }
+    bool bTabbed = false;
     // 11.01: the parallel hit TABLE — the text buffer stays the display
     // source (one line per hit, index-aligned with the table), and the
     // table answers "which file, which line" for the click-to-open dialog.
@@ -3154,17 +3377,16 @@ static void FifAppendHit(const WCHAR* pszPath, int iLine, const WCHAR* pszLine, 
             lstrcpynW(h.szPath, pszPath, MAX_PATH);
             h.iLine = iLine;
             g_cFifHits++;
+            bTabbed = true;
             if (g_cFifFiles == 0 || lstrcmpiW(g_pFifHits[g_cFifHits - 2].szPath, pszPath) != 0)
             {
                 g_cFifFiles++;          // the walk visits one file at a time
             }
         }
     }
-    WCHAR* p = g_szFifResult + g_cchFif;
-    const WCHAR* pEnd = g_szFifResult + (_countof(g_szFifResult) - 8);
-    if (p + lstrlenW(pszPath) + 112 >= pEnd)        // path + ":123456789: " + 80 snippet chars + CRLF
+    if (!bTabbed)
     {
-        return;
+        return;                         // capped at FIF_MAX_HITS: drop the text line WITH its (absent) table entry
     }
     int n = (cchLine > 80) ? 80 : cchLine;
     while (n > 0 && (pszLine[n - 1] == L'\r' || pszLine[n - 1] == L'\n' || pszLine[n - 1] == L' '))
@@ -4644,9 +4866,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             else if (pnm->code == LVN_KEYDOWN)
             {
                 LPNMLVKEYDOWN pk = (LPNMLVKEYDOWN)lParam;
-                if (pk->wVKey == VK_RETURN)
+                if (pk->wVKey == VK_RETURN || pk->wVKey == VK_SPACE)    // 12.10: Space opens like Enter again (LIST.COM style; the ListView swallowed it since 12.01)
                 {
-                    if (g_bLvZip) ZipOpenSelected();
+                    if (g_bLvZip) { g_bZipOpenAsFile = false; ZipOpenSelected(); }
                     else ListerOpenSelected();
                 }
                 else if (pk->wVKey == VK_BACK)
@@ -4702,6 +4924,32 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                     {
                         ListerTagMatching();
                         LvFillFromLister();
+                    }
+                    // 12.11: * (refresh), T (tag), U (clear tags) — they lived
+                    // in the text view's WM_CHAR/WM_KEYDOWN (9.00) and died
+                    // when the ListView took the focus (11.07). Same guards as
+                    // the F case above.
+                    else if ((pk->wVKey == VK_MULTIPLY
+                              || (pk->wVKey == L'8' && (GetKeyState(VK_SHIFT) & 0x8000) != 0))
+                        && (GetKeyState(VK_CONTROL) & 0x8000) == 0
+                        && (GetKeyState(VK_MENU) & 0x8000) == 0)
+                    {
+                        ListerRescan();
+                    }
+                    else if (pk->wVKey == L'T'
+                        && (GetKeyState(VK_CONTROL) & 0x8000) == 0
+                        && (GetKeyState(VK_MENU) & 0x8000) == 0)
+                    {
+                        ListerToggleTag();
+                        LvFillFromLister();
+                    }
+                    else if (pk->wVKey == L'U'
+                        && (GetKeyState(VK_CONTROL) & 0x8000) == 0
+                        && (GetKeyState(VK_MENU) & 0x8000) == 0)
+                    {
+                        ListerClearTags();
+                        ListerRefreshView();
+                        StatusFlash(L"Lister: tags cleared.");
                     }
                 }
             }
@@ -5175,7 +5423,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             break;
         case ID_TRAY_EXIT:
             TrayRemove();
-        if (g_hCsvHdr != nullptr) { DestroyWindow(g_hCsvHdr); g_hCsvHdr = nullptr; }
+            if (g_hCsvHdr != nullptr) { DestroyWindow(g_hCsvHdr); g_hCsvHdr = nullptr; }
             PostMessageW(hWnd, WM_CLOSE, 0, 0);
             break;
         default:
@@ -5388,6 +5636,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             {
                 PostMessage(hWnd, WM_APP_DEFERREDLISTER, 0, 0);
                 StatusFlash(L"Reading directory...");
+                const uintptr_t hWarm = _beginthreadex(nullptr, 0, ShellWarmThread, nullptr, 0, nullptr);   // 12.10
+                if (hWarm != 0) CloseHandle((HANDLE)hWarm);
             }
         }
         else
@@ -5488,6 +5738,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         break;
     
     case WM_APP_ICONPREWARM:
+        s_bIconWarm = false;
         if (g_hLv != nullptr && IsWindowVisible(g_hLv))
             InvalidateRect(g_hLv, nullptr, FALSE);
         return 0;
@@ -5501,31 +5752,76 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             delete job;
             return 0;
         }
-        g_bListerScanning = false;
+        // 12.12: g_bListerScanning was write-only dead — removed with its decl
         g_cListerHidden = job->cHidden;
         g_listerPool.swap(job->pool);
         const int n = (int)job->ents.size();
         ListerEntry* pNew = nullptr;
         if (n > 0)
         {
-            // malloc: ListerFree/ListerAdd use free/realloc
+            // malloc: ListerFree releases it with free
             pNew = (ListerEntry*)malloc((size_t)n * sizeof(ListerEntry));
             if (pNew != nullptr)
-            {
-                for (int i = 0; i < n; i++)
-                    pNew[i] = job->ents[(size_t)i];
-            }
+                memcpy(pNew, job->ents.data(), (size_t)n * sizeof(ListerEntry));
         }
         if (g_pLister != nullptr) { free(g_pLister); g_pLister = nullptr; }
         g_pLister = pNew;
         g_cLister = (pNew != nullptr) ? n : 0;
-        g_cListerCap = g_cLister;
-        g_iListerSel = 0;
-        if (g_cLister > 1)
-            qsort(g_pLister, (size_t)g_cLister, sizeof(ListerEntry), ListerCmp);
+        g_iListerSel = 0;                       // 12.10: the worker already sorted job->ents
+        // 12.11: restore what F5 / the same-folder re-entry stashed in the
+        // job. The list is group → size/date → name ordered (not by name), so
+        // the tag lookup is per-entry lower_bound into the sorted tag names —
+        // order-independent, zero wstring temporaries per compare.
+        if (job->szSel[0] != L'\0')
+        {
+            const int iSel = ListerFindName(job->szSel);
+            if (iSel >= 0) g_iListerSel = iSel;
+        }
+        if (!job->tags.empty())
+        {
+            for (int i = 0; i < g_cLister; i++)
+            {
+                const WCHAR* psz = LName(g_pLister[i]);
+                const auto it = std::lower_bound(job->tags.begin(), job->tags.end(), psz,
+                    [](const std::wstring& a, const WCHAR* b) { return lstrcmpiW(a.c_str(), b) < 0; });
+                if (it != job->tags.end() && lstrcmpiW(it->c_str(), psz) == 0)
+                    g_pLister[i].tagged = true;
+            }
+        }
+        // 12.11: footer totals — one pass per scan, the status bar only formats
+        g_qwListerBytes = 0;
+        g_cListerFiles = 0;
+        g_cListerDirs = 0;
+        g_cListerTagged = 0;
+        for (int i = 0; i < g_cLister; i++)
+        {
+            const ListerEntry& e = g_pLister[i];
+            if (e.isDir || e.isUp) g_cListerDirs++;
+            else { g_cListerFiles++; g_qwListerBytes += e.size; }
+            if (e.tagged) g_cListerTagged++;
+        }
+        const bool bRescan = job->bRescan;
         delete job;
         ListerRefreshView();
         UpdateStatusBar(true);
+        if (bRescan)
+        {
+            // 12.11: the F5 / mask completion flash again — the counts were
+            // read right after ListerLoadDir (12.01 regression), before the
+            // async scan had landed, and both flashes said "0".
+            if (g_szListerMask[0] != L'\0')
+            {
+                WCHAR flash[160];
+                wnsprintfW(flash, (int)_countof(flash), L"Lister: mask %s — %d file(s) hidden.", g_szListerMask, g_cListerHidden);
+                StatusFlash(flash);
+            }
+            else
+            {
+                WCHAR flash[96];
+                wsprintfW(flash, L"Lister: refreshed — %d entries.", g_cLister);
+                StatusFlash(flash);
+            }
+        }
         return 0;
     }
 
@@ -5553,9 +5849,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 WatchTick();
                 break;
             }
-            if (g_bInByteSearch || g_pJob != nullptr || g_szCurrentFile[0] == L'\0')
+            if (g_bInByteSearch || g_pJob != nullptr || g_szCurrentFile[0] == L'\0' || g_bZipMode || g_bZipReturn)
             {
-                break;                  // busy or nothing to watch (stdin/clipboard)
+                break;                  // busy or nothing to watch (stdin/clipboard; 12.10: archive list/member, same guard as WatchTick)
             }
             WIN32_FILE_ATTRIBUTE_DATA fad;
             if (GetFileAttributesExW(g_szCurrentFile, GetFileExInfoStandard, &fad))
@@ -5654,7 +5950,17 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
     case WM_APP_ZIPDONE:
     {
         // 9.00: ZIP member extract worker finished (or was cancelled).
-        ZipApplyExtractResult((ZipExtractJob*)lParam);
+        // 12.12: the same stale-job guard WM_APP_LOADDONE has. Only one
+        // extract can be in flight (ZipStartExtract refuses while
+        // g_pZipJob != nullptr), so a done-post whose pointer differs from
+        // g_pZipJob is a leftover from a WM_DESTROY teardown — the job was
+        // already deleted there and the queued post must be dropped, never
+        // dereferenced (it used to double-free via the cancel branch, or
+        // read freed memory for bFail/pBytes).
+        ZipExtractJob* pJob = (ZipExtractJob*)lParam;
+        if (pJob == nullptr || pJob != g_pZipJob)
+            return(0);
+        ZipApplyExtractResult(pJob);
         return(0);
     }
     // 3.12: WM_APP_LOADPROGRESS is GONE — the progress no longer travels
@@ -6064,7 +6370,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                             else
                             {
                                 WCHAR szMsg[64];
-                                wsprintfW(szMsg, L"Column guide at column %d.", g_iGuideCol);
+                                wsprintfW(szMsg, L"Column guide at column %d.", g_iGuideCol + 1);   // 12.10: the ruler (12.09) puts column N at x=(N-1)*charW, which is where this line sits
                                 StatusFlash(szMsg);
                             }
                         }
@@ -7441,9 +7747,8 @@ struct WfHit { ULONGLONG qwOff; int cch; };
 // the byte encoding of the search pattern for the byte-level scan; false = use the
 // decode path. The pattern and the code page travel as parameters: the worker
 // snapshots both at start (the UI may rewrite szFind / switch pages mid-scan).
-static bool WfEncodePattern(int iView, const WCHAR* szPat, UINT uCP, BYTE* pOut, DWORD cbOut, DWORD* pcbOut, bool* pbAsciiFold)
+static bool WfEncodePattern(int iView, const WCHAR* szPat, UINT uCP, BYTE* pOut, DWORD cbOut, DWORD* pcbOut)
 {
-    *pbAsciiFold = false;
     int cb = 0;
     if (iView == VIEW_UTF32 || iView == VIEW_UTF32BE)
     {
@@ -7531,16 +7836,8 @@ static ULONGLONG WfScanBytes(const BYTE* p, DWORD cb, ULONGLONG qwBase, const BY
         return (ULONGLONG)-1;
     }
     const DWORD cbLast = cb - cbPat;
-    BYTE b0 = pPat[0];
-    BYTE b0Lo = b0;
-    if (bFold && b0 >= 'A' && b0 <= 'Z')
-    {
-        b0Lo = (BYTE)(b0 + 32);
-    }
-    else if (bFold && b0 >= 'a' && b0 <= 'z')
-    {
-        b0Lo = b0;
-    }
+    const BYTE b0 = pPat[0];
+    const BYTE b0Lo = (bFold && b0 >= 'A' && b0 <= 'Z') ? (BYTE)(b0 + 32) : b0;
     // 8.10: fold with an ASCII letter as first byte uses dual memchr (upper +
     // lower) instead of a byte-at-a-time walk — same idea as the exact path.
     const bool bFoldLetter = bFold && (b0Lo >= 'a' && b0Lo <= 'z');
@@ -7611,7 +7908,7 @@ struct WfChunk
     int cch;
 };
 
-static bool WfDecodeChunk(int iView, UINT uCP, const BYTE* p, DWORD cb, ULONGLONG qwAbsBase, WfChunk* pOut)
+static bool WfDecodeChunk(int iView, UINT uCP, const BYTE* p, DWORD cb, ULONGLONG qwAbsBase, WfChunk* pOut, WCHAR* pBuf, size_t cbBufW)
 {
     pOut->pText = nullptr;
     pOut->cch = 0;
@@ -7632,8 +7929,13 @@ static bool WfDecodeChunk(int iView, UINT uCP, const BYTE* p, DWORD cb, ULONGLON
     }
     p += off;
     cb -= off;
-    WCHAR* pText = new (std::nothrow) WCHAR[(size_t)cb + 1];
-    if (pText == nullptr)
+    // 12.12: the buffer is the scan loop's reusable allocation (one grow-only
+    // buffer per scan instead of one heap block per chunk). It is still
+    // published before the decode touches the mapped view, so the caller's
+    // SEH jacket contract holds; on fault the buffer is NOT freed here — the
+    // loop owns it.
+    WCHAR* pText = pBuf;
+    if (pText == nullptr || cbBufW < (size_t)cb + 1)
     {
         return false;
     }
@@ -7737,8 +8039,7 @@ static bool WfDecodeChunk(int iView, UINT uCP, const BYTE* p, DWORD cb, ULONGLON
     }
     if (bFault)
     {
-        delete[] pText;                 // the fault left it published but undecoded
-        pOut->pText = nullptr;
+        pOut->pText = nullptr;          // 12.12: the buffer is loop-owned — never freed here
         pOut->cch = 0;
         return false;
     }
@@ -7913,6 +8214,17 @@ static ULONGLONG WfChunkEnd(int iView, UINT uCP, const BYTE* pProbe, ULONGLONG c
             if (q > 0 && IsDBCSLeadByteEx(uCP, pProbe[q - 1]))   // 11.04: the caller's snapshot — g_uAnsiCP is UI-thread state and this runs on a worker
             {
                 q--;
+                // 12.12: trail bytes overlap the lead range (CP932 & co). A
+                // complete pair [q-1, q] whose TRAIL also tests as a lead made
+                // the single step-back split the pair it just avoided — the
+                // dangling lead decoded as U+FFFD and a hit behind it was
+                // missed. One more probe: if the byte before the new cut is a
+                // lead too, step back again (the pair moves whole into the
+                // next chunk).
+                if (q > 0 && IsDBCSLeadByteEx(uCP, pProbe[q - 1]))
+                {
+                    q--;
+                }
             }
         }
         return q;
@@ -7961,9 +8273,12 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
     const WCHAR* szPat = c->szPat;
     const DWORD dwFlags = c->dwFlags;
     const int cchPatSnap = (szPat != nullptr) ? lstrlenW(szPat) : 0;  // 8.08: once per scan
-    // 8.06: decoded text never lives inside an SEH jacket. pPendingFree is
-    // released only on the normal C++ path (loop head + function exit).
-    WCHAR* pPendingFree = nullptr;
+    // 8.06: decoded text never lives inside an SEH jacket. 12.12: ONE
+    // grow-only decode buffer per scan (was one heap block per chunk, freed
+    // through pPendingFree at the loop head); still nothrow-allocated and
+    // freed on the normal C++ path only.
+    WCHAR* pDecBuf = nullptr;
+    size_t cbDecCapW = 0;
 
     for (int pass = 0; pass < 2 && !*pbFound && !*pbCancel; pass++)
     {
@@ -7976,8 +8291,6 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
         ULONGLONG qwPos = qwFrom;
         while (!*pbFound && !*pbCancel)
         {
-            delete[] pPendingFree;
-            pPendingFree = nullptr;
             if (qwPos >= cbSearch || qwPos >= qwTo)
             {
                 break;
@@ -7991,7 +8304,6 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
             // Local results filled inside the SEH jacket (mapped-view touch).
             WfHit hit = { (ULONGLONG)-1, 0 };
             bool bChunkError = false;
-            WCHAR* pDecoded = nullptr;
 
             __try
             {
@@ -8103,19 +8415,38 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
                     }
                     else
                     {
-                        WfChunk chunk = {};
-                        if (!WfDecodeChunk(iViewWf, uCPWf, pChunk, cbChunk, qwPos, &chunk))
+                        // 12.12: reuse (or grow) the scan's decode buffer —
+                        // one allocation for the whole scan, not one per chunk.
+                        if (pDecBuf == nullptr || (size_t)cbChunk + 1 > cbDecCapW)
+                        {
+                            delete[] pDecBuf;
+                            pDecBuf = nullptr;
+                            cbDecCapW = 0;
+                            size_t cbWant = (size_t)cbChunk + 1;
+                            if (cbWant < 65536) cbWant = 65536;   // floor: most chunks are CB_READ_CHUNK-sized
+                            pDecBuf = new (std::nothrow) WCHAR[cbWant];
+                            if (pDecBuf != nullptr)
+                                cbDecCapW = cbWant;
+                        }
+                        if (pDecBuf == nullptr)
                         {
                             bChunkError = true;
                         }
                         else
                         {
-                            // 8.07: take ownership BEFORE the scan so an SEH during
-                            // WfScanChunkText cannot orphan chunk.pText on the stack.
-                            pDecoded = chunk.pText;
-                            chunk.pText = nullptr;
-                            WfChunk view = { pDecoded, chunk.cch };
-                            (void)WfScanChunkText(&view, iViewWf, uCPWf, pre, qwPos, pChunk, cbChunk, &hit, szPat, dwFlags, bChunkLineStart);
+                            WfChunk chunk = {};
+                            if (!WfDecodeChunk(iViewWf, uCPWf, pChunk, cbChunk, qwPos, &chunk, pDecBuf, cbDecCapW))
+                            {
+                                bChunkError = true;
+                            }
+                            else
+                            {
+                                // 8.07: the buffer is loop-owned now — the scan
+                                // gets a view of it and SEH during the scan
+                                // cannot orphan anything on the stack.
+                                WfChunk view = { pDecBuf, chunk.cch };
+                                (void)WfScanChunkText(&view, iViewWf, uCPWf, pre, qwPos, pChunk, cbChunk, &hit, szPat, dwFlags, bChunkLineStart);
+                            }
                         }
                     }
                 }
@@ -8126,15 +8457,13 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
                 // If decode had already transferred, keep pDecoded for free below.
             }
 
-            // C++ path only: take ownership or free on error.
+            // C++ path only: the decode buffer stays loop-owned (12.12) —
+            // nothing to free or hand over per iteration.
             if (bChunkError)
             {
-                delete[] pDecoded;
                 *pbError = true;
                 break;
             }
-            pPendingFree = pDecoded;   // freed next iteration or at exit
-            pDecoded = nullptr;
 
             if (hit.qwOff != (ULONGLONG)-1)
             {
@@ -8153,7 +8482,7 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
             *pbCancel = (InterlockedCompareExchange(&g_bSearchCancel, 0, 0) != 0);  // 8.06: peek
         }
     }
-    delete[] pPendingFree;
+    delete[] pDecBuf;                           // 12.12: the one reusable decode buffer
 }
 
 unsigned __stdcall WFSearchThreadProc(void* pParameter)
@@ -8208,17 +8537,16 @@ unsigned __stdcall WFSearchThreadProc(void* pParameter)
     bool bFold = false;
     if (pre == nullptr && !(dwFlags & FR_WHOLEWORD))
     {
-        bByteScan = WfEncodePattern(iViewWf, szPat, uCPWf, abPat, sizeof(abPat), &cbPat, &bFold);
+        bByteScan = WfEncodePattern(iViewWf, szPat, uCPWf, abPat, sizeof(abPat), &cbPat);
         if (bByteScan && !(dwFlags & FR_MATCHCASE))
         {
-            bool bAsciiOnly = true;
+            // 12.10: the byte scan folds ASCII letters only (WfScanBytes). It used to receive
+            // bFold == false here always, so a case-insensitive whole-file find missed every
+            // hit whose case differed from the pattern. A non-ASCII alphabet: decode path.
+            bFold = true;
             for (int k = 0; szPat[k] != L'\0'; k++)
             {
-                if (szPat[k] >= 0x80) { bAsciiOnly = false; break; }
-            }
-            if (!bAsciiOnly)
-            {
-                bByteScan = false;              // fold a non-ASCII alphabet: decode path
+                if (szPat[k] >= 0x80) { bByteScan = false; break; }
             }
         }
     }
@@ -8367,7 +8695,12 @@ struct Crc32Tables                              // CRC_SLICES x 1 KB, built once
     }
 };
 
-static DWORD Crc32Update(DWORD crc, const BYTE* p, DWORD cb)
+#if defined(__aarch64__) && defined(__GNUC__)   // 12.12 build fix: the attribute is clang/GCC syntax — MSVC ARM64 answered C4430/C3861 at Crc32Update (and has no __crc32* intrinsics anyway: it takes the table path)
+#define TV_CRC32_TARGET __attribute__((target("crc")))
+#else
+#define TV_CRC32_TARGET
+#endif
+static TV_CRC32_TARGET DWORD Crc32Update(DWORD crc, const BYTE* p, DWORD cb)
 {
 #ifdef TV_HAVE_ARM_CRC32
     // 8.12: ARMv8 CRC32 instructions (poly 0xEDB88320 = Ethernet/ISO 3309,
@@ -9039,7 +9372,7 @@ static int FxHexStringEncode(const BYTE* p, DWORD cb, WCHAR* pszOut, int cchOut)
     return w;
 }
 
-static int CopyFmtAppendByte(WCHAR* psz, int w, int cchCap, int iFmt, BYTE b, bool bSep)
+static int CopyFmtAppendByte(WCHAR* psz, int w, int iFmt, BYTE b, bool bSep)
 {
     // No capacity check here: the one caller breaks out of its loop while
     // w + 24 < cchCap, and the largest single emission is well below 24.
@@ -9203,18 +9536,18 @@ void CopyHexAs(int iFmt)
             if (i > 0 && (i % 16) == 0)
             {
                 psz[w++] = L'\r'; psz[w++] = L'\n'; psz[w++] = L'd'; psz[w++] = L'b'; psz[w++] = L' ';
-                w = CopyFmtAppendByte(psz, w, cchCap, iFmt, pBytes[i], false);
+                w = CopyFmtAppendByte(psz, w, iFmt, pBytes[i], false);
             }
-            else w = CopyFmtAppendByte(psz, w, cchCap, iFmt, pBytes[i], (i % 16) != 0);
+            else w = CopyFmtAppendByte(psz, w, iFmt, pBytes[i], (i % 16) != 0);
         }
         else
         {
             if (i > 0 && (i % 16) == 0)
             {
                 psz[w++] = L','; psz[w++] = L'\r'; psz[w++] = L'\n';    // fixed text: no wsprintfW per row break
-                w = CopyFmtAppendByte(psz, w, cchCap, iFmt, pBytes[i], false);
+                w = CopyFmtAppendByte(psz, w, iFmt, pBytes[i], false);
             }
-            else w = CopyFmtAppendByte(psz, w, cchCap, iFmt, pBytes[i], i > 0);
+            else w = CopyFmtAppendByte(psz, w, iFmt, pBytes[i], i > 0);
         }
     }
 
@@ -9493,11 +9826,22 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
                             // 8.11: decode under SEH (mapped view); take ownership of
                             // pText as soon as WfDecodeChunk succeeds so an exception
                             // after that cannot leave the allocation on the stack.
+                            // 12.12: the decode buffer is caller-provided now —
+                            // allocate it here; pTextOwned below adopts and frees
+                            // it exactly as before.
+                            const DWORD cbChunkEx = (DWORD)(qwEnd - qwPos);
+                            WCHAR* pDecBufEx = new (std::nothrow) WCHAR[(size_t)cbChunkEx + 1];
+                            if (pDecBufEx == nullptr)
+                            {
+                                uResult = 0xFFFFFFFF;
+                                break;
+                            }
                             WfChunk chunk = {};
                             WCHAR* pTextOwned = nullptr;
                             int cchOwned = 0;
-                            if (!WfDecodeChunk(iViewEx, uCPEx, pChunk, (DWORD)(qwEnd - qwPos), qwPos, &chunk))
+                            if (!WfDecodeChunk(iViewEx, uCPEx, pChunk, cbChunkEx, qwPos, &chunk, pDecBufEx, (size_t)cbChunkEx + 1))
                             {
+                                delete[] pDecBufEx;
                                 uResult = 0xFFFFFFFF;
                                 break;
                             }
@@ -10002,7 +10346,6 @@ struct TabDoc
     WCHAR szListerDir[MAX_PATH];
     ListerEntry* pLister;
     int cLister;
-    int cListerCap;
     int iListerSel;
     int cListerHidden;
     std::vector<WCHAR> listerPool;
@@ -10131,7 +10474,6 @@ static void TabSaveLive(TabDoc& t)
     lstrcpynW(t.szListerDir, g_szListerDir, MAX_PATH);  g_szListerDir[0] = L'\0';
     t.pLister = g_pLister;      g_pLister = nullptr;
     t.cLister = g_cLister;      g_cLister = 0;
-    t.cListerCap = g_cListerCap;        g_cListerCap = 0;
     t.iListerSel = g_iListerSel;        g_iListerSel = 0;
     t.cListerHidden = g_cListerHidden;  g_cListerHidden = 0;
     t.listerPool.swap(g_listerPool);    // O(1): the name pool moves with the doc
@@ -10209,7 +10551,6 @@ static void TabRestoreLive(TabDoc& t)
     lstrcpynW(g_szListerDir, t.szListerDir, MAX_PATH);      t.szListerDir[0] = L'\0';
     g_pLister = t.pLister;          t.pLister = nullptr;
     g_cLister = t.cLister;          t.cLister = 0;
-    g_cListerCap = t.cListerCap;    t.cListerCap = 0;
     g_iListerSel = t.iListerSel;    t.iListerSel = 0;
     g_cListerHidden = t.cListerHidden;      t.cListerHidden = 0;
     g_listerPool.swap(t.listerPool);
@@ -10627,8 +10968,7 @@ static void FifOpenHit(HWND hDlg)
     }
     if (TabOpsBlocked())
     {
-        StatusFlash(L"Busy — try again when the current operation finishes.");
-        return;
+        return;                 // 12.12: TabOpsBlocked already flashed the specific reason; the generic text overwrote it
     }
     const FifHit& h = g_pFifHits[i];
     int iTab = -1;
@@ -10739,6 +11079,7 @@ struct PrefPage { const WCHAR* pszTitle; int iRes; DLGPROC proc; };
 static INT_PTR CALLBACK PrefViewProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 {
     UNREFERENCED_PARAMETER(lParam);
+    UNREFERENCED_PARAMETER(wParam);         // audit 12.12: the view page reads controls directly
     switch (message)
     {
     case WM_INITDIALOG:
@@ -10799,12 +11140,11 @@ static INT_PTR CALLBACK PrefViewProc(HWND hDlg, UINT message, WPARAM wParam, LPA
         g_bWrap = (IsDlgButtonChecked(hDlg, ID_VIEW_WRAP) == BST_CHECKED);
         const int iWW = GetDlgItemInt(hDlg, ID_VIEW_WRAPWIDTH, nullptr, FALSE);
         g_iWrapWidth = (iWW > 0 && iWW <= 4096) ? iWW : 0;
-        int iTW = GetDlgItemInt(hDlg, IDC_PREF_TABW, nullptr, FALSE);
-        if (iTW < 1 || iTW > 16) iTW = 8;
-        g_iTabWidth = iTW;
-        int iFC = GetDlgItemInt(hDlg, ID_VIEW_FREEZECOLS, nullptr, FALSE);
-        if (iFC < 0 || iFC > 512) iFC = 0;
-        g_iFreezeCols = iFC;
+        // 12.10: an out-of-range entry keeps the current value (it used to jump to 8 / 0 silently)
+        const int iTW = (int)GetDlgItemInt(hDlg, IDC_PREF_TABW, nullptr, FALSE);
+        if (iTW >= 1 && iTW <= 16) g_iTabWidth = iTW;
+        const int iFC = (int)GetDlgItemInt(hDlg, ID_VIEW_FREEZECOLS, nullptr, FALSE);
+        if (iFC >= 0 && iFC <= 200) g_iFreezeCols = iFC;   // 12.12: 200 = the IDD_FREEZECOLS/INI cap — 512 silently dropped to 200 after restart
         const int iFont = (int)SendDlgItemMessageW(hDlg, IDC_PREF_FONTSIZE, CB_GETCURSEL, 0, 0);
         if (iFont >= 0 && iFont != g_iFontIndex && iFont < (int)_countof(g_iFontSizes))
         {
@@ -10829,6 +11169,7 @@ static INT_PTR CALLBACK PrefViewProc(HWND hDlg, UINT message, WPARAM wParam, LPA
 static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 {
     UNREFERENCED_PARAMETER(lParam);
+    UNREFERENCED_PARAMETER(wParam);         // audit 12.12: the behavior page reads controls directly
     switch (message)
     {
     case WM_INITDIALOG:
@@ -10881,6 +11222,7 @@ static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam,
 static INT_PTR CALLBACK PrefCsvProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 {
     UNREFERENCED_PARAMETER(lParam);
+    UNREFERENCED_PARAMETER(wParam);         // audit 12.12: the CSV page reads controls directly
     switch (message)
     {
     case WM_INITDIALOG:
@@ -10913,6 +11255,9 @@ static INT_PTR CALLBACK PrefColorsProc(HWND hDlg, UINT message, WPARAM wParam, L
                 g_clrText = 0xFFFFFFFF;
                 g_clrGreenbar = 0xFFFFFFFF;
                 g_clrGutter = 0xFFFFFFFF;
+                ThemeApply();                   // 12.10: repaint now, like the pickers (the reset used to show only after a later theme change)
+                if (hWndMain != nullptr) InvalidateRect(hWndMain, nullptr, FALSE);
+                if (hEdit != nullptr) InvalidateRect(hEdit, nullptr, FALSE);
                 StatusFlash(L"Custom colors reset to the theme defaults.");
             }
             return TRUE;
@@ -10926,7 +11271,7 @@ static INT_PTR CALLBACK PrefColorsProc(HWND hDlg, UINT message, WPARAM wParam, L
         cc.hwndOwner = hDlg;
         cc.rgbResult = (*pClr != 0xFFFFFFFF) ? *pClr : ThWindow();
         cc.lpCustColors = aclr;
-        cc.Flags = CC_FULLOPEN;
+        cc.Flags = CC_FULLOPEN | CC_RGBINIT;     // 12.10: without CC_RGBINIT rgbResult was ignored
         if (ChooseColorW(&cc))
         {
             *pClr = cc.rgbResult;
@@ -11074,7 +11419,7 @@ static void TrayAdd(void)
     g_nid.hIcon = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_SMALL), IMAGE_ICON,
         GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
     if (g_nid.hIcon == nullptr)
-        g_nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+        g_nid.hIcon = CopyIcon(LoadIconW(nullptr, IDI_APPLICATION));   // 12.12: CopyIcon → we OWN it, so TrayRemove's DestroyIcon is legal (DestroyIcon on a shared icon is documented misuse)
     lstrcpynW(g_nid.szTip, L"4More", (int)_countof(g_nid.szTip));
     if (Shell_NotifyIconW(NIM_ADD, &g_nid))
         g_bTray = true;
@@ -16526,6 +16871,11 @@ static bool SynHasBlockPascal(int iLang) { return iLang == SYN_LANG_PASCAL; }
 // Approximate "inside a block comment at iPos?" - scans the 16K characters before iPos.
 // Line comments are skipped and a string never outlives its line, so an apostrophe in
 // "// don't" or in a block comment cannot hide the next comment delimiter.
+// 12.10: which Pascal opener the carried block state belongs to ({ = false, (* = true). It rides next to
+// s_bSynInBlock (written by SynBlockStateAt and by SynTokenize's end state): the tokenizer used to start every
+// call with "{", so a multi-line (* ... *) comment never closed at its "*)".
+static bool s_bSynInParen = false;
+
 static bool SynBlockStateAt(const WCHAR* p, int iPos, int iLang)
 {
     if (p == nullptr || iPos <= 0) return false;
@@ -16569,6 +16919,7 @@ static bool SynBlockStateAt(const WCHAR* p, int iPos, int iLang)
         else if (c == L'{') { in = true; inParen = false; }
         else if (c == L'(' && bNext && p[i + 1] == L'*') { in = true; inParen = true; i++; }
     }
+    s_bSynInParen = in && inParen;
     return in;
 }
 
@@ -16614,7 +16965,7 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
     // 9.06: Pascal block comments keep their opener: a { } comment closes
     // with } only, a (* *) one with *) only (same rule SynBlockStateAt now
     // uses). bInParen rides the same carry as bIn.
-    bool bInParen = false;
+    bool bInParen = bIn && s_bSynInParen;
 
     if (bIn)
     {
@@ -16638,7 +16989,7 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
         else
             i = iHi;
         if (c < cMax && i > a) { pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_COMMENT; c++; }
-        if (bIn) { if (pbInBlock) *pbInBlock = true; return c; }
+        if (bIn) { if (pbInBlock) { *pbInBlock = true; s_bSynInParen = bInParen; } return c; }
     }
 
     while (i < iHi && c < cMax)
@@ -16708,7 +17059,6 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
             continue;
         }
         // 9.06: HTML entities (&amp; &#123; &nbsp;) paint as strings
-// 9.06: HTML entities (&amp; &#123; &nbsp;) paint as strings
         if (bHtml && ch == L'&')
         {
             const int a = i++;
@@ -16845,9 +17195,9 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
             {
                 // 0b1010 / 0O777: the digit set follows the base (bin 0-1, oct 0-7)
                 const bool bOct = (p[a + 1] == L'o' || p[a + 1] == L'O');
-                const WCHAR cMax = bOct ? L'7' : L'1';
+                const WCHAR cMaxDig = bOct ? L'7' : L'1';   // audit 12.12: shadowed a parameter named cMax
                 i++;
-                while (i < iHi && p[i] >= L'0' && p[i] <= cMax) i++;   // (no '_' glue: 0b_1 is rare, keep it tight)
+                while (i < iHi && p[i] >= L'0' && p[i] <= cMaxDig) i++;   // (no '_' glue: 0b_1 is rare, keep it tight)
             }
             else
             {
@@ -16982,7 +17332,7 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
             else i++;
         }
     }
-    if (pbInBlock) { *pbInBlock = bIn; }
+    if (pbInBlock) { *pbInBlock = bIn; s_bSynInParen = bIn && bInParen; }
     return c;
 }
 
@@ -17147,6 +17497,20 @@ static void TV_PaintSynRuns(HDC hdc, const WCHAR* pText, int xBase, int y, int i
     if (iB <= iA) return;
     if (iLang == SYN_LANG_DECO)
     {
+        // 12.12: the same visible-window clamp the tab path has (9.09) — a
+        // CSV row with a huge field walked iA..iB whole for every painted
+        // row. Off-window chars cannot draw, so the result is identical.
+        if (iHexCharW > 0 && xBase < 0)
+        {
+            int iA2 = iA + (-xBase) / iHexCharW;
+            int iB2 = iA2 + cxClient / iHexCharW + 3;
+            if (iB2 - iA2 > 4096) iB2 = iA2 + 4096;    // match the expansion buffer's cap
+            if (iA2 > iB) iA2 = iB;
+            if (iB2 > iB) iB2 = iB;
+            if (iB2 < iA2) iB2 = iA2;
+            iA = iA2;
+            iB = iB2;
+        }
         TV_PaintDecoRuns(hdc, pText, xBase, y, iA, iB, clrText, cxClient);
         return;
     }
@@ -17240,6 +17604,86 @@ static int TvSynLangOf(void)
     return (iView != VIEW_HEX && g_iSyntaxLang > SYN_LANG_NONE && g_iSyntaxLang < SYN_LANG_COUNT) ? g_iSyntaxLang : SYN_LANG_NONE;
 }
 
+// 12.12: the CSV active-column band must color the row BACKGROUND — it used
+// to be painted BEFORE TV_PaintChunk, whose opaque row fill erased it on
+// every data row (only the two edge lines survived, so the documented 11.07
+// band never showed). The row loop stages the band rect here (screen coords,
+// valid for exactly one row); TV_PaintChunkText fills it right after its own
+// background fills, and CsvBandEdges draws the two edge lines on top of the
+// glyphs after the row is complete.
+static int s_bandX1 = 0;                    // staged band rect (-1/0 = no band this row)
+static int s_bandX2 = -1;
+static int s_bandY = -1;
+static int s_bandLineH = 0;
+static COLORREF s_bandClr = 0;
+
+static void CsvBandStage(int y, int lineH, int scrollX, int charW, int cxClient)
+{
+    s_bandX2 = -1;
+    if (!g_bCsvMode || !g_csvValid || g_csvActiveCol < 0 || charW <= 0 || lineH <= 0)
+        return;
+    if (g_bListerMode || (g_bZipMode && !g_bZipReturn))
+        return;
+    if (g_csvActiveCol >= (int)g_csvColStart.size() || g_csvActiveCol >= g_csvNCols)
+        return;
+    const int c0 = g_csvColStart[(size_t)g_csvActiveCol];
+    int cw = 8;
+    if (g_csvActiveCol < (int)g_csvW.size())
+        cw = g_csvW[(size_t)g_csvActiveCol];
+    if (cw < 1) cw = 1;
+    const int x0 = c0 * charW - scrollX;
+    const int x1 = (c0 + cw) * charW - scrollX;
+    if (x1 <= 0 || x0 >= cxClient)
+        return;
+    s_bandX1 = (x0 > 0) ? x0 : 0;
+    s_bandX2 = (x1 < cxClient) ? x1 : cxClient;
+    s_bandY = y;
+    s_bandLineH = lineH;
+    s_bandClr = ThCsvActiveCol();
+}
+
+static void CsvBandFillRow(HDC hdc, int y, int lineH)
+{
+    if (s_bandX2 > s_bandX1 && y == s_bandY && lineH == s_bandLineH)
+    {
+        RECT r = { s_bandX1, y, s_bandX2, y + lineH };
+        HBRUSH hbr = ThBrush(s_bandClr);
+        if (hbr != nullptr)
+            FillRect(hdc, &r, hbr);
+    }
+}
+
+// the edge pen: created once per color (the band fn used to Create/Delete a
+// pen on every call, twice under freeze columns)
+static HPEN CsvBandPen(COLORREF clr)
+{
+    static HPEN s_hpen = nullptr;
+    static COLORREF s_clrPen = 0;
+    if (s_hpen == nullptr || s_clrPen != clr)
+    {
+        if (s_hpen != nullptr)
+            DeleteObject(s_hpen);
+        s_hpen = CreatePen(PS_SOLID, 1, clr);
+        s_clrPen = clr;
+    }
+    return s_hpen;
+}
+
+static void CsvBandEdges(HDC hdc, int y, int lineH)
+{
+    if (s_bandX2 <= s_bandX1 || y != s_bandY || lineH != s_bandLineH)
+        return;
+    HPEN hpen = CsvBandPen(s_bandClr);
+    if (hpen == nullptr)
+        return;
+    HGDIOBJ oldPen = SelectObject(hdc, hpen);
+    MoveToEx(hdc, s_bandX1, y, nullptr);
+    LineTo(hdc, s_bandX1, y + lineH);
+    MoveToEx(hdc, s_bandX2 - 1, y, nullptr);
+    LineTo(hdc, s_bandX2 - 1, y + lineH);
+    SelectObject(hdc, oldPen);
+}
+
 static void TV_PaintChunkText(HDC hdc, const WCHAR* pText, int xBase, int y, int iPos, int iChunkEnd,
     int iSelLo, int iSelHi, HBRUSH hbrBg, COLORREF clrBg, COLORREF clrText, COLORREF clrSelBg, COLORREF clrSelTx, int cxClient)
 {
@@ -17258,6 +17702,7 @@ static void TV_PaintChunkText(HDC hdc, const WCHAR* pText, int xBase, int y, int
     {
         RECT rcRow = { 0, y, cxClient, y + iHexLineH };
         FillRect(hdc, &rcRow, hbrBg);
+        CsvBandFillRow(hdc, y, iHexLineH);              // 12.12: the band is part of the row background
         if (iPos < iSelLo)
         {
             TV_PaintSynRuns(hdc, pText, x, y, iPos, iSelLo, clrText, cxClient, iLang);
@@ -17274,6 +17719,18 @@ static void TV_PaintChunkText(HDC hdc, const WCHAR* pText, int xBase, int y, int
             TV_DrawRun(hdc, x, y, ETO_OPAQUE, &rcSel, pText + iSelCS, cchSel, cxClient);
             SetBkMode(hdc, TRANSPARENT);
             SetTextColor(hdc, clrText);
+            // 12.12: the selection's opaque run covered the band — refill the
+            // band rect outside the selection span (inside a selection the
+            // selection color wins).
+            if (s_bandX2 > s_bandX1 && y == s_bandY)
+            {
+                const int xSelL = (x - cchSel * iHexCharW < s_bandX2) ? ((x - cchSel * iHexCharW > s_bandX1) ? (x - cchSel * iHexCharW) : s_bandX1) : s_bandX2;
+                const int xSelR = (x > s_bandX1) ? ((x < s_bandX2) ? x : s_bandX2) : s_bandX1;
+                RECT rA = { s_bandX1, y, xSelL, y + iHexLineH };
+                if (rA.right > rA.left) { HBRUSH hb = ThBrush(s_bandClr); if (hb) FillRect(hdc, &rA, hb); }
+                RECT rB = { xSelR, y, s_bandX2, y + iHexLineH };
+                if (rB.right > rB.left) { HBRUSH hb = ThBrush(s_bandClr); if (hb) FillRect(hdc, &rB, hb); }
+            }
             x += cchSel * iHexCharW;
         }
         // 9.10: the selection was drawn RAW (no tokenization), so the block-
@@ -17294,13 +17751,20 @@ static void TV_PaintChunkText(HDC hdc, const WCHAR* pText, int xBase, int y, int
         if (iLang > SYN_LANG_NONE)
         {
             FillRect(hdc, &rcRow, hbrBg);
+            CsvBandFillRow(hdc, y, iHexLineH);          // 12.12: band under the transparent syntax runs
             SetBkMode(hdc, TRANSPARENT);
             TV_PaintSynRuns(hdc, pText, x, y, iPos, iChunkEnd, clrText, cxClient, iLang);
         }
         else
         {
+            // 12.12: the run used to fill its rect with ETO_OPAQUE — that erase
+            // is what killed the band. Fill the row here, band on top, then
+            // draw the text transparently (prc still clips).
+            FillRect(hdc, &rcRow, hbrBg);
+            CsvBandFillRow(hdc, y, iHexLineH);
             SetTextColor(hdc, clrText);
-            TV_DrawRun(hdc, x, y, ETO_OPAQUE, &rcRow, pText + iPos, iChunkEnd - iPos, cxClient);
+            SetBkMode(hdc, TRANSPARENT);
+            TV_DrawRun(hdc, x, y, 0, &rcRow, pText + iPos, iChunkEnd - iPos, cxClient);
         }
     }
 }
@@ -18341,12 +18805,12 @@ static bool PosLookup(const WCHAR* pszPath, PosEntry* pE)
     }
     // 9.03: ONE section read instead of up to 24 per-key reads. Same order,
     // same "first missing / empty key ends it" rule, same value cap.
-        WCHAR* pSec = new (std::nothrow) WCHAR[40000];
-        if (pSec == nullptr)
-        {
-            return false;                       // OOM: no position restore this time
-        }
-        pSec[0] = L'\0';
+    WCHAR* pSec = new (std::nothrow) WCHAR[40000];
+    if (pSec == nullptr)
+    {
+        return false;                       // OOM: no position restore this time
+    }
+    pSec[0] = L'\0';
         // 9.09: a section larger than the buffer arrives TRUNCATED (the last
         // line cut mid-token); parsing it and writing it back in PosStore
         // would lose the tail permanently. A full buffer means " Positions
@@ -19054,25 +19518,31 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                         {
                             // 6.01: Freeze Columns — paint the row twice under two clips.
                             // Save/restore syntax block state so the span is not tokenized twice.
-                            const bool bSynBlockSave = s_bSynInBlock;
+                            const bool bSynBlockSave = s_bSynInBlock, bSynParenSave = s_bSynInParen;
+                            // 12.12: stage the band once for BOTH passes (each
+                            // pass fills its clipped share inside the painter);
+                            // the edge lines go on top after the row completes.
+                            CsvBandStage(y, iHexLineH, iScrollX, iHexCharW, rc.right);
                             int iSaved = SaveDC(hdcPaint);
-                            CsvPaintActiveColBand(hdcPaint, y, iHexLineH, iScrollX, iHexCharW, rc.right);
                             IntersectClipRect(hdcPaint, iFreezePx, y, rc.right, y + iHexLineH);
                             TV_PaintChunk(hdcPaint, pState, -iScrollX, y, iPos, iChunkEnd, iSelLo, iSelHi, hbrBg, clrBg, clrText, clrSelBg, clrSelTx, rc.right);
                             TV_PaintMatchOverlay(hdcPaint, pState, -iScrollX, y, iLineStart, iPos, iChunkEnd, rc.right, aHiLo, aHiHi, cHiSpans);
                             RestoreDC(hdcPaint, iSaved);
                             s_bSynInBlock = bSynBlockSave;
+                            s_bSynInParen = bSynParenSave;
                             iSaved = SaveDC(hdcPaint);
                             IntersectClipRect(hdcPaint, 0, y, iFreezePx, y + iHexLineH);
                             TV_PaintChunk(hdcPaint, pState, 0, y, iPos, iChunkEnd, iSelLo, iSelHi, hbrBg, clrBg, clrText, clrSelBg, clrSelTx, rc.right);
                             TV_PaintMatchOverlay(hdcPaint, pState, 0, y, iLineStart, iPos, iChunkEnd, rc.right, aHiLo, aHiHi, cHiSpans);
                             RestoreDC(hdcPaint, iSaved);
+                            CsvBandEdges(hdcPaint, y, iHexLineH);   // 12.12: edges on top of the glyphs
                         }
                         else
                         {
-                            CsvPaintActiveColBand(hdcPaint, y, iHexLineH, iScrollX, iHexCharW, rc.right);
+                            CsvBandStage(y, iHexLineH, iScrollX, iHexCharW, rc.right);  // 12.12: stage; the painter fills, edges go on top
                             TV_PaintChunk(hdcPaint, pState, -iScrollX, y, iPos, iChunkEnd, iSelLo, iSelHi, hbrBg, clrBg, clrText, clrSelBg, clrSelTx, rc.right);
                             TV_PaintMatchOverlay(hdcPaint, pState, -iScrollX, y, iLineStart, iPos, iChunkEnd, rc.right, aHiLo, aHiHi, cHiSpans);
+                            CsvBandEdges(hdcPaint, y, iHexLineH);
                         }
                     }
 
@@ -19206,6 +19676,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             {
                 ListerClearTags();
                 ListerRefreshView();
+                UpdateStatusBar(true);         // 12.11: the footer counts tagged rows
                 StatusFlash(L"Lister: tags cleared.");
                 return 0;
             }
@@ -20226,12 +20697,11 @@ void ApplyView(void)
         // 5.6: no wrap-specific decode cap — the custom control wraps per
         // visible row at paint time, so the toggle is instant at any size
         // and the view keeps the full page content.
-        DWORD cbDecode = cbFile;
         WCHAR* pText = nullptr;
         DWORD cch = 0;
         DWORD dwSrcOff = 0, dwSrcLen = 0;
         bool bPreNorm = false;                // 6.14: a big page is decoded and normalized in parallel cells
-        if (!BuildViewText(iView, pFileBytes, cbDecode, g_cbFileTotal, g_qwBase, &pText, &cch, &dwSrcOff, &dwSrcLen, &bPreNorm))
+        if (!BuildViewText(iView, pFileBytes, cbFile, g_cbFileTotal, g_qwBase, &pText, &cch, &dwSrcOff, &dwSrcLen, &bPreNorm))
         {
             // 3.05: out of memory in the decode — an honest FALSE with
             // its message, where a null block used to be written through.
@@ -20504,6 +20974,16 @@ void ApplyEditorFont(void)
         // 5.7: the shared helper (was a near-twin block of TV_SetText).
         TV_UpdateScrollRanges();
         InvalidateRect(hEdit, nullptr, FALSE);
+        // 12.12: the caret is created with the OLD font's height on
+        // WM_SETFOCUS and survived every font change — recreate it when the
+        // view owns focus.
+        if (GetFocus() == hEdit)
+        {
+            DestroyCaret();
+            CreateCaret(hEdit, nullptr, 2, iHexLineH);
+            ShowCaret(hEdit);
+            TV_PositionCaret();
+        }
     }
     if (g_hDlgFifResults != nullptr)
     {
@@ -20709,6 +21189,60 @@ static bool s_bFlash = false;                           // StatusFlash owns part
 // ~40 call sites (status bar, Go To, bookmarks, search) stay untouched.
 static void EditGetSel(DWORD& rdwStart, DWORD& rdwEnd) { int iS, iE; TV_GetSel(iS, iE); rdwStart = (DWORD)iS; rdwEnd = (DWORD)iE; }
 
+/* -------------------------------------------------------------------------------------------- */
+// 12.11: the Lister footer. The text Lister fed the status bar from its
+// one-line view; when the ListView took over (11.07) the V-style footer —
+// selection, tagged, files/dirs/bytes and the drive's free/total — silently
+// dropped off the bar. The per-scan totals live with the other Lister
+// globals (they are filled in WM_APP_LISTERSCAN); the drive sizes are cached
+// per directory, so a repaint costs two wsprintf calls instead of a walk
+// plus a GetDiskFreeSpaceExW per update.
+
+// Human size the way V shows it: grouped decimals under 1 KB, then KB→PB.
+static void FmtBytesHuman(WCHAR* pszDst, int cchDst, ULONGLONG cb)
+{
+    double v = (double)cb;
+    int u = 0;
+    while (v >= 1024.0 && u < 5)
+    {
+        v /= 1024.0;
+        u++;
+    }
+    if (u == 0)
+    {
+        WCHAR szNum[40];
+        FormatU64Locale(szNum, (int)_countof(szNum), cb);
+        swprintf_s(pszDst, (size_t)cchDst, L"%s bytes", szNum);
+        return;
+    }
+    static const WCHAR* const kUnit[5] = { L"KB", L"MB", L"GB", L"TB", L"PB" };
+    WCHAR szNum[24];
+    if (v >= 100.0)
+        swprintf_s(szNum, (size_t)_countof(szNum), L"%.0f", v);
+    else
+        swprintf_s(szNum, (size_t)_countof(szNum), L"%.2f", v);
+    swprintf_s(pszDst, (size_t)cchDst, L"%s %s", szNum, kUnit[u - 1]);
+}
+
+static WCHAR s_szDriveDir[MAX_PATH] = {};
+static ULONGLONG s_qwDriveFree = 0, s_qwDriveTotal = 0;
+static void ListerDriveSizes(void)
+{
+    if (lstrcmpiW(s_szDriveDir, g_szListerDir) == 0)
+        return;                                 // cached: one query per directory
+    lstrcpynW(s_szDriveDir, g_szListerDir, MAX_PATH);
+    s_qwDriveFree = s_qwDriveTotal = 0;
+    WCHAR szRoot[MAX_PATH];
+    lstrcpynW(szRoot, g_szListerDir, MAX_PATH);
+    PathStripToRootW(szRoot);
+    ULARGE_INTEGER liFree = {}, liTotal = {};
+    if (szRoot[0] != L'\0' && GetDiskFreeSpaceExW(szRoot, &liFree, &liTotal, nullptr))
+    {
+        s_qwDriveFree = liFree.QuadPart;
+        s_qwDriveTotal = liTotal.QuadPart;
+    }
+}
+
 void UpdateStatusBar(bool bForce)
 {
     static DWORD s_dwSelStartShown = (DWORD)-1;      // 6.17: the bar also shows the selection length, the view and CSV
@@ -20746,6 +21280,50 @@ void UpdateStatusBar(bool bForce)
         SendMessage(hStatusBar, SB_SETTEXT, 0, (LPARAM)L"Loading...");
         // The size is not known yet: an empty part beats a misleading "0 bytes".
         SendMessage(hStatusBar, SB_SETTEXT, 1, (LPARAM)L"");
+        return;
+    }
+    // 12.11: Lister / ZIP-list footer — the V-style line the text Lister had
+    // and the ListView path (11.07+) dropped. A member view (g_bZipReturn)
+    // still uses the generic file status below.
+    if (g_bListerMode)
+    {
+        WCHAR szPos[220];
+        WCHAR szSelN[32], szTot[32], szBytes[40], szFree[40], szDrvTot[40], szSize[140];
+        FormatU64Locale(szSelN, (int)_countof(szSelN), (ULONGLONG)((g_cLister > 0 && g_iListerSel >= 0) ? g_iListerSel + 1 : 0));
+        FormatU64Locale(szTot, (int)_countof(szTot), (ULONGLONG)g_cLister);
+        wsprintfW(szPos, L"%s of %s selected  |  %d tagged", szSelN, szTot, g_cListerTagged);
+        SendMessage(hStatusBar, SB_SETTEXT, 0, (LPARAM)szPos);
+        FmtBytesHuman(szBytes, (int)_countof(szBytes), g_qwListerBytes);
+        ListerDriveSizes();
+        if (s_qwDriveTotal > 0)
+        {
+            FmtBytesHuman(szFree, (int)_countof(szFree), s_qwDriveFree);
+            FmtBytesHuman(szDrvTot, (int)_countof(szDrvTot), s_qwDriveTotal);
+            swprintf_s(szSize, (size_t)_countof(szSize), L"%d files, %d dirs — %s  |  %s free / %s total",
+                g_cListerFiles, g_cListerDirs, szBytes, szFree, szDrvTot);
+        }
+        else
+        {
+            swprintf_s(szSize, (size_t)_countof(szSize), L"%d files, %d dirs — %s",
+                g_cListerFiles, g_cListerDirs, szBytes);
+        }
+        SendMessage(hStatusBar, SB_SETTEXT, 1, (LPARAM)szSize);
+        return;
+    }
+    if (g_bZipMode && !g_bZipReturn && g_pZip != nullptr)
+    {
+        WCHAR szPos[220];
+        const unsigned nAll = ZipCount(g_pZip);
+        const unsigned nVis = (nAll > (unsigned)kZipListMax) ? (unsigned)kZipListMax : nAll;
+        WCHAR szSelN[32], szTot[32];
+        FormatU64Locale(szSelN, (int)_countof(szSelN), (ULONGLONG)(g_iZipSel + 1));
+        FormatU64Locale(szTot, (int)_countof(szTot), (ULONGLONG)nVis);
+        wsprintfW(szPos, L"%s of %s selected", szSelN, szTot);
+        SendMessage(hStatusBar, SB_SETTEXT, 0, (LPARAM)szPos);
+        WCHAR szNum[32], szSize[80];
+        FormatU64Locale(szNum, (int)_countof(szNum), (ULONGLONG)nAll);
+        swprintf_s(szSize, (size_t)_countof(szSize), L"%s %s", szNum, (nAll == 1) ? L"member" : L"members");
+        SendMessage(hStatusBar, SB_SETTEXT, 1, (LPARAM)szSize);
         return;
     }
     int iLine = TV_LineFromChar((int)dwSelEnd);   // V5: works for custom control and EDIT
@@ -21931,7 +22509,7 @@ static bool JsonParseString(const WCHAR* p, int cch, int* pi, std::wstring* out)
                         if (h >= L'0' && h <= L'9') v += (unsigned)(h - L'0');
                         else if (h >= L'a' && h <= L'f') v += (unsigned)(h - L'a' + 10);
                         else if (h >= L'A' && h <= L'F') v += (unsigned)(h - L'A' + 10);
-                        else { v = 0; break; }
+                        else { v = 0xFFFD; break; }          // 12.10: bad \u escape shows U+FFFD (it used to store a NUL in the cell)
                     }
                     s += (WCHAR)v;
                 }
@@ -22649,7 +23227,9 @@ static void CsvPaintActiveColBand(HDC hdc, int y, int lineH, int scrollX, int ch
     if (hbr != nullptr)
         FillRect(hdc, &r, hbr);
     // Edge lines survive the opaque glyph backgrounds of ExtTextOut.
-    HPEN hpen = CreatePen(PS_SOLID, 1, ThCsvActiveCol());
+    // 12.12: the pen is cached (this ran Create/Delete per call, twice under
+    // freeze columns).
+    HPEN hpen = CsvBandPen(ThCsvActiveCol());
     if (hpen != nullptr)
     {
         HGDIOBJ oldPen = SelectObject(hdc, hpen);
@@ -22658,7 +23238,6 @@ static void CsvPaintActiveColBand(HDC hdc, int y, int lineH, int scrollX, int ch
         MoveToEx(hdc, r.right - 1, r.top, nullptr);
         LineTo(hdc, r.right - 1, r.bottom);
         SelectObject(hdc, oldPen);
-        DeleteObject(hpen);
     }
 }
 
@@ -23161,7 +23740,7 @@ void ApplyCsvMode(bool bOn)
                 StatusFlash(L"CSV: parsing…");
             CsvParse(pText, cch, delim);
         }
-    }                                // copies the cells: the page text is replaced below
+    }                                       // copies the cells: the page text is replaced below
     if (g_csvRows.empty())
     {
         g_bCsvMode = false;
@@ -23858,7 +24437,7 @@ void RefreshPage(bool bTailJump)
 
 
 /* -------------------------------------------------------------------------------------------- */
-// View > Tail File (Ctrl+T): watch the current file every 2 seconds; when its
+// View > Tail File (Alt+T): watch the current file every 2 seconds; when its
 // size changes, reload the page on screen and (on the last page) follow the
 // new end, like tail -f. The tick is one GetFileAttributesExW; a reload only
 // happens on a real change.
@@ -23878,11 +24457,7 @@ void ToggleTail(void)
             LoadPage(LastPageBase(g_cbFileTotal), true);
         }
     }
-    else if (hWndMain != nullptr)
-    {
-        // 6.22: the timer STAYS armed — with tail off it drives the change
-        // watcher (WatchTick); it idles for free when no file is loaded.
-    }
+    // 6.22: with tail off the timer STAYS armed: it drives the change watcher (WatchTick).
 }
 
 
@@ -24713,7 +25288,7 @@ INT_PTR CALLBACK FindBytesProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
                 {
                     WCHAR wch = szPat[i];
                     int d;
-                    if (wch == L' ' || wch == L',' || wch == L';' || wch == L'-')
+                    if (wch == L' ' || wch == L'\t' || wch == L',' || wch == L';' || wch == L'-')   // 12.10: a pasted dump may carry tabs
                     {
                         continue;
                     }
@@ -26162,57 +26737,6 @@ static void ZipUtf8ToWide(const char* utf8, WCHAR* dst, int cchDst)
     dst[cchDst - 1] = 0;
 }
 
-// 9.02: one row-focus helper for both synthetic listings (ZIP list / Lister).
-// Caret on the entry line first so ScrollCaret brings it into view, then the
-// whole line selected so Highlight Current Line paints the row band.
-// 9.17: invalidate ONE text row's client rect (no-wrap). Wrap mode (one line
-// spans several visual rows) and missing metrics fall back to a full repaint.
-static void TvInvalidateTextRow(HWND hWnd, int iLine)
-{
-    if (hWnd == nullptr)
-        return;
-    if (g_tv.bWrap || iHexLineH <= 0 || g_tv.pLineStarts == nullptr ||
-        iLine < 0 || iLine >= g_tv.cLines)
-    {
-        InvalidateRect(hWnd, nullptr, FALSE);       // safe fallback: full repaint
-        return;
-    }
-    RECT rc;
-    if (!GetClientRect(hWnd, &rc))
-        return;
-    const int y = (iLine - g_tv.iFirstVisible) * iHexLineH;
-    if (y >= rc.bottom)
-        return;                                     // below the client: nothing to repaint
-    RECT rcRow = { 0, (y < 0) ? 0 : y, rc.right, y + iHexLineH };
-    if (rcRow.bottom > rc.bottom) rcRow.bottom = rc.bottom;   // partial last row
-    if (rcRow.bottom > rcRow.top)
-        InvalidateRect(hWnd, &rcRow, FALSE);
-}
-
-static void TvFocusRow(int iLine)
-{
-    if (g_tv.pLineStarts == nullptr || g_tv.cLines <= 0 || iLine < 0 || iLine >= g_tv.cLines)
-        return;
-    const int iStart = g_tv.pLineStarts[iLine];
-    int iEnd = (iLine + 1 < g_tv.cLines) ? g_tv.pLineStarts[iLine + 1] : g_tv.cch;
-    while (iEnd > iStart && (g_tv.pText[iEnd - 1] == L'\n' || g_tv.pText[iEnd - 1] == L'\r'))
-        --iEnd;
-    TV_SetSel(iStart, iStart);
-    TV_ScrollCaret();
-    g_tv.iSelStart = iStart;
-    g_tv.iSelEnd = iEnd;
-    // 9.17: a focus move changes TWO rows — the old selection row (cleared
-    // by the delta inside TV_ScrollCaret) and this one. The selection is
-    // widened AFTER ScrollCaret, so its delta never saw the highlight: run
-    // the same delta again for just the widened span. The old code
-    // invalidated the WHOLE control per arrow key — a full listing-page
-    // repaint (header, every row's runs, footer) for a 2-row change — so
-    // hammering DOWN a big directory felt heavy. Wrap mode still gets a
-    // full repaint through TV_InvalidateSelPainted's own fallback.
-    if (hEdit != nullptr)
-        TV_InvalidateSelPainted(hEdit, &g_tv);
-}
-
 static void ZipFocusSel(void)
 {
     if (!g_bZipMode)
@@ -26257,7 +26781,6 @@ static void ZipRefreshView(void)
     }
     LayoutEdit();
     const unsigned nAll = ZipCount(g_pZip);
-    const unsigned n = (nAll > kZipListMax) ? (unsigned)kZipListMax : nAll;
 
     // 12.01: ListView is the only archive list UI
     LvEnsure();
@@ -26337,8 +26860,10 @@ void EnterZipMode(LPCWSTR pszPath)
     }
     ZipFree();
     if (g_bListerMode)
+    {
         LvShow(false, false); // will re-show as ZIP list in ZipRefreshView
-        g_bListerMode = false;   // archive list takes the view; Lister cache kept for later
+    }
+    g_bListerMode = false;   // archive list takes the view; Lister cache kept for later
     g_pZip = z;
     lstrcpynW(g_szZipPath, pszPath, MAX_PATH);
     g_bZipMode = true;
@@ -26681,8 +27206,12 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
                 g_pZip = nested;
                 lstrcpynW(g_szZipPath, g_szCurrentFile, MAX_PATH);
                 g_iZipSel = 0;
+                // 12.12: after popping to the parent archive the state is a
+                // LIST — (mode=1, ret=1) is the MEMBER-view state, and
+                // LayoutEdit's list test (mode && !ret) hid the freshly shown
+                // ListView on its next layout pass.
                 g_bZipMode = true;
-                g_bZipReturn = true;
+                g_bZipReturn = false;
                 g_cbFileTotal = 0;
                 g_szCurrentFile[0] = L'\0';
                 ClearBookmarks();
@@ -26887,8 +27416,10 @@ static void ZipExitToLister(void)
         g_zipStack[g_zipDepth].z = nullptr;
         lstrcpynW(g_szZipPath, g_zipStack[g_zipDepth].path, MAX_PATH);
         g_iZipSel = g_zipStack[g_zipDepth].sel;
+        // 12.12: list state after popping the archive — see the sibling fix in
+        // the member-adopt path (mode=1, ret=1 hid the ListView)
         g_bZipMode = true;
-        g_bZipReturn = true;
+        g_bZipReturn = false;
         if (pFileBytes != nullptr) { delete[] pFileBytes; pFileBytes = nullptr; cbFile = 0; }
         g_szCurrentFile[0] = L'\0';
         g_cbFileTotal = 0;
@@ -26934,8 +27465,10 @@ static void ZipExitToLister(void)
         StatusFlash(L"ZIP closed.");
         return;
     }
-    EnterListerMode(szDir);
-    ListerSelectByName(szLeaf);
+    // 12.11: szLeaf rides the scan job (pszSelectLeaf) — the ListerSelectByName
+    // that stood here searched the list ListerFree had just emptied and never
+    // fired since the scan went async (12.01).
+    EnterListerMode(szDir, szLeaf);
     StatusFlash(L"ZIP closed — back to Lister.");
 }
 
@@ -26947,7 +27480,6 @@ static void ListerFree(void)
     free(g_pLister);
     g_pLister = nullptr;
     g_cLister = 0;
-    g_cListerCap = 0;
     g_iListerSel = 0;
     g_bListerReturn = false;
     g_cListerHidden = 0;
@@ -26965,11 +27497,11 @@ static int ListerFindName(const WCHAR* pszName)
     return -1;
 }
 
-static void ListerSelectByName(const WCHAR* pszName)
-{
-    const int i = ListerFindName(pszName);
-    if (i >= 0) { g_iListerSel = i; ListerFocusSel(); }
-}
+// 12.11: ListerSelectByName is gone — its last three callers (ZIP exit, Bksp
+// to parent, ESC without a cached listing) searched the list ListerFree had
+// just emptied; the selection now rides the scan job via EnterListerMode's
+// pszSelectLeaf. ListerReturnFromFile's cached path keeps its own
+// ListerFindName call.
 
 // rows a PgUp / PgDn moves: the visible rows minus one
 static int ListerPageRows(void)
@@ -26997,28 +27529,28 @@ static void ListerJoinPath(WCHAR* pszOut, size_t cchOut, const WCHAR* pszDir, co
 // sibling scan sorts an index array with std::sort instead.
 
 // Extension leaf for sort/compare (no leading dot). Dirs/archives → empty.
-static const WCHAR* ListerExtLeaf(const ListerEntry& e, WCHAR* buf, int cch)
+static const WCHAR* ListerExtLeaf(const WCHAR* pool, const ListerEntry& e, WCHAR* buf, int cch)
 {
     buf[0] = 0;
     if (e.isDir || e.isUp) return buf;
-    const WCHAR* name = LName(e);
+    const WCHAR* name = pool + e.nameOff;
     const WCHAR* dot = PathFindExtensionW(name);
     if (dot != nullptr && dot[0] == L'.' && dot[1] != 0)
         lstrcpynW(buf, dot + 1, cch);
     return buf;
 }
 
-static int __cdecl ListerCmp(const void* a, const void* b)
+// 12.10: the comparison takes the name pool and the sort settings as arguments, so the scan worker sorts the
+// folder off the UI thread (the qsort of up to 20000 lstrcmpiW comparisons ran inside WM_APP_LISTERSCAN).
+static int ListerCmpWith(const WCHAR* pool, const ListerEntry* ea, const ListerEntry* eb, int iSort, bool bDesc)
 {
-    const ListerEntry* ea = (const ListerEntry*)a;
-    const ListerEntry* eb = (const ListerEntry*)b;
     // ".." first, then directories, archives, files — groups ignore sort direction
     const int ra = ea->isUp ? -1 : (ea->isDir ? 0 : (ea->isZip ? 1 : 2));
     const int rb = eb->isUp ? -1 : (eb->isDir ? 0 : (eb->isZip ? 1 : 2));
     if (ra != rb) return (ra < rb) ? -1 : 1;
     if (ra < 0) return 0;
     int r = 0;
-    switch (g_iListerSort)
+    switch (iSort)
     {
     case 1: // size
         r = (ea->size < eb->size) ? -1 : (ea->size > eb->size) ? 1 : 0;
@@ -27030,7 +27562,7 @@ static int __cdecl ListerCmp(const void* a, const void* b)
     case 3: // extension
     {
         WCHAR xa[64], xb[64];
-        r = lstrcmpiW(ListerExtLeaf(*ea, xa, 64), ListerExtLeaf(*eb, xb, 64));
+        r = lstrcmpiW(ListerExtLeaf(pool, *ea, xa, 64), ListerExtLeaf(pool, *eb, xb, 64));
         break;
     }
     case 5: // attributes (DWORD value)
@@ -27039,8 +27571,13 @@ static int __cdecl ListerCmp(const void* a, const void* b)
     default: // name
         break;
     }
-    if (r == 0) r = lstrcmpiW(LName(*ea), LName(*eb));
-    return g_bListerSortDesc ? -r : r;
+    if (r == 0) r = lstrcmpiW(pool + ea->nameOff, pool + eb->nameOff);
+    return bDesc ? -r : r;
+}
+
+static int __cdecl ListerCmp(const void* a, const void* b)
+{
+    return ListerCmpWith(g_listerPool.data(), (const ListerEntry*)a, (const ListerEntry*)b, g_iListerSort, g_bListerSortDesc);
 }
 
 // Place caret + full-line selection so Highlight Current Line and the
@@ -27131,14 +27668,6 @@ static void ListerRefreshView(void)
     TabStripInvalidate();
 }
 
-static int ListerTaggedCount(void)
-{
-    int n = 0;
-    for (int i = 0; i < g_cLister; i++)
-        if (g_pLister[i].tagged) n++;
-    return n;
-}
-
 static void ListerClearTags(void)
 {
     for (int i = 0; i < g_cLister; i++)
@@ -27159,6 +27688,7 @@ static void ListerToggleTag(void)
         LvFillFromLister();
     else
         ListerFocusSel();
+    UpdateStatusBar(true);                 // 12.11: the footer counts tagged rows
     StatusFlash(bOn ? L"Lister: tagged." : L"Lister: untagged.");
 }
 
@@ -27206,6 +27736,7 @@ static void ListerTagMatching(void)
         }
     }
     ListerRefreshView();
+    UpdateStatusBar(true);                 // 12.11: the footer counts tagged rows
     WCHAR flash[320];               // 9.10: 160 could overflow — the pattern is up to 127 chars and n up to 5 digits
     wnsprintfW(flash, (int)_countof(flash), L"Lister: tagged %d matching \"%s\".", n, g_szListerTagPat);
     StatusFlash(flash);
@@ -27251,7 +27782,10 @@ static void ListerMaskCmd(void)
     ListerRescan();
     WCHAR flash[256];                                          // 9.05: 200 left 25 chars of slack for a 95-char mask
     if (g_szListerMask[0] != L'\0')
-        wnsprintfW(flash, (int)_countof(flash), L"Lister: mask %s — %d file(s) hidden. F again to change, empty = show all.", g_szListerMask, g_cListerHidden);
+        // 12.11: no hidden-count here — the mask is counted by the async scan
+        // worker (12.01), so the count was always 0 at this point. The real
+        // count arrives with the scan-done flash (WM_APP_LISTERSCAN).
+        wnsprintfW(flash, (int)_countof(flash), L"Lister: mask %s — F again to change, empty = show all.", g_szListerMask);
     else
         wnsprintfW(flash, (int)_countof(flash), L"Lister: mask cleared.");
     StatusFlash(flash);
@@ -27266,6 +27800,11 @@ static void ListerRescan(void)
 {
     if (!g_bListerMode)
         return;
+    // 12.11: the scan is async (12.01) — the selection and the tags are
+    // STASHED INTO THE JOB and restored when WM_APP_LISTERSCAN installs the
+    // new list. They used to be re-applied right after ListerLoadDir, on the
+    // list ListerFree had just emptied: every F5 silently dropped the tags,
+    // the selection and the entry-count flash.
     WCHAR szSel[MAX_PATH] = {};
     if (g_iListerSel >= 0 && g_iListerSel < g_cLister)
         lstrcpynW(szSel, LName(g_pLister[g_iListerSel]), MAX_PATH);
@@ -27275,31 +27814,7 @@ static void ListerRescan(void)
     std::sort(tags.begin(), tags.end(), ListerNameLess);
     WCHAR szDir[MAX_PATH];
     lstrcpynW(szDir, g_szListerDir, MAX_PATH);
-    ListerLoadDir(szDir);
-    if (!tags.empty())
-    {
-        // 9.09 fix (3rd pass): the previous forward merge assumed the LIST is
-        // name-ordered — it is not (ListerCmp orders group → size/date →
-        // name, and can reverse), so tags were silently dropped. Per-entry
-        // lookup is order-independent; the heterogeneous lower_bound keeps
-        // the zero-allocation goal (no std::wstring temporary per compare).
-        for (int i = 0; i < g_cLister; i++)
-        {
-            const WCHAR* psz = LName(g_pLister[i]);
-            const auto it = std::lower_bound(tags.begin(), tags.end(), psz,
-                [](const std::wstring& a, const WCHAR* b) { return lstrcmpiW(a.c_str(), b) < 0; });
-            if (it != tags.end() && lstrcmpiW(it->c_str(), psz) == 0)
-            {
-                g_pLister[i].tagged = true;
-            }
-        }
-    }
-    const int iSel = ListerFindName(szSel);
-    if (iSel >= 0) g_iListerSel = iSel;
-    ListerRefreshView();
-    WCHAR flash[96];
-    wsprintfW(flash, L"Lister: refreshed — %d entries.", g_cLister);
-    StatusFlash(flash);
+    ListerLoadDir(szDir, szSel, &tags, true);
 }
 
 static void ListerOpenSelected(void)
@@ -27384,8 +27899,8 @@ static void ListerGoParent(void)
     }
     WCHAR szLeaf[MAX_PATH];                                    // the folder we leave stays selected in the parent
     lstrcpynW(szLeaf, PathFindFileNameW(g_szListerDir), MAX_PATH);
-    EnterListerMode(szParent);
-    ListerSelectByName(szLeaf);
+    // 12.11: szLeaf rides the scan job (pszSelectLeaf) — see ZipExitToLister
+    EnterListerMode(szParent, szLeaf);
 }
 
 static void ListerReturnFromFile(void)
@@ -27430,8 +27945,9 @@ static void ListerReturnFromFile(void)
         StatusFlash(L"Back to Lister.");
         return;
     }
-    EnterListerMode(g_szListerDir);
-    ListerSelectByName(szKeep);
+    // 12.11: szKeep rides the scan job (pszSelectLeaf) — the fallback ran its
+    // ListerSelectByName on the emptied list and the selection died (12.01)
+    EnterListerMode(g_szListerDir, szKeep);
 }
 
 // Open the next (delta=+1) or previous (delta=-1) non-directory entry in the
@@ -27608,39 +28124,6 @@ static void ViewSiblingFile(int delta)
 }
 
 
-// Append one entry (name into the pool). False on out-of-memory.
-static bool ListerAdd(const WCHAR* pszName, bool bDir, bool bUp, ULONGLONG qwSize, const FILETIME& ft, DWORD dwAttr)
-{
-    if (g_cLister >= g_cListerCap)
-    {
-        const int newCap = (g_cListerCap == 0) ? 256 : g_cListerCap * 2;
-        ListerEntry* p = (ListerEntry*)realloc(g_pLister, (size_t)newCap * sizeof(ListerEntry));
-        if (p == nullptr) return false;
-        g_pLister = p;
-        g_cListerCap = newCap;
-    }
-    try
-    {
-        const size_t n = (size_t)lstrlenW(pszName) + 1;
-        const DWORD off = (DWORD)g_listerPool.size();
-        g_listerPool.insert(g_listerPool.end(), pszName, pszName + n);
-        ListerEntry& e = g_pLister[g_cLister++];
-        e.nameOff = off;
-        e.isDir = bDir;
-        e.isUp = bUp;
-        e.isZip = !bDir && ZipExtIsArchive(pszName) != 0;
-        e.tagged = false;
-        e.attr = dwAttr;
-        e.size = qwSize;
-        e.ft = ft;
-    }
-    catch (...)
-    {
-        return false;
-    }
-    return true;
-}
-
 // Read + sort the folder (szDir is already normalized). Leaves the viewer in Lister state; the
 // caller repaints with ListerRefreshView.
 static unsigned __stdcall ListerScanThread(void* pv)
@@ -27673,7 +28156,11 @@ static unsigned __stdcall ListerScanThread(void* pv)
         WCHAR szMask[MAX_PATH + 4];
         ListerJoinPath(szMask, MAX_PATH + 4, job->szDir, L"*");
         WIN32_FIND_DATAW fd = {};
-        HANDLE hFind = FindFirstFileW(szMask, &fd);
+        // 12.10: FindExInfoBasic (1) skips the 8.3 short-name lookup and LARGE_FETCH (2) reads big buffers
+        // (Win7+; Vista answers ERROR_INVALID_PARAMETER and gets the plain call).
+        HANDLE hFind = FindFirstFileExW(szMask, (FINDEX_INFO_LEVELS)1, &fd, FindExSearchNameMatch, nullptr, 2);
+        if (hFind == INVALID_HANDLE_VALUE && GetLastError() == ERROR_INVALID_PARAMETER)
+            hFind = FindFirstFileW(szMask, &fd);
         if (hFind != INVALID_HANDLE_VALUE)
         {
             do
@@ -27696,18 +28183,30 @@ static unsigned __stdcall ListerScanThread(void* pv)
             } while (FindNextFileW(hFind, &fd));
             FindClose(hFind);
         }
+        if (job->ents.size() > 1)
+        {
+            const WCHAR* const pPool = job->pool.data();
+            const int iSort = job->iSort;
+            const bool bDesc = job->bDesc;
+            std::sort(job->ents.begin(), job->ents.end(), [pPool, iSort, bDesc](const ListerEntry& a, const ListerEntry& b)
+            {
+                return ListerCmpWith(pPool, &a, &b, iSort, bDesc) < 0;
+            });
+        }
     } catch (...) {
         job->ents.clear();
         job->pool.clear();
     }
-    if (hWndMain != nullptr)
-        PostMessageW(hWndMain, WM_APP_LISTERSCAN, 0, (LPARAM)job);
-    else
+    // 12.12: check the post like every other cross-thread hand-off — on
+    // failure (queue full; app exiting without pumping) the job is ours to
+    // free, and the UI would otherwise sit on the empty list with the
+    // "reading directory..." flash until the next scan.
+    if (hWndMain == nullptr || !PostMessageW(hWndMain, WM_APP_LISTERSCAN, 0, (LPARAM)job))
         delete job;
     return 0;
 }
 
-static void ListerLoadDir(const WCHAR* pszDir)
+static void ListerLoadDir(const WCHAR* pszDir, const WCHAR* pszSelKeep, const std::vector<std::wstring>* pTagsKeep, bool bRescan)
 {
     ListerFree();
     lstrcpynW(g_szListerDir, pszDir, MAX_PATH);
@@ -27737,8 +28236,16 @@ static void ListerLoadDir(const WCHAR* pszDir)
     lstrcpynW(job->szDir, pszDir, MAX_PATH);
     lstrcpynW(job->szMask, g_szListerMask, 96);
     job->cHidden = 0;
+    job->iSort = g_iListerSort;
+    job->bDesc = g_bListerSortDesc;
+    // 12.11: selection / tagged names to restore on WM_APP_LISTERSCAN
+    if (pszSelKeep != nullptr && pszSelKeep[0] != L'\0')
+        lstrcpynW(job->szSel, pszSelKeep, MAX_PATH);
+    if (pTagsKeep != nullptr)
+        job->tags = *pTagsKeep;
+    job->bRescan = bRescan;
     job->seq = InterlockedIncrement(&g_listerScanSeq);
-    g_bListerScanning = true;
+    // 12.12: g_bListerScanning was write-only dead — removed with its decl
     StatusFlash(L"Lister: reading directory...");
     const uintptr_t h = _beginthreadex(nullptr, 0, ListerScanThread, job, 0, nullptr);
     if (h == 0)
@@ -27763,7 +28270,7 @@ static void ListerLoadDir(const WCHAR* pszDir)
 // Directories always use a fixed dummy name so SHGFI_USEFILEATTRIBUTES returns
 // the real folder icon (passing "C:\foo" or "." can yield a drive/special icon).
 enum { kIconCacheN = 96 };
-static struct { WCHAR ext[16]; int idx; } s_iconCache[kIconCacheN];
+static struct { DWORD h; WCHAR ext[16]; int idx; } s_iconCache[kIconCacheN];
 static int s_iconCacheN = 0;
 static int s_iconDir = -1;
 
@@ -27791,10 +28298,19 @@ static int LvIconIndex(LPCWSTR pszPath, bool bDir)
         lstrcpynW(key, dot, 16);
     else
         lstrcpynW(key, L".", 16);   // no extension
+    const DWORD hKey = IconKeyHash(key);
     for (int i = 0; i < s_iconCacheN; i++)
     {
-        if (lstrcmpiW(s_iconCache[i].ext, key) == 0)
+        if (s_iconCache[i].h == hKey && lstrcmpiW(s_iconCache[i].ext, key) == 0)
             return s_iconCache[i].idx;
+    }
+    if (s_bIconWarm && key[1] != 0)
+    {
+        // 12.10: prewarm still running: generic icon now (key "." = no extension = the generic itself, so no
+        // recursion), the real one after WM_APP_ICONPREWARM repaints.
+        if (GetTickCount() - s_tIconWarm < 1500u)
+            return LvIconIndex(L"x", false);
+        s_bIconWarm = false;
     }
     WCHAR probe[32];
     if (key[0] == L'.' && key[1] != 0)
@@ -27811,6 +28327,7 @@ static int LvIconIndex(LPCWSTR pszPath, bool bDir)
     const int idx = (int)sfi.iIcon;
     if (s_iconCacheN < kIconCacheN)
     {
+        s_iconCache[s_iconCacheN].h = hKey;
         lstrcpynW(s_iconCache[s_iconCacheN].ext, key, 16);
         s_iconCache[s_iconCacheN].idx = idx;
         s_iconCacheN++;
@@ -27862,15 +28379,9 @@ static void LvEnsure(void)
     ShowWindow(g_hLv, SW_HIDE);
 }
 
-static void LvDestroy(void)
-{
-    if (g_hLv != nullptr)
-    {
-        DestroyWindow(g_hLv);
-        g_hLv = nullptr;
-    }
-    g_hLvSys = nullptr;   // system list — not ours
-}
+// 12.12: LvDestroy is gone — its only caller (the Find-in-Files dialog's
+// WM_DESTROY) was destroying the FRAME's Lister/ZIP ListView with it. The
+// frame's ListView dies with its parent window at exit.
 
 static void LvShow(bool bShow, bool bZip)
 {
@@ -27915,6 +28426,22 @@ static void LvFillFromZip(void)
         return;
     const unsigned nAll = ZipCount(g_pZip);
     const int n = (int)((nAll > kZipListMax) ? (unsigned)kZipListMax : nAll);
+    // 12.12: build the row snapshot once per fill (see ZipRowSnap) — the
+    // GETDISPINFO handler and the width measure read it instead of walking
+    // the central directory per cell.
+    g_zipSnap.clear();
+    g_zipSnapNames.clear();
+    g_zipSnap.resize((size_t)n);
+    g_zipSnapNames.resize((size_t)n * 261);        // worst case 260 + NUL per member
+    for (int i = 0; i < n; i++)
+    {
+        ZipRowSnap& rs = g_zipSnap[(size_t)i];
+        char nameA[260] = {};
+        ZipEntryStat(g_pZip, (unsigned)i, nameA, (unsigned)sizeof(nameA), &rs.isDir, &rs.size, &rs.ft);
+        WCHAR* pSlot = g_zipSnapNames.data() + (size_t)i * 261;
+        ZipUtf8ToWide(nameA, pSlot, 260);          // 12.10: strict UTF-8, ANSI fallback (the loose call showed legacy member names as U+FFFD)
+        rs.nameOff = (unsigned)((size_t)i * 261);
+    }
     SendMessageW(g_hLv, WM_SETREDRAW, FALSE, 0);
     ListView_SetItemCountEx(g_hLv, n, LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
     SendMessageW(g_hLv, WM_SETREDRAW, TRUE, 0);
@@ -27942,20 +28469,37 @@ static void LvGetDispInfo(NMLVDISPINFOW* pInfo)
         const int n = (int)((nAll > kZipListMax) ? (unsigned)kZipListMax : nAll);
         if (i >= n)
             return;
-        char nameA[260] = {};
+        // 12.12: the per-cell central-directory re-parse is gone — read the
+        // snapshot LvFillFromZip built. The direct parse stays as the
+        // fallback for a paint that arrives before the first fill.
+        const WCHAR* nameW = nullptr;
+        WCHAR nameWLocal[260] = {};
         int isDir = 0;
         ULONGLONG sz = 0;
         FILETIME ft = {};
-        ZipEntryStat(g_pZip, (unsigned)i, nameA, (unsigned)sizeof(nameA), &isDir, &sz, &ft);
-        WCHAR nameW[260] = {};
-        MultiByteToWideChar(CP_UTF8, 0, nameA, -1, nameW, 260);
+        if (i < (int)g_zipSnap.size())
+        {
+            const ZipRowSnap& rs = g_zipSnap[(size_t)i];
+            nameW = g_zipSnapNames.data() + rs.nameOff;
+            isDir = rs.isDir;
+            sz = rs.size;
+            ft = rs.ft;
+        }
+        else
+        {
+            char nameA[260] = {};
+            ZipEntryStat(g_pZip, (unsigned)i, nameA, (unsigned)sizeof(nameA), &isDir, &sz, &ft);
+            ZipUtf8ToWide(nameA, nameWLocal, 260);
+            nameW = nameWLocal;
+        }
         if (pInfo->item.mask & LVIF_IMAGE)
         {
             pInfo->item.iImage = LvIconIndex(nameW, isDir != 0);
         }
         if (pInfo->item.mask & LVIF_TEXT)
         {
-            WCHAR buf[260] = {};
+            WCHAR buf[260];
+            buf[0] = 0;
             if (col == LV_COL_NAME)
                 lstrcpynW(buf, nameW, 260);
             else if (col == LV_COL_EXT)
@@ -28007,7 +28551,8 @@ static void LvGetDispInfo(NMLVDISPINFOW* pInfo)
     }
     if (pInfo->item.mask & LVIF_TEXT)
     {
-        WCHAR buf[MAX_PATH + 4] = {};
+        WCHAR buf[MAX_PATH + 4];
+        buf[0] = 0;                             // 12.10: no 528-byte memset per cell (every branch terminates what it writes)
         if (col == LV_COL_NAME)
         {
             if (e.tagged && !e.isUp)
@@ -28098,6 +28643,8 @@ static void LvIconPrewarmStart(void)
     IconPrewarmJob* job = new (std::nothrow) IconPrewarmJob();
     if (job == nullptr) return;
     job->seq = InterlockedIncrement(&g_iconPrewarmSeq);
+    s_bIconWarm = false;
+    DWORD aHash[64];                    // 12.10: hashes of the keys collected so far (no lstrcmpiW per entry)
     // Collect unique extensions from current list
     if (g_bLvZip && g_pZip != nullptr)
     {
@@ -28110,15 +28657,16 @@ static void LvIconPrewarmStart(void)
             ZipEntryStat(g_pZip, (unsigned)i, nameA, (unsigned)sizeof(nameA), &isDir, nullptr, nullptr);
             if (isDir) continue;
             WCHAR nameW[260] = {};
-            MultiByteToWideChar(CP_UTF8, 0, nameA, -1, nameW, 260);
+            ZipUtf8ToWide(nameA, nameW, 260);   // 12.10: strict UTF-8, ANSI fallback (the loose call showed legacy member names as U+FFFD)
             const WCHAR* dot = PathFindExtensionW(nameW);
             if (!dot || !dot[0]) continue;
             WCHAR key[16] = {};
             lstrcpynW(key, dot, 16);
+            const DWORD hk = IconKeyHash(key);
             bool found = false;
             for (size_t k = 0; k < job->keys.size(); k++)
-                if (lstrcmpiW(job->keys[k].c_str(), key) == 0) { found = true; break; }
-            if (!found) job->keys.push_back(key);
+                if (aHash[k] == hk) { found = true; break; }
+            if (!found) { aHash[job->keys.size()] = hk; job->keys.push_back(key); }
         }
     }
     else if (g_pLister != nullptr)
@@ -28132,16 +28680,22 @@ static void LvIconPrewarmStart(void)
             if (!dot || !dot[0]) continue;
             WCHAR key[16] = {};
             lstrcpynW(key, dot, 16);
+            const DWORD hk = IconKeyHash(key);
             bool found = false;
             for (size_t k = 0; k < job->keys.size(); k++)
-                if (lstrcmpiW(job->keys[k].c_str(), key) == 0) { found = true; break; }
-            if (!found) job->keys.push_back(key);
+                if (aHash[k] == hk) { found = true; break; }
+            if (!found) { aHash[job->keys.size()] = hk; job->keys.push_back(key); }
         }
     }
     if (job->keys.empty()) { delete job; return; }
     const uintptr_t th = _beginthreadex(nullptr, 0, IconPrewarmThread, job, 0, nullptr);
     if (th == 0) delete job;
-    else CloseHandle((HANDLE)th);
+    else
+    {
+        s_tIconWarm = GetTickCount();
+        s_bIconWarm = true;             // 12.10: unknown extensions show the generic icon until the worker posts
+        CloseHandle((HANDLE)th);
+    }
 }
 
 // 11.07: apply stored widths, or measure content against the client area.
@@ -28185,6 +28739,9 @@ static void LvApplyColWidths(bool bFromContent)
         const int need = sz.cx + pad;
         if (need > maxW[col]) maxW[col] = need;
     };
+    widen(LV_COL_DATE, L"00/00/0000", 12);      // 12.10: constants measured once, not once per sampled row
+    widen(LV_COL_TIME, L"00:00", 12);
+    widen(LV_COL_ATTR, L"rhsa", 12);
     if (!g_bLvZip && g_pLister != nullptr)
     {
         const int nSample = (g_cLister > 200) ? 200 : g_cLister;
@@ -28204,9 +28761,6 @@ static void LvApplyColWidths(bool bFromContent)
                 FormatU64Locale(buf, 48, e.size);
                 widen(LV_COL_SIZE, buf, 12);
             }
-            widen(LV_COL_DATE, L"00/00/0000", 12);
-            widen(LV_COL_TIME, L"00:00", 12);
-            widen(LV_COL_ATTR, L"rhsa", 12);
         }
     }
     else if (g_bLvZip && g_pZip != nullptr)
@@ -28214,14 +28768,25 @@ static void LvApplyColWidths(bool bFromContent)
         const unsigned nAll = ZipCount(g_pZip);
         const int n = (int)((nAll > kZipListMax) ? (unsigned)kZipListMax : nAll);
         const int nSample = (n > 200) ? 200 : n;
-        WCHAR nameW[260], buf[48];
-        char nameA[260];
+        const bool bSnap = (int)g_zipSnap.size() >= nSample;   // 12.12: measure the snapshot, not the central directory
+        WCHAR buf[48];
         for (int i = 0; i < nSample; i++)
         {
             int isDir = 0; ULONGLONG fsz = 0;
-            nameA[0] = 0;
-            ZipEntryStat(g_pZip, (unsigned)i, nameA, (unsigned)sizeof(nameA), &isDir, &fsz, nullptr);
-            MultiByteToWideChar(CP_UTF8, 0, nameA, -1, nameW, 260);
+            WCHAR nameW[260] = {};
+            if (bSnap)
+            {
+                const ZipRowSnap& rs = g_zipSnap[(size_t)i];
+                isDir = rs.isDir;
+                fsz = rs.size;
+                lstrcpynW(nameW, g_zipSnapNames.data() + rs.nameOff, 260);
+            }
+            else
+            {
+                char nameA[260] = {};
+                ZipEntryStat(g_pZip, (unsigned)i, nameA, (unsigned)sizeof(nameA), &isDir, &fsz, nullptr);
+                ZipUtf8ToWide(nameA, nameW, 260);   // 12.10: strict UTF-8, ANSI fallback (the loose call showed legacy member names as U+FFFD)
+            }
             widen(LV_COL_NAME, nameW, iconPad);
             if (isDir) widen(LV_COL_EXT, L"<DIR>", 12);
             else {
@@ -28229,8 +28794,6 @@ static void LvApplyColWidths(bool bFromContent)
                 if (dot && dot[0] == L'.') widen(LV_COL_EXT, dot + 1, 12);
             }
             if (!isDir) { FormatU64Locale(buf, 48, fsz); widen(LV_COL_SIZE, buf, 12); }
-            widen(LV_COL_DATE, L"00/00/0000", 12);
-            widen(LV_COL_TIME, L"00:00", 12);
         }
     }
     SelectObject(hdc, hOld);
@@ -28256,11 +28819,13 @@ static void LvApplyColWidths(bool bFromContent)
     if (nameW < 80) nameW = 80;
     maxW[0] = nameW;
 
+    SendMessageW(g_hLv, WM_SETREDRAW, FALSE, 0);        // 12.10: six width changes, one repaint
     for (int c = 0; c < LV_COL_COUNT; c++)
     {
         g_lvColW[c] = maxW[c];
         ListView_SetColumnWidth(g_hLv, c, maxW[c]);
     }
+    SendMessageW(g_hLv, WM_SETREDRAW, TRUE, 0);
 }
 
 static void LvSaveColWidths(void)
@@ -28426,7 +28991,7 @@ static void LvSyncSel(void)
     ListView_EnsureVisible(g_hLv, i, FALSE);
 }
 
-void EnterListerMode(const WCHAR* pszDir)
+void EnterListerMode(const WCHAR* pszDir, const WCHAR* pszSelectLeaf)
 {
     WCHAR szDir[MAX_PATH] = {};
     if (pszDir != nullptr && pszDir[0] != L'\0')
@@ -28456,12 +29021,21 @@ void EnterListerMode(const WCHAR* pszDir)
         szDir[--n] = L'\0';
 
     WCHAR szKeep[MAX_PATH] = {};                               // same folder again: keep the selected entry
-    if (lstrcmpiW(szDir, g_szListerDir) == 0 && g_iListerSel > 0 && g_iListerSel < g_cLister)
+    if (pszSelectLeaf != nullptr && pszSelectLeaf[0] != L'\0')
+    {
+        // 12.11: an explicit entry to select once the scan lands (Bksp to the
+        // parent, ESC out of a ZIP, ESC back with no cached listing). It used
+        // to be ListerFindName'd right after ListerLoadDir — on the list
+        // ListerFree had just emptied — so the selection silently died.
+        lstrcpynW(szKeep, pszSelectLeaf, MAX_PATH);
+    }
+    else if (lstrcmpiW(szDir, g_szListerDir) == 0 && g_iListerSel > 0 && g_iListerSel < g_cLister)
         lstrcpynW(szKeep, LName(g_pLister[g_iListerSel]), MAX_PATH);
 
-    ListerLoadDir(szDir);
-    const int i = ListerFindName(szKeep);
-    if (i >= 0) g_iListerSel = i;
+    // 12.11: szKeep rides in the scan job — the list it used to be searched
+    // in was emptied by ListerFree (the scan is async since 12.01), so the
+    // ListerFindName below ran on an empty list and never fired.
+    ListerLoadDir(szDir, szKeep, nullptr, false);
     ListerRefreshView();
     StatusFlash(L"Lister — Enter opens, Bksp = parent, F6/F7/F8 sort Name/Size/Date, F5 refresh, Ins tag, / tag regex. Viewer: Space/Bksp = next file.");
 }

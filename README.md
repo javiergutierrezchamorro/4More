@@ -1,6 +1,6 @@
 # 4More
 
-**The lightweight, high-speed, read-only file viewer for Windows.** (v12.01)
+**The lightweight, high-speed, read-only file viewer for Windows.** (v12.11)
 
 Open any file — from a 100-byte note to a multi-hundred-gigabyte log — instantly, with almost no memory, zero freezes, and zero dependencies.  
 4More is a pure Win32 viewer: one small executable, no MFC, no .NET, no runtime redistributables. It shows text in every common encoding and classic hexadecimal dumps, keeps memory strictly bounded, and never blocks the UI while reading.
@@ -18,6 +18,25 @@ dir | 4More               view a command’s output (stdin)
 4More customers.dbf       open a dBase table
 4More archive.tar.gz      list archive members (like ZIP)
 ```
+
+---
+
+## What's new in 12.12
+
+- **The CSV active-column band is real.** It was painted under the opaque row fill and never showed; it now colors the row background (selection span excluded) with the edge lines on top of the glyphs, and its pen is cached.
+- **Faster where it counts.** The ZIP list builds one row snapshot per fill instead of re-parsing the central directory for every cell of every repaint; the deco/CSV painter clamps to the visible window like the tab path; the whole-file find decodes into one grow-only buffer instead of one heap block per chunk; the caret follows font-size changes.
+- **Full-tree audit (every function, both translation units, resources).** Fixed: a double-free on exit when a ZIP extract finished during teardown, a leaked scan job when the done-post fails, the Find-in-Files window destroying the Lister/ZIP ListView on close, Enter-in-results restarting the search instead of opening the hit, hit-table/list desync past the 512-hit cap, nested archive lists rendering as one text line, empty gzips rejected, >8 GiB tar members parsed as garbage, the tray fallback icon misuse, and the Freeze-columns limit drift.
+- **Dead code out.** `LvDestroy` and `g_bListerScanning` (write-only) are gone; the dead-code sweep now runs a lexer-faithful cross-reference (the old comment-stripper swallowed ~1000 lines of real code between a `/*` inside a line comment and the next `*/`).
+- **Keys and limits consistent.** Shift+F3 = Find Previous as the menu announces; Freeze columns capped at 200 everywhere.
+
+## What's new in 12.11
+
+- **F5 keeps its old promises again.** The async Lister scan (12.01) had broken the rescan's guarantees: the selection, the tagged rows and the "refreshed — N entries" status message were re-applied right after `ListerLoadDir` — on the list it had just emptied — so every F5 silently dropped them. The selection and the tags now ride in the scan job and are restored the moment the scan lands. The same-folder selection keep (`EnterListerMode`) works again for the same reason.
+- **Selection restore, everywhere.** Three more paths had lost the same race against the async scan: ESC out of an archive never re-selected the `.zip` row, Backspace to the parent never re-selected the folder you left, and ESC back without a cached listing never re-selected the file you were viewing. All three ride the scan job now.
+- **Old Lister keys back on the ListView.** `*` (refresh), `T` (tag) and `U` (clear tags) stopped answering when the ListView took the focus (11.07) — their handlers lived in the hidden text view. They answer again.
+- **V-style status footer restored.** The Lister line shows the selection, the tagged count, files/dirs and the folder total as a human size plus the drive's free/total space (the 11.06 footer claim below, which had silently disappeared with the ListView); the archive list shows the member counts. Totals are computed once per scan and the drive sizes are cached per directory.
+- **Smaller binary, faster cold start.** Release builds strip the symbol/string tables (`-Wl,-s`): the x64 exe goes from 1.60 MB to 0.76 MB with byte-identical code, SEH unwind tables (`.pdata`/`.xdata`) and imports — less to map at process start, no behavior change. (MSVC release builds carry no symbol tables to strip; if you UPX-pack, the packer's decompression step trades a little startup latency for size.)
+- **Startup / first-paint re-audit.** Verified that the first frame is still drawn before any heavy work: the Lister scan runs on a worker thread and is posted past the first paint, file loads are async, the theme is applied before `ShowWindow`, the background is never double-erased, and the shell icon warm-up runs in parallel. No synchronous file I/O or directory enumeration remains before the first frame.
 
 ---
 
@@ -144,7 +163,8 @@ Memory tracks the current page (plus line index and GDI). Out-of-memory is repor
 | `Ctrl+PgDn` / `PgUp` | Next / previous page |
 | `F5` | Refresh |
 | `F6` / `F7` / `F8` | Lister sort **or** table sort / filter / clear |
-| `Ctrl+T` | Tail |
+| `*` / `T` / `U` / `Ins` / `F` / `/` | Lister: refresh / tag / clear tags / tag row / mask / tag by regex |
+| `Alt+T` | Tail |
 | `Ctrl+E` | Export |
 | `Space` / `Backspace` | Next / previous sibling; inside archive: next / prev member |
 | `Esc` | Cancel; archive member → list; list → Lister |
@@ -158,13 +178,34 @@ Sources: `4More.cpp`, `4More.h`, `4MoreZip.cpp` / `4MoreZip.h`, `miniz_build.c` 
 **Visual Studio (MSVC, C++20)**  
 Win32 project, platforms Win32 / x64 / ARM64. *Generate Manifest = No* so the `.rc` manifest is used. Static CRT, `/utf-8`, `_WIN32_WINNT=0x0600`.
 
-**MinGW-w64**
+**MinGW-w64 (GCC 14+, Windows x64)**
 
 ```bash
 windres 4More.rc rsrc.o
 g++ -O2 -std=c++20 -municode -mwindows -D_WIN32_WINNT=0x0600 \
-    4More.cpp 4MoreZip.cpp miniz_build.c rsrc.o -o 4More.exe
+    4More.cpp 4MoreZip.cpp miniz_build.c rsrc.o -o 4More.exe \
+    -lcomctl32 -lcomdlg32 -lshlwapi -lshell32 -lole32 -ladvapi32 -lbcrypt -luuid \
+    -Wl,-s
 ```
+
+Notes: GCC ignores MSVC's `#pragma comment(lib, ...)`, so the libraries must be
+named on the command line (`miniz_build.c` is compiled as C++ by `g++`; its
+`mz4_zip_dos_time` is wrapped in `extern "C"` so the name still matches).
+`-Wl,-s` strips the release symbol tables: ~53% smaller exe, identical code,
+imports and SEH tables (verified on x64 and ARM64 with `objdump`); drop it if
+you need the symbol table for debugging. `-Wl,--gc-sections` is NOT
+recommended here: `-fdata-sections` re-homes the large zero-initialized
+buffers from `.bss` (not stored in the file) into `.data` (stored), which
+made the exe larger, not smaller.
+The 32-bit build needs `-msse2` too (MSVC's Win32 target enables SSE2 by
+default, GCC i686 does not). GCC cannot compile MSVC's `__try`/`__except`
+SEH jackets: the source maps them onto plain branches for non-MSVC
+toolchains (a mapped-view fault there aborts the process instead of being
+caught — MSVC and clang-cl keep the real jackets).
+
+**llvm-mingw (clang, ARM64)** — same command with `aarch64-w64-mingw32-clang++`
+(and its `windres`); the ARM64 paths use `<arm_neon.h>`, `<arm_acle.h>` and a
+`target("crc")` attribute so the hardware CRC-32 scan compiles there.
 
 ---
 

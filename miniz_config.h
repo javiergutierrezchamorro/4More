@@ -9,7 +9,8 @@
  *
  * --- Feature strip (must keep tinfl + mz_zip_reader_*) ---
  *   MINIZ_NO_STDIO                  no fopen/fread helpers
- *   MINIZ_NO_TIME                   no time()/localtime (read path OK)
+ *   MINIZ_NO_TIME                   no time()/mktime in the reader: ZIP dates are read raw
+ *                                   through mz4_zip_dos_time() (miniz_build.c)
  *   MINIZ_NO_DEFLATE_APIS           no tdefl / compress / PNG writer path
  *   MINIZ_NO_ARCHIVE_WRITING_APIS   no mz_zip_writer_*
  *   MINIZ_NO_ZLIB_APIS              no compress()/uncompress() wrappers

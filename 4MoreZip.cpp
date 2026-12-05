@@ -3,7 +3,11 @@
 // 9.19: ZIP + TAR (512-byte headers) + gzip via tinfl. Same Zip* API so the
 // viewer’s list / extract path is reused unchanged.
 // 10.05: simplify archive ext tests; TAR isDir without strlen.
-// 10.01: gzip inflate retries with trailer if needed; fast zero-block check.
+// 10.01: fast zero-block check.
+// 12.10: gzip inflate is capped WHILE it runs (no gzip-bomb allocation); ZIP member
+//        dates come from the central directory again (MINIZ_NO_TIME had left the
+//        Lister's Date/Time columns blank for every ZIP row); TAR: GNU ././@LongLink
+//        and pax path headers name the next entry instead of listing as files.
 #include "miniz_config.h"
 #include "miniz.h"
 
@@ -13,6 +17,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <new>
+
+// miniz_build.c: raw DOS time/date of one central-directory entry (no mktime, no time_t).
+extern "C" int mz4_zip_dos_time(mz_zip_archive* pZip, mz_uint file_index, mz_uint* pTime, mz_uint* pDate);
 
 enum { ZIP_KIND_ZIP = 0, ZIP_KIND_TAR = 1, ZIP_KIND_GZ = 2 };
 enum { kArcMemMax = 256u * 1024u * 1024u };
@@ -196,42 +203,60 @@ static BYTE* GzInflate(const BYTE* src, size_t srcLen, size_t* pOutLen, const ch
         if (pErr) *pErr = "not a gzip stream";
         return NULL;
     }
-    // Prefer body without the 8-byte CRC32+ISIZE trailer; if that fails
-    // (truncated gzip / exotic stream), retry with the full remainder.
-    size_t deflateLen = srcLen - body;
-    const size_t deflateLenFull = deflateLen;
-    if (deflateLen > 8) deflateLen -= 8;
-
-    size_t outLen = 0;
-    void* out = tinfl_decompress_mem_to_heap(src + body, deflateLen, &outLen,
-        TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
-    if ((out == NULL || outLen == 0) && deflateLenFull != deflateLen)
+    // Bounded inflate. tinfl_decompress_mem_to_heap has no output cap: a few KB of
+    // "gzip bomb" made it allocate gigabytes before any later clip could apply. Here the
+    // buffer doubles up to kArcMemMax and the stream is simply cut there. The 8-byte
+    // CRC32+ISIZE trailer is left unread: tinfl stops at the final deflate block.
+    size_t cap = srcLen - body;
+    cap = (cap < (size_t)kArcMemMax / 8u) ? cap * 8u : (size_t)kArcMemMax;
+    if (cap < 65536u) cap = 65536u;
+    BYTE* out = (BYTE*)malloc(cap);
+    if (out == NULL)
     {
-        if (out) { mz_free(out); out = NULL; }
-        outLen = 0;
-        out = tinfl_decompress_mem_to_heap(src + body, deflateLenFull, &outLen,
-            TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
-    }
-    if (out == NULL || outLen == 0)
-    {
-        if (pErr) *pErr = "gzip inflate failed";
-        if (out) mz_free(out);
+        if (pErr) *pErr = "out of memory";
         return NULL;
     }
-    // Cap logical size at kArcMemMax. tinfl allocates via malloc (same as
-    // MZ_MALLOC), so realloc can shrink in place — no second peak allocation
-    // and no full-buffer memcpy of the clipped region.
-    if (outLen > kArcMemMax)
+    tinfl_decompressor dec;
+    tinfl_init(&dec);
+    size_t inPos = body, outPos = 0;
+    tinfl_status st;
+    bool bOom = false;
+    for (;;)
     {
-        void* shrunk = realloc(out, kArcMemMax);
+        size_t inN = srcLen - inPos, outN = cap - outPos;
+        st = tinfl_decompress(&dec, src + inPos, &inN, out, out + outPos, &outN, TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+        inPos += inN;
+        outPos += outN;
+        if (st != TINFL_STATUS_HAS_MORE_OUTPUT || cap >= (size_t)kArcMemMax)
+            break;
+        const size_t ncap = (cap > (size_t)kArcMemMax / 2u) ? (size_t)kArcMemMax : cap * 2u;
+        BYTE* neu = (BYTE*)realloc(out, ncap);
+        if (neu == NULL)
+        {
+            bOom = true;
+            break;
+        }
+        out = neu;
+        cap = ncap;
+    }
+    // DONE = whole stream; HAS_MORE_OUTPUT at the cap = stream cut at kArcMemMax (callers
+    // compare sizes and never read past outLen).
+    // 12.12: outPos == 0 is a VALID result (a gzip of an empty payload); it
+    // used to reject such archives as "gzip inflate failed".
+    if (bOom || (st != TINFL_STATUS_DONE && st != TINFL_STATUS_HAS_MORE_OUTPUT))
+    {
+        if (pErr) *pErr = bOom ? "out of memory" : "gzip inflate failed";
+        free(out);
+        return NULL;
+    }
+    if (cap - outPos > (cap >> 3))
+    {
+        BYTE* shrunk = (BYTE*)realloc(out, outPos);
         if (shrunk != NULL)
             out = shrunk;
-        // If realloc fails, keep the large block but still report the cap:
-        // callers never read past outLen.
-        outLen = kArcMemMax;
     }
-    if (pOutLen) *pOutLen = outLen;
-    return (BYTE*)out;
+    if (pOutLen) *pOutLen = outPos;
+    return out;
 }
 
 /* ---------- TAR ---------- */
@@ -241,6 +266,15 @@ static ULONGLONG TarParseOctal(const char* p, int n)
     ULONGLONG v = 0;
     int i = 0;
     while (i < n && p[i] == ' ') i++;          // leading pad spaces
+    // 12.12: GNU base-256 size (bit 0x80 on the first byte, big-endian) —
+    // sizes > 8 GiB. Without it the member parsed as 0 and its data bytes
+    // were read as tar headers.
+    if (n > 0 && (p[0] & 0x80) != 0)
+    {
+        for (int j = 1; j < n && p[j] != 0; j++)
+            v = (v << 8) | (ULONGLONG)(unsigned char)p[j];
+        return v;
+    }
     for (; i < n; i++)
     {
         const char c = p[i];
@@ -295,10 +329,53 @@ static int TarParse(ZipArc* z, const char** pErr)
     TarEnt* ent = NULL;
     unsigned n = 0, cap = 0;
     size_t off = 0;
+    char longName[sizeof(ent->name)];   // GNU ././@LongLink / pax "path=": names the NEXT header
+    bool bLong = false;
     while (off + 512 <= z->cbMem)
     {
         const BYTE* h = z->pMem + off;
         if (TarIsZeroBlock(h)) break;
+        const char tf = (char)h[156];
+        const ULONGLONG qwSize = TarParseOctal((const char*)h + 124, 12);
+        const ULONGLONG blocks = (qwSize + 511ull) / 512ull;
+        const size_t dOff = off + 512;
+        const size_t avail = z->cbMem - dOff;
+        if (tf == 'L' || tf == 'x' || tf == 'g' || tf == 'K')
+        {
+            // Metadata headers are not files. Their data names the next entry.
+            const char* d = (const char*)z->pMem + dOff;
+            const size_t dl = (qwSize < (ULONGLONG)avail) ? (size_t)qwSize : avail;
+            if (tf == 'L')
+            {
+                size_t k = 0;
+                while (k < dl && k < sizeof(longName) - 1 && d[k]) k++;
+                memcpy(longName, d, k);
+                longName[k] = 0;
+                bLong = (k > 0);
+            }
+            else if (tf == 'x')
+            {
+                for (size_t q = 0; q < dl; )
+                {
+                    size_t rl = 0, k = q;
+                    while (k < dl && k - q < 10 && d[k] >= '0' && d[k] <= '9') rl = rl * 10 + (size_t)(d[k++] - '0');
+                    if (k >= dl || d[k] != ' ' || rl <= k - q + 1 || rl > dl - q) break;
+                    const size_t v = k + 1, ve = q + rl - 1;    // value text = d[v .. ve) ("len key=value\n")
+                    if (ve - v > 5 && memcmp(d + v, "path=", 5) == 0)
+                    {
+                        size_t m = ve - v - 5;
+                        if (m > sizeof(longName) - 1) m = sizeof(longName) - 1;
+                        memcpy(longName, d + v + 5, m);
+                        longName[m] = 0;
+                        bLong = true;
+                    }
+                    q += rl;
+                }
+            }
+            if (blocks * 512ull > (ULONGLONG)avail) break;
+            off = dOff + (size_t)(blocks * 512ull);
+            continue;
+        }
         if (n >= 200000u) break;
         if (n == cap)
         {
@@ -315,31 +392,31 @@ static int TarParse(ZipArc* z, const char** pErr)
         }
         TarEnt* e = &ent[n];
         memset(e, 0, sizeof(*e));
-
-        char name[256];
-        memcpy(name, h, 100);
-        name[100] = 0;
-        if (off + 500 <= z->cbMem && memcmp(h + 257, "ustar", 5) == 0)
+        if (bLong)
         {
-            char prefix[156];
-            memcpy(prefix, h + 345, 155);
-            prefix[155] = 0;
-            if (prefix[0] != 0)
+            memcpy(e->name, longName, strlen(longName) + 1);
+            bLong = false;
+        }
+        else
+        {
+            memcpy(e->name, h, 100);                // e->name[100..] stays 0 (memset above)
+            // POSIX ustar only ("ustar\0"): in the old GNU format ("ustar  ") offset 345 holds atime.
+            if (memcmp(h + 257, "ustar", 6) == 0 && h[345] != 0)
             {
-                const size_t lp = strlen(prefix), ln = strlen(name);
-                if (lp + 1 + ln < sizeof(name))
+                char prefix[156];
+                memcpy(prefix, h + 345, 155);
+                prefix[155] = 0;
+                const size_t lp = strlen(prefix), ln = strlen(e->name);
+                if (lp + 1 + ln < sizeof(e->name))
                 {
-                    memmove(name + lp + 1, name, ln + 1);
-                    memcpy(name, prefix, lp);
-                    name[lp] = '/';
+                    memmove(e->name + lp + 1, e->name, ln + 1);
+                    memcpy(e->name, prefix, lp);
+                    e->name[lp] = '/';
                 }
             }
         }
-        memcpy(e->name, name, sizeof(e->name));
-        e->name[sizeof(e->name) - 1] = 0;
-        e->size = TarParseOctal((const char*)h + 124, 12);
+        e->size = qwSize;
         {
-            const char tf = (char)h[156];
             int isDir = (tf == '5');
             if (!isDir)
             {
@@ -353,21 +430,15 @@ static int TarParse(ZipArc* z, const char** pErr)
             }
             e->isDir = isDir;
         }
-        e->ofs = (ULONGLONG)off + 512;
-
-        off += 512;
-        const ULONGLONG blocks = (e->size + 511ull) / 512ull;
-        if (off + blocks * 512ull > z->cbMem)
+        e->ofs = (ULONGLONG)dOff;
+        n++;
+        if (blocks * 512ull > (ULONGLONG)avail)
         {
-            if (e->ofs < z->cbMem)
-                e->size = (ULONGLONG)z->cbMem - e->ofs;
-            else
-                e->size = 0;
-            n++;
+            // truncated archive: the last entry keeps what is there
+            e->size = (ULONGLONG)avail;
             break;
         }
-        off += (size_t)(blocks * 512ull);
-        n++;
+        off = dOff + (size_t)(blocks * 512ull);
     }
     if (n == 0)
     {
@@ -520,11 +591,11 @@ static ZipArc* ZipOpenGzSingle(BYTE* mem, size_t cb, int memOwn, LPCWSTR pszPath
                 if (AsciiEndsWithI(tmp, ".svgz")) tmp[strlen(tmp) - 5] = 0;
                 else if (AsciiEndsWithI(tmp, ".tgz")) tmp[strlen(tmp) - 4] = 0;
                 else if (AsciiEndsWithI(tmp, ".gz")) tmp[strlen(tmp) - 3] = 0;
-                if (tmp[0]) { memcpy(nm, tmp, sizeof(nm)); nm[sizeof(nm) - 1] = 0; }
+                if (tmp[0]) memcpy(nm, tmp, strlen(tmp) + 1);
             }
         }
     }
-    memcpy(e->name, nm, sizeof(e->name));
+    memcpy(e->name, nm, strlen(nm) + 1);       // e is calloc'ed
     e->size = (ULONGLONG)cb;
     e->ofs = 0;
     e->isDir = 0;
@@ -734,17 +805,15 @@ void ZipEntryStat(ZipArc* z, unsigned i, char* buf, unsigned cchBuf, int* pIsDir
         if (buf != NULL && cchBuf != 0) ZipCopyName(buf, cchBuf, st.m_filename);
         if (pIsDir) *pIsDir = st.m_is_directory ? 1 : 0;
         if (pSize) *pSize = (ULONGLONG)st.m_uncomp_size;
-#ifndef MINIZ_NO_TIME
-        // 4More ships with MINIZ_NO_TIME (miniz_config.h): m_time is not present.
-        // When time is enabled, convert seconds-since-1970 UTC to FILETIME.
-        if (pFt && st.m_time)
+        if (pFt)
         {
-            const ULONGLONG t = (ULONGLONG)st.m_time;
-            const ULONGLONG ll = t * 10000000ULL + 116444736000000000ULL;
-            pFt->dwLowDateTime = (DWORD)ll;
-            pFt->dwHighDateTime = (DWORD)(ll >> 32);
+            // DOS date/time is local wall-clock time: file time -> UTC FILETIME (the Lister
+            // converts back to local for display).
+            mz_uint dt = 0, dd = 0;
+            FILETIME ftLoc;
+            if (mz4_zip_dos_time(&z->za, i, &dt, &dd) && dd != 0 && DosDateTimeToFileTime((WORD)dd, (WORD)dt, &ftLoc))
+                LocalFileTimeToFileTime(&ftLoc, pFt);
         }
-#endif
         return;
     }
     if (i >= z->nEnt || z->pEnt == NULL) return;

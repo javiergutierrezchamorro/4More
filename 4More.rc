@@ -833,15 +833,16 @@ STYLE WS_CHILD | DS_CONTROL | DS_SETFONT
 FONT 8, "MS Shell Dlg 2", 400, 0, 0x1
 BEGIN
     AUTOCHECKBOX    "ESC e&xits 4More when idle", ID_VIEW_ESCEXIT, 10, 6, 200, 10
-    AUTOCHECKBOX    "&Load session on start (tabs and positions)", ID_OPTIONS_LOADSESSION, 10, 20, 200, 10
-    AUTOCHECKBOX    "Reopen &last file (single)", ID_PREF_REOPENLAST, 10, 34, 200, 10
-    AUTOCHECKBOX    "Remember where each &file was left", ID_PREF_REMEMBERPOS, 10, 48, 198, 10
-    AUTOCHECKBOX    "Prefetch neighbour &pages", ID_PREF_PREFETCH, 10, 62, 200, 10
-    AUTOCHECKBOX    "&File changed notices (outside tail)", ID_PREF_WATCH, 10, 76, 198, 10
-    AUTOCHECKBOX    "&Context Menu / Send To integration", ID_OPTIONS_CTXMENU, 10, 90, 198, 10
-    AUTOCHECKBOX    "Tail starts at the &end of the file", ID_PREF_TAILJUMP, 10, 104, 198, 10
-    AUTOCHECKBOX    "Find: whole &word only (default)", ID_PREF_WHOLEWORD, 10, 118, 200, 10
-    AUTOCHECKBOX    "Find: &regular expressions (default)", ID_FIND_REGEX, 10, 132, 200, 10
+    AUTOCHECKBOX    "&Minimize to system tray", ID_PREF_MINTOTRAY, 10, 20, 200, 10
+    AUTOCHECKBOX    "&Load session on start (tabs and positions)", ID_OPTIONS_LOADSESSION, 10, 34, 200, 10
+    AUTOCHECKBOX    "Reopen &last file (single)", ID_PREF_REOPENLAST, 10, 48, 200, 10
+    AUTOCHECKBOX    "Remember where each &file was left", ID_PREF_REMEMBERPOS, 10, 62, 198, 10
+    AUTOCHECKBOX    "Prefetch neighbour &pages", ID_PREF_PREFETCH, 10, 76, 200, 10
+    AUTOCHECKBOX    "&File changed notices (outside tail)", ID_PREF_WATCH, 10, 90, 198, 10
+    AUTOCHECKBOX    "&Context Menu / Send To integration", ID_OPTIONS_CTXMENU, 10, 104, 198, 10
+    AUTOCHECKBOX    "Tail starts at the &end of the file", ID_PREF_TAILJUMP, 10, 118, 198, 10
+    AUTOCHECKBOX    "Find: whole &word only (default)", ID_PREF_WHOLEWORD, 10, 132, 200, 10
+    AUTOCHECKBOX    "Find: &regular expressions (default)", ID_FIND_REGEX, 10, 146, 200, 10
     LTEXT           "The&me:", IDC_STATIC, 214, 46, 32, 8
     COMBOBOX        ID_PREF_THEME, 214, 56, 62, 100, CBS_DROPDOWNLIST | WS_TABSTOP
 END

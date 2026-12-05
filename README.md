@@ -1,6 +1,6 @@
 # 4More
 
-**The lightweight, high-speed, read-only file viewer for Windows.**
+**The lightweight, high-speed, read-only file viewer for Windows.** (v12.01)
 
 Open any file — from a 100-byte note to a multi-hundred-gigabyte log — instantly, with almost no memory, zero freezes, and zero dependencies.  
 4More is a pure Win32 viewer: one small executable, no MFC, no .NET, no runtime redistributables. It shows text in every common encoding and classic hexadecimal dumps, keeps memory strictly bounded, and never blocks the UI while reading.
@@ -21,7 +21,12 @@ dir | 4More               view a command’s output (stdin)
 
 ---
 
-## Highlights (build 11.06)
+## Highlights (build 11.07)
+
+- **Lister / ZIP as a real ListView.** SysListView32 with Name | Ext | Size | Date | Time | Attr, shell icons (system image list), full-row select, double-click/Enter to open, header-click sort in the Lister, F5–F8 and Backspace.
+- **CSV like V.** Active column soft-blue band; **click the header** to sort that column; persistent **Sum=…** on the status bar for the active numeric column; "#" record gutter kept.
+
+### The rest (build 11.06)
 
 - **Find in Files is one window.** The pattern / folder fields and the results list share a single modeless, resizable dialog — search on top, hits docked underneath (The V File Viewer's docked GREP results). The folder defaults to the current one every time (Lister folder, document folder, or working directory); a Match case checkbox lives in the dialog; double-click opens a hit in a tab; the first ESC cancels the run, the next closes the window.
 - **Hex selection mirror.** Selecting inside the hex pane also highlights the corresponding ASCII characters, and selecting in the ASCII pane highlights the corresponding hex digits — like a real hex editor. What you copy stays exactly what you selected.

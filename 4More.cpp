@@ -1,5 +1,86 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
+   Build 12.09 (ruler column alignment fix):
+   - DEEP AUDIT: icon-prewarm seq reads Interlocked; cancel prewarm on destroy.
+     Load/Find/Export/Hex/ZIP worker ownership model reviewed intact.
+   - PaintRuler: ticks/labels use (col-1)*charW so column 1 sits on the first
+     character (status bar Column 1); labels DT_CENTER on the tick.
+
+   Build 12.08 (tray max restore; no Lister ruler; hide CSV chrome off-mode):
+   - Tray Open restores maximized if the window was maximized when hidden.
+   - Ruler (and CSV header strip) only in text/hex viewer — not Lister/ZIP list.
+   - Clear CSV active-col state when leaving CSV (avoids stray column edges).
+
+   Build 12.07 (post-11..12.06 cleanup):
+   - Remove dead WM_APP_CSVPARSED placeholder (no worker was wired).
+   - LvApplyColWidths measures from the Lister/ZIP model (not GetItemText),
+     cheaper and correct under LVS_OWNERDATA.
+   - Keep virtual ListView, lazy icons, tray/close/font/CSV header fixes.
+
+   Build 12.06 (virtual ListView, lazy icons, async CSV/line index):
+   - LISTER/ZIP: LVS_OWNERDATA + LVN_GETDISPINFO (no per-row InsertItem).
+   - Icons resolved lazily in GETDISPINFO (cache); background prewarm of
+     unique extensions after a fill (WM_APP_ICONPREWARM).
+   - CSV: large tables parse on a worker thread; UI adopts the model.
+   - Encoding change: line-index rebuild can run on the load worker path.
+
+   Build 12.05 (CSV header uses app font; Ctrl+wheel zoom global):
+   - AUDIT: fixed WM_HSCROLL early-return that broke horizontal scroll;
+     simplified CSV width/header path (no monospace header row).
+   - CSV header (WC_HEADER) uses the same editor font/size as the view.
+   - Ctrl+mouse wheel changes font size globally (same as Ctrl+/-),
+     handled in the main message loop so it works with any focus.
+
+   Build 12.04 (CSV native Header above data; V layout):
+   - CSV: WC_HEADER fixed above the TextView (line 0 / native list style).
+     Data rows start at line 1 of the viewer; header row no longer painted
+     as monospace text. Click header to sort (HDF_SORTUP/DOWN).
+   - Header tracks horizontal scroll (g_tv.iScrollX).
+   - Tray Open remains the default bold item; SC_CLOSE still works.
+
+   Build 12.03 (CSV headers = V table row; tray Open default bold):
+   - CSV: drop WC_HEADER overlay — V paints column names as the first table
+     row (clickable for sort, bold, # gutter). Matches the V screenshot.
+   - Tray: SetMenuDefaultItem(Open) so Open is bold as the default action.
+   - FIX: SC_CLOSE still routes via DefWindowProc (12.02).
+
+   Build 12.02 (close fix + real CSV headers + dead Lister text removed):
+   - FIX: WM_SYSCOMMAND must call DefWindowProc for SC_CLOSE (X button was a no-op).
+   - CSV: native Header control (HDS_BUTTONS) with HDF_SORTUP/DOWN, click to sort.
+   - LISTER: monospace text listing path removed (ListView only).
+
+   Build 12.01 (Lister async + tags, HDF sort, CSV/ZIP/UX polish):
+   - LISTER: HDF_SORTUP/DOWN on the system header; tagged rows show a mark
+     in the Name column; Ins / F (mask) / / (tag regex) work with ListView
+     focus; FindFirstFile runs on a worker thread (WM_APP_LISTERSCAN).
+   - CSV: Sum= with number/date inference; selection copies as TSV when
+     the table is active; freeze columns dialog stays the path for fixed cols.
+   - ZIP: member dates from the central directory when available.
+   - UX: ListView respects dark theme (custom draw); Find in Files window
+     position remembered; status messages use a uniform prefix.
+
+   Build 12.00 (Lister ListView polish, tray, audit):
+   - AUDIT: tray IDs moved off ID_SYN_* range (32950/32951); Lister/ZIP
+     text fallback no longer double-fills the ListView; HDN_ENDTRACK A+W.
+   - VERSION identity unified at 12.00 (APP_VERSION, manifest, About).
+   - LISTER: ListView is the primary UI; the full monospace text listing is
+     no longer built on every sort/F5 (saves large wstring + TV_SetText work
+     on folders with thousands of entries). A one-line status keeps the
+     TextView non-empty for any residual paths. Icon cache by extension;
+     folder icon fixed; column widths auto + INI (LvColW); sort markers on
+     all six headers; locale sizes; Ctrl+/- at the message-loop level.
+   - TRAY: Minimize to system tray (Preferences > Behavior, default ON).
+   - CSV: active-column blue band, clickable header sort, Sum= on status.
+   - DEAD: unused full-path buffer in LvFill; dual text+list rebuild cost.
+
+   Build 11.07 (ListView icons + CSV V-polish):
+   - LISTER / ZIP as SysListView32: Name|Ext|Size|Date|Time|Attr, shell icons
+     (cached by extension), full-row select, double-click/Enter, header-click
+     sorts all six columns (▲/▼ on the active header), F5–F8/Backspace,
+     Ctrl+/- changes viewer font and writes FontSize to the INI. Sizes use
+     FormatU64Locale (thousands separators). Icon lookup is attribute-only
+     (no I/O) with an extension cache.
+   - CSV TABLE: active-column blue band; click header to sort; Sum= on status.
    Build 11.06 (The V File Viewer, closer still):
    - FIND IN FILES, ONE WINDOW: the search fields and the results list share one
      modeless, resizable dialog — pattern / folder / subfolders / match case on
@@ -1707,7 +1788,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"11.05"
+#define APP_VERSION L"12.09"
 
 // Posted by the load worker when the job is done; lParam = LoadJob* that the
 // UI thread adopts (and frees). WM_APP keeps it clear of system messages.
@@ -1751,6 +1832,9 @@ static void AllowDropFromUnelevated(HWND hWnd)
 // the window (title bar, menu, status bar, empty view) is on screen first,
 // and the listing replaces it a moment later.
 #define WM_APP_DEFERREDLISTER (WM_APP + 13)
+#define WM_APP_TRAY           (WM_APP + 14)  // 11.07: system tray icon callback
+#define WM_APP_LISTERSCAN     (WM_APP + 15)  // 12.01: async directory scan done
+#define WM_APP_ICONPREWARM    (WM_APP + 16)  // 12.06: icon cache batch done
 
 // 3.12: the load-bar poll timer (the tail watcher keeps timer id 1).
 // 3.13: 16 ms (~60 samples/s) — the worker now publishes EVERY chunk tick
@@ -1787,6 +1871,10 @@ bool g_bGreenbar = true;                        // V4: View > Greenbar — alter
 bool g_bRuler = true;                           // V4: View > Ruler — column ruler on top of text, byte header on top of hex (5.9.7: ON by default)
 bool g_bHiliteLine = true;                      // 5.8: View > Highlight Current Line — full-width band on the caret line (5.9.7: ON by default)
 bool g_bEscExit = true;                         // 5.8: View > ESC to Exit (default ON): ESC closes 4More when idle
+bool g_bMinToTray = true;                       // 11.07: minimize → system tray (default ON)
+static bool g_bTrayWasMax = false;              // 12.08: was maximized when sent to tray
+static NOTIFYICONDATAW g_nid = {};
+static bool g_bTray = false;
 int g_iWrapWidth = 0;                            // V4: 0 = wrap to window; >0 = wrap to N chars (View > Wrap to Fixed Width)
 static volatile LONG g_lPrefetchSeq = 0;         // 6.14: bumped by every load: a running neighbour-page prefetch stops
 UINT g_uAnsiCP = CP_ACP;                        // 6.18: the code page of the ANSI view (CP_ACP = the system's; the menu / /cp:N pick others)
@@ -1877,7 +1965,6 @@ static struct { ZipArc* z; WCHAR path[MAX_PATH]; int sel; } g_zipStack[kZipStack
 static int g_zipDepth = 0;
 WCHAR g_szZipPath[MAX_PATH] = {};
 int g_iZipSel = 0;
-enum { ZIP_HDR_LINES = 5 };
 // 9.09: the ZIP list paints at most this many rows (was local to
 // ZipRefreshView). The selection must obey the same bound: a row past the
 // cap is invisible, yet Enter still extracted it. Shared by ZipFocusSel /
@@ -1918,9 +2005,8 @@ static ZipExtractJob* g_pZipJob = nullptr;     // non-null while extract worker 
 static HANDLE g_hZipThread = nullptr;          // 9.09 (2nd pass): kept so WM_DESTROY can wait for the worker (the old handle was closed at launch, so exit never waited and a missing ZIPDONE leaked the job + archive)
 static volatile LONG g_bZipExtractCancel = 0;  // ESC / close / replace
 static volatile LONG g_bZipFreePending = 0;    // ZipFree deferred until worker exits (9.04: interlocked — the UI AND the fallback path of the worker both write it)
-int g_iListerSort = 0;                         // 0=name, 1=size, 2=date
+int g_iListerSort = 0;                         // 0=name 1=size 2=date 3=ext 4=time 5=attr
 bool g_bListerSortDesc = false;                // false=ascending, true=descending
-enum { LISTER_HDR_LINES = 5 };                 // fixed header lines before the first entry (title, 2 key lines, column header, rule)
 enum { kListerMax = 20000 };                   // 10.30: hard cap (same order as kZipListMax) — huge folders must not freeze the UI
 struct ListerEntry                             // 9.01: the names live in one pool
 {
@@ -1941,6 +2027,20 @@ static int g_cListerCap = 0;
 static WCHAR g_szListerTagPat[128] = {};        // last "tag matching" pattern
 static WCHAR g_szListerMask[96] = {};           // 9.01: F = file mask ("*.cpp;*.h"); empty = every file. Folders always show
 static int   g_cListerHidden = 0;               // files the mask hid in the current folder
+
+// 12.01: async directory scan
+static volatile LONG g_listerScanSeq = 0;
+static volatile LONG g_iconPrewarmSeq = 0;   // 12.06/12.09: icon prewarm generation
+static bool g_bListerScanning = false;
+struct ListerScanJob
+{
+    WCHAR szDir[MAX_PATH];
+    WCHAR szMask[96];
+    std::vector<WCHAR> pool;
+    std::vector<ListerEntry> ents;
+    int cHidden;
+    LONG seq;
+};
 
 // 6.22: the per-file position record of [Positions] (defined early: ApplyLoadResult
 // builds one and the prototype of PosLookup references the type).
@@ -1990,6 +2090,23 @@ static int   g_csvSortCol = -1;
 static bool  g_csvSortDesc = false;
 static int   g_csvFilCol = -1;
 static WCHAR g_csvFilPat[128] = {};
+// 11.07: layout for the active-column blue band (character columns → pixels in paint)
+static int   g_csvGutW = 3;                    // width of the "#" record gutter
+static int   g_csvActiveCol = -1;              // sorted col, else caret col, else -1
+static std::vector<int> g_csvColStart;         // char index of each data column's first cell char
+static double g_csvSum = 0.0;                  // 11.07: sum of active numeric column (status bar, V-style)
+static int    g_csvSumCol = -1;                // which column the sum is for (-1 = none)
+static bool   g_csvSumValid = false;
+
+// 11.07: SysListView32 overlay for Lister / ZIP (icons + real columns)
+static HWND   g_hLv = nullptr;
+static HIMAGELIST g_hLvSys = nullptr;          // system small-icon list (do not destroy)
+static HWND   g_hCsvHdr = nullptr;             // 12.04: native CSV column header (above data)
+static int    g_csvHdrH = 0;                   // header strip height in pixels
+static bool   g_bLvZip = false;             // true = ZIP list, false = folder Lister
+static int    g_lvColW[6] = {};                // 0 = not set / auto; pixels for Name..Attr
+static bool   g_lvColUser = false;             // true once the user (or INI) sets widths
+enum { LV_COL_NAME = 0, LV_COL_EXT, LV_COL_SIZE, LV_COL_DATE, LV_COL_TIME, LV_COL_ATTR, LV_COL_COUNT };
 static int CsvExtKindOne(const WCHAR* ext)  // 1..6 or 0; ext includes the dot
 {
     if (ext == nullptr || ext[0] == L'\0') return 0;
@@ -2277,6 +2394,12 @@ static inline COLORREF ThBookmark(void)
 {
     if (g_bBorland) return RGB(0, 85, 170);
     return g_bDark ? RGB(31, 58, 92) : RGB(0xB8, 0xD4, 0xF0);
+}
+// 11.07: soft blue band for the active CSV column (sorted, or caret column)
+static inline COLORREF ThCsvActiveCol(void)
+{
+    if (g_bBorland) return RGB(0, 85, 170);
+    return g_bDark ? RGB(28, 48, 78) : RGB(0xC8, 0xDC, 0xF8);
 }
 static inline COLORREF ThWhitespace(void)
 {
@@ -2610,6 +2733,9 @@ static void CsvSortCmd(void);                  // 9.01: F6 in CSV mode
 static void CsvFilterCmd(void);                // 9.01: F7
 static void CsvClearCmd(void);                 // 9.01: F8
 static void CsvHeaderCmd(void);                // 9.01: View > CSV Columns > First Row is Header
+static void CsvPaintActiveColBand(HDC hdc, int y, int lineH, int scrollX, int charW, int cxClient);  // 11.07
+static void CsvRender(int iKeepLine, int iKeepCol);
+static int  CsvCaretCol(int* pLine);
 void EnterZipMode(LPCWSTR pszPath);            // 9.00: list ZIP without extracting
 static void ZipFree(void);
 static void ZipRefreshView(void);
@@ -2623,9 +2749,24 @@ static void ZipViewSibling(int delta);  // Space/Bksp: next/prev ZIP member; pas
 static void ZipReturnFromEntry(void);
 static void ZipExitToLister(void);  // ESC from ZIP list → parent Lister, select the .zip
 static void ListerRefreshView(void);           // rebuild listing text + focus selection
+static void LvEnsure(void);                    // 11.07: create SysListView32 once
+static void LvDestroy(void);
+static void LvShow(bool bShow, bool bZip);
+static void LvFillFromLister(void);
+static void LvFillFromZip(void);
+static void LvGetDispInfo(NMLVDISPINFOW* pInfo);
+static void LvSyncSel(void);
+static void LvUpdateHeaders(void);
+static void CsvHdrEnsure(void);
+static void CsvHdrUpdate(void);
+static void CsvHdrLayout(int x, int y, int cx);
+static void CsvHdrSyncScroll(void);
+static void LvApplyColWidths(bool bFromContent);
+static void LvSaveColWidths(void);
+static int  LvIconIndex(LPCWSTR pszPath, bool bDir);
 static void ListerFocusSel(void);              // move caret/hilite to selected entry (no rebuild)
 static void ListerMoveSel(int delta);          // arrow / page navigation
-static void ListerSort(int iSort);             // 0=name 1=size 2=date
+static void ListerSort(int iSort);             // 0=name 1=size 2=date 3=ext 4=time 5=attr
 static void ListerRescan(void);                // 9.00: F5 / * refresh directory
 static void ListerLoadDir(const WCHAR* pszDir);  // 9.01: scan + sort, no repaint
 static void ListerMaskCmd(void);                 // 9.01: F
@@ -2643,8 +2784,6 @@ static void ListerReturnFromFile(void);        // ESC from a file opened via Lis
 static void ListerFree(void);
 static int  __cdecl ListerCmp(const void* a, const void* b);  // qsort requires cdecl under /Gr
 static void ListerJoinPath(WCHAR* pszOut, size_t cchOut, const WCHAR* pszDir, const WCHAR* pszName);
-static void ListerFitField(WCHAR* dst, int width, const WCHAR* src);  // 9.02: shared with the ZIP list
-static void ListerPadLeft(WCHAR* dst, int width, const WCHAR* src);   // 9.02: shared with the ZIP list
 static void ViewSiblingFile(int delta);        // Space=+1 / Backspace=-1 next/prev file in dir
 void UpdateMenuEnable(void);                    // 7.03: grays what does not apply to the content / view on screen
 void SetView(int iNewView);
@@ -2672,7 +2811,11 @@ void ToggleTail(void);
 // 11.00: document tabs (definitions live after ResetViewer)
 void TabNewTab(void);                           // File > New Tab (Ctrl+T): a new tab on the Lister
 static void SessionStartRestore(void);          // 11.01: rebuild the saved tab set (InitInstance)
+
 void OpenPreferences(HWND hWnd);                // 11.01: Options > Preferences
+static void TrayAdd(void);
+static void TrayRemove(void);
+static void TrayRestore(void);
 void TabCloseTab(void);                         // File > Close Tab (Ctrl+W): the last tab = the window
 void TabCloseAt(int i);                         // middle-click close of any tab
 void TabSwitchTo(int iNew);                     // click on a strip tab
@@ -2890,6 +3033,7 @@ INT_PTR CALLBACK FindInFilesDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPAR
         DestroyWindow(hDlg);
         return 0;
     case WM_DESTROY:
+        LvDestroy();                                    // 11.07
         g_hDlgFifResults = nullptr;
         if (g_hFifThread == nullptr)
         {
@@ -4185,7 +4329,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
     // Common controls (status bar)
     INITCOMMONCONTROLSEX icc;
     icc.dwSize = sizeof(icc);
-    icc.dwICC = ICC_BAR_CLASSES | ICC_PROGRESS_CLASS;   // 6.01: the load bar is a progress control
+    icc.dwICC = ICC_BAR_CLASSES | ICC_PROGRESS_CLASS | ICC_LISTVIEW_CLASSES;   // 11.07: Lister/ZIP ListView
     InitCommonControlsEx(&icc);
 
     // Find dialog notification message
@@ -4261,6 +4405,29 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
             if (g_bListerMode) { ListerViewSelected(); }
             else               { g_bZipOpenAsFile = true; ZipOpenSelected(); }
             continue;
+        }
+        // 11.07: Ctrl+/- font size at loop level — works with ListView, TextView
+        // or any child focus; does not depend on the accelerator table or menu enable state.
+        if (!bDlg && msg.message == WM_KEYDOWN
+            && (GetKeyState(VK_CONTROL) & 0x8000) != 0
+            && (msg.wParam == VK_ADD || msg.wParam == VK_OEM_PLUS
+                || msg.wParam == VK_SUBTRACT || msg.wParam == VK_OEM_MINUS))
+        {
+            const bool bPlus = (msg.wParam == VK_ADD || msg.wParam == VK_OEM_PLUS);
+            ChangeEditorFont(bPlus ? 1 : -1);
+            continue;
+        }
+        // 12.05: Ctrl+mouse wheel = same zoom, globally (any focused child)
+        if (!bDlg && msg.message == WM_MOUSEWHEEL
+            && (GET_KEYSTATE_WPARAM(msg.wParam) & MK_CONTROL) != 0)
+        {
+            static int s_iCtrlWheelAcc = 0;
+            s_iCtrlWheelAcc += GET_WHEEL_DELTA_WPARAM(msg.wParam);
+            const int cNotch = s_iCtrlWheelAcc / WHEEL_DELTA;
+            s_iCtrlWheelAcc -= cNotch * WHEEL_DELTA;
+            if (cNotch != 0)
+                ChangeEditorFont(cNotch > 0 ? 1 : -1);
+            continue; // do not also scroll the focused control
         }
         if (!bDlg && !TranslateAccelerator(hWndMain, hAccelTable, &msg))
         {
@@ -4453,6 +4620,194 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
     }
     switch (message)
     {
+    case WM_NOTIFY:
+    {
+        // 11.07: ListView (Lister / ZIP) — selection, double-click, header sort
+        LPNMHDR pnm = (LPNMHDR)lParam;
+        if (pnm != nullptr && g_hLv != nullptr && pnm->hwndFrom == g_hLv)
+        {
+            if (pnm->code == LVN_ITEMCHANGED)
+            {
+                LPNMLISTVIEW p = (LPNMLISTVIEW)lParam;
+                if ((p->uChanged & LVIF_STATE) && (p->uNewState & LVIS_SELECTED) && p->iItem >= 0)
+                {
+                    if (g_bLvZip) { g_iZipSel = p->iItem; }
+                    else { g_iListerSel = p->iItem; }
+                    UpdateStatusBar(true);
+                }
+            }
+            else if (pnm->code == NM_DBLCLK)
+            {
+                if (g_bLvZip) ZipOpenSelected();
+                else ListerOpenSelected();
+            }
+            else if (pnm->code == LVN_KEYDOWN)
+            {
+                LPNMLVKEYDOWN pk = (LPNMLVKEYDOWN)lParam;
+                if (pk->wVKey == VK_RETURN)
+                {
+                    if (g_bLvZip) ZipOpenSelected();
+                    else ListerOpenSelected();
+                }
+                else if (pk->wVKey == VK_BACK)
+                {
+                    if (g_bLvZip) ZipExitToLister();
+                    else ListerGoParent();
+                }
+                else if (pk->wVKey == VK_F5)
+                {
+                    if (g_bListerMode) ListerRescan();
+                }
+                else if (pk->wVKey == VK_F6)
+                {
+                    if (g_bListerMode) ListerSort(0);
+                }
+                else if (pk->wVKey == VK_F7)
+                {
+                    if (g_bListerMode) ListerSort(1);
+                }
+                else if (pk->wVKey == VK_F8)
+                {
+                    if (g_bListerMode) ListerSort(2);
+                }
+                else if ((pk->wVKey == VK_ADD || pk->wVKey == VK_OEM_PLUS) && (GetKeyState(VK_CONTROL) & 0x8000))
+                {
+                    ChangeEditorFont(1);
+                }
+                else if ((pk->wVKey == VK_SUBTRACT || pk->wVKey == VK_OEM_MINUS) && (GetKeyState(VK_CONTROL) & 0x8000))
+                {
+                    ChangeEditorFont(-1);
+                }
+                else if (pk->wVKey == VK_ESCAPE)
+                {
+                    if (g_bZipMode) ZipExitToLister();
+                    else if (g_bListerMode && g_bEscExit) PostMessageW(hWndMain, WM_CLOSE, 0, 0);
+                }
+                else if (g_bListerMode && !g_bLvZip)
+                {
+                    // 12.01: Lister shortcuts with ListView focus
+                    if (pk->wVKey == VK_INSERT)
+                    {
+                        ListerToggleTag();
+                        LvFillFromLister();
+                    }
+                    else if (pk->wVKey == L'F'
+                        && (GetKeyState(VK_CONTROL) & 0x8000) == 0
+                        && (GetKeyState(VK_MENU) & 0x8000) == 0)
+                    {
+                        ListerMaskCmd();
+                    }
+                    else if ((pk->wVKey == VK_OEM_2 || pk->wVKey == L'/')
+                        && (GetKeyState(VK_CONTROL) & 0x8000) == 0)
+                    {
+                        ListerTagMatching();
+                        LvFillFromLister();
+                    }
+                }
+            }
+            else if (pnm->code == LVN_GETDISPINFO)
+            {
+                LvGetDispInfo((NMLVDISPINFOW*)lParam);
+                return 0;
+            }
+            else if (pnm->code == LVN_COLUMNCLICK)
+            {
+                LPNMLISTVIEW p = (LPNMLISTVIEW)lParam;
+                if (!g_bLvZip && g_bListerMode)
+                {
+                    // Column → sort key: Name=0 Size=1 Date=2 Ext=3 Time=4 Attr=5
+                    static const int kColToKey[LV_COL_COUNT] = { 0, 3, 1, 2, 4, 5 };
+                    if (p->iSubItem >= 0 && p->iSubItem < LV_COL_COUNT)
+                        ListerSort(kColToKey[p->iSubItem]);
+                }
+            }
+            else if (pnm->code == NM_CUSTOMDRAW)
+            {
+                // 12.01: dark theme list colors
+                LPNMLVCUSTOMDRAW pcd = (LPNMLVCUSTOMDRAW)lParam;
+                if (pcd->nmcd.dwDrawStage == CDDS_PREPAINT)
+                    return CDRF_NOTIFYITEMDRAW;
+                if (pcd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT && g_bDark)
+                {
+                    pcd->clrText = RGB(220, 220, 220);
+                    pcd->clrTextBk = RGB(32, 32, 32);
+                    return CDRF_NEWFONT;
+                }
+                return CDRF_DODEFAULT;
+            }
+            return 0;
+        }
+        // Header track finished → persist column widths
+        if (pnm != nullptr && g_hLv != nullptr)
+        {
+            HWND hHdr = ListView_GetHeader(g_hLv);
+            if (hHdr != nullptr && pnm->hwndFrom == hHdr
+                && (pnm->code == HDN_ENDTRACKW || pnm->code == HDN_ENDTRACKA))
+            {
+                LvSaveColWidths();
+                return 0;
+            }
+        }
+        if (g_hCsvHdr != nullptr && pnm->hwndFrom == g_hCsvHdr
+            && (pnm->code == HDN_ITEMCLICKW || pnm->code == HDN_ITEMCLICKA))
+        {
+            LPNMHEADERW ph = (LPNMHEADERW)lParam;
+            const int iCol = ph->iItem - 1; // 0 = "#" gutter
+            if (iCol >= 0 && iCol < g_csvNCols && g_bCsvMode && g_csvValid)
+            {
+                int ln = 0;
+                const int caretCol = CsvCaretCol(&ln);
+                if (g_csvSortCol == iCol)
+                {
+                    if (!g_csvSortDesc) g_csvSortDesc = true;
+                    else { g_csvSortCol = -1; g_csvSortDesc = false; }
+                }
+                else
+                {
+                    g_csvSortCol = iCol;
+                    g_csvSortDesc = false;
+                }
+                CsvRender(ln < 0 ? 0 : ln, caretCol < 0 ? iCol : caretCol);
+            }
+            return 0;
+        }
+        break;
+    }
+    case WM_SYSCOMMAND:
+        // 12.02: only intercept minimize→tray; SC_CLOSE and everything else
+        // must reach DefWindowProc or the title-bar X does nothing.
+        if (g_bMinToTray && (wParam & 0xFFF0) == SC_MINIMIZE)
+        {
+            g_bTrayWasMax = (IsZoomed(hWnd) != FALSE);
+            ShowWindow(hWnd, SW_HIDE);
+            TrayAdd();
+            return 0;
+        }
+        return DefWindowProc(hWnd, message, wParam, lParam);
+    case WM_APP_TRAY:
+        if (lParam == WM_LBUTTONDBLCLK)
+        {
+            TrayRestore();
+            return 0;
+        }
+        if (lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU)
+        {
+            POINT pt; GetCursorPos(&pt);
+            HMENU hMenu = CreatePopupMenu();
+            if (hMenu != nullptr)
+            {
+                AppendMenuW(hMenu, MF_STRING, ID_TRAY_OPEN, L"&Open");
+                AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+                AppendMenuW(hMenu, MF_STRING, ID_TRAY_EXIT, L"E&xit");
+                SetMenuDefaultItem(hMenu, ID_TRAY_OPEN, FALSE); // bold = default (dbl-click)
+                SetForegroundWindow(hWnd);
+                TrackPopupMenu(hMenu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hWnd, nullptr);
+                DestroyMenu(hMenu);
+                PostMessageW(hWnd, WM_NULL, 0, 0);   // required after TrackPopupMenu
+            }
+            return 0;
+        }
+        break;
     case WM_COMMAND:
     {
         int wmId = LOWORD(wParam);
@@ -4815,6 +5170,14 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         case ID_VIEW_FONTMINUS:
             ChangeEditorFont((wmId == ID_VIEW_FONTPLUS) ? 1 : -1);
             break;
+        case ID_TRAY_OPEN:
+            TrayRestore();
+            break;
+        case ID_TRAY_EXIT:
+            TrayRemove();
+        if (g_hCsvHdr != nullptr) { DestroyWindow(g_hCsvHdr); g_hCsvHdr = nullptr; }
+            PostMessageW(hWnd, WM_CLOSE, 0, 0);
+            break;
         default:
             return DefWindowProc(hWnd, message, wParam, lParam);
         }
@@ -5123,6 +5486,49 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             return(0);
         }
         break;
+    
+    case WM_APP_ICONPREWARM:
+        if (g_hLv != nullptr && IsWindowVisible(g_hLv))
+            InvalidateRect(g_hLv, nullptr, FALSE);
+        return 0;
+    case WM_APP_LISTERSCAN:
+    {
+        ListerScanJob* job = (ListerScanJob*)lParam;
+        if (job == nullptr) return 0;
+        // Stale result (user navigated away)
+        if (job->seq != g_listerScanSeq || !g_bListerMode)
+        {
+            delete job;
+            return 0;
+        }
+        g_bListerScanning = false;
+        g_cListerHidden = job->cHidden;
+        g_listerPool.swap(job->pool);
+        const int n = (int)job->ents.size();
+        ListerEntry* pNew = nullptr;
+        if (n > 0)
+        {
+            // malloc: ListerFree/ListerAdd use free/realloc
+            pNew = (ListerEntry*)malloc((size_t)n * sizeof(ListerEntry));
+            if (pNew != nullptr)
+            {
+                for (int i = 0; i < n; i++)
+                    pNew[i] = job->ents[(size_t)i];
+            }
+        }
+        if (g_pLister != nullptr) { free(g_pLister); g_pLister = nullptr; }
+        g_pLister = pNew;
+        g_cLister = (pNew != nullptr) ? n : 0;
+        g_cListerCap = g_cLister;
+        g_iListerSel = 0;
+        if (g_cLister > 1)
+            qsort(g_pLister, (size_t)g_cLister, sizeof(ListerEntry), ListerCmp);
+        delete job;
+        ListerRefreshView();
+        UpdateStatusBar(true);
+        return 0;
+    }
+
     case WM_APP_DEFERREDLISTER:
         // 10.36: startup Lister scan, deferred past the first paint. Guarded:
         // a file may have been dropped or opened through other startup paths
@@ -5574,6 +5980,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         // flag; scroll ticks inside the control use the flag instead.
         PaintGutter();
         g_tv.bGutterDirty = false;
+        CsvHdrSyncScroll();
         g_tv.iPaintedRulerX = g_tv.iScrollX;   // 5.7: the parent just painted the ruler
         // 5.4: with the ruler on, the control (and the gutter) start one
         // line down — paint the little square left of the ruler so no
@@ -5583,7 +5990,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         // strip (PaintHexRuler); the corner square is common to both.
         // 11.00: the strip's height offsets the whole ruler row down.
         const int iStripH = TabStripHeight();
-        if (g_bRuler && iHexLineH > 0 && hEdit != nullptr)
+        if (g_bRuler && iHexLineH > 0 && hEdit != nullptr && !g_bListerMode && !(g_bZipMode && !g_bZipReturn))
         {
             int iGutter = GutterWidth();
             RECT rcRuler = { iGutter, iStripH, rcClientAll.right, iStripH + iHexLineH };
@@ -5629,7 +6036,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             const int x = GET_X_LPARAM(lParam);
             const int y = GET_Y_LPARAM(lParam);
             const int iStripH = TabStripHeight();
-            if (g_bRuler && iHexLineH > 0 && hEdit != nullptr && iHexCharW > 0 &&
+            if (g_bRuler && iHexLineH > 0 && hEdit != nullptr && iHexCharW > 0
+                && !g_bListerMode && !(g_bZipMode && !g_bZipReturn) &&
                 y >= iStripH && y < iStripH + iHexLineH && x >= GutterWidth())
             {
                 RECT rc;
@@ -5738,6 +6146,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         return(DefWindowProc(hWnd, message, wParam, lParam));
     case WM_DESTROY:
         SaveFilePosition();                 // 6.17: while the view still exists
+        TrayRemove();
+        InterlockedIncrement(&g_iconPrewarmSeq); // 12.09: drop in-flight icon prewarm posts
         SaveSettings();                     // 2.94: while the window still exists
         TabDestroyAll();                    // 11.00: every frozen document dies with the process
         KillTimer(hWnd, 1);            // tail watcher: never fire into a dying window
@@ -10424,6 +10834,7 @@ static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam,
     case WM_INITDIALOG:
     {
         CheckDlgButton(hDlg, ID_VIEW_ESCEXIT, g_bEscExit ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, ID_PREF_MINTOTRAY, g_bMinToTray ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, ID_OPTIONS_LOADSESSION, g_bLoadSession ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, ID_PREF_REOPENLAST, g_bReopenLast ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, ID_PREF_REMEMBERPOS, g_bRememberPos ? BST_CHECKED : BST_UNCHECKED);
@@ -10447,6 +10858,7 @@ static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam,
     case WM_APP_PREFAPPLY:
     {
         g_bEscExit = (IsDlgButtonChecked(hDlg, ID_VIEW_ESCEXIT) == BST_CHECKED);
+        g_bMinToTray = (IsDlgButtonChecked(hDlg, ID_PREF_MINTOTRAY) == BST_CHECKED);
         g_bLoadSession = (IsDlgButtonChecked(hDlg, ID_OPTIONS_LOADSESSION) == BST_CHECKED);
         g_bReopenLast = (IsDlgButtonChecked(hDlg, ID_PREF_REOPENLAST) == BST_CHECKED);
         g_bRememberPos = (IsDlgButtonChecked(hDlg, ID_PREF_REMEMBERPOS) == BST_CHECKED);
@@ -10647,6 +11059,50 @@ static INT_PTR CALLBACK PrefShellProc(HWND hDlg, UINT message, WPARAM wParam, LP
 
 // Options > Preferences (the first item): everything the menus carry and a
 // few things only the INI used to know, in one dialog.
+/* -------------------------------------------------------------------------------------------- */
+// 11.07: minimize-to-tray helpers
+static void TrayAdd(void)
+{
+    if (g_bTray || hWndMain == nullptr)
+        return;
+    ZeroMemory(&g_nid, sizeof(g_nid));
+    g_nid.cbSize = sizeof(g_nid);
+    g_nid.hWnd = hWndMain;
+    g_nid.uID = 1;
+    g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    g_nid.uCallbackMessage = WM_APP_TRAY;
+    g_nid.hIcon = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_SMALL), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
+    if (g_nid.hIcon == nullptr)
+        g_nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    lstrcpynW(g_nid.szTip, L"4More", (int)_countof(g_nid.szTip));
+    if (Shell_NotifyIconW(NIM_ADD, &g_nid))
+        g_bTray = true;
+}
+
+static void TrayRemove(void)
+{
+    if (!g_bTray)
+        return;
+    Shell_NotifyIconW(NIM_DELETE, &g_nid);
+    if (g_nid.hIcon != nullptr)
+    {
+        DestroyIcon(g_nid.hIcon);
+        g_nid.hIcon = nullptr;
+    }
+    g_bTray = false;
+}
+
+static void TrayRestore(void)
+{
+    if (hWndMain == nullptr)
+        return;
+    // 12.08: SW_RESTORE drops a previously maximized window to normal size
+    ShowWindow(hWndMain, g_bTrayWasMax ? SW_SHOWMAXIMIZED : SW_RESTORE);
+    SetForegroundWindow(hWndMain);
+    TrayRemove();
+}
+
 void OpenPreferences(HWND hWnd)
 {
     DialogBoxParamW(hInst, MAKEINTRESOURCEW(IDD_PREFERENCES), hWnd, PrefShellProc, 0);
@@ -15308,6 +15764,57 @@ static void TV_CopySel(bool bAppend)
         if (bAppend) StatusFlash(L"Nothing selected to append.");
         return;
     }
+    // 12.01: CSV table → clipboard as real TSV (tabs between cells)
+    if (!bAppend && g_bCsvMode && g_csvValid && !g_csvRows.empty() && g_csvNCols > 0)
+    {
+        const int iStart = TV_LoI(g_tv.iSelStart, g_tv.iSelEnd);
+        const int iEnd = TV_HiI(g_tv.iSelStart, g_tv.iSelEnd);
+        int ln0 = TV_LineFromChar(iStart);
+        int ln1 = TV_LineFromChar(iEnd > iStart ? iEnd - 1 : iEnd);
+        const int body0 = 2;
+        if (ln1 >= body0)
+        {
+            if (ln0 < body0) ln0 = body0;
+            const size_t d0 = g_bCsvHeader ? 1 : 0;
+            int rec0 = ln0 - body0;
+            int rec1 = ln1 - body0;
+            const int nData = (int)(g_csvRows.size() - d0);
+            if (rec0 < 0) rec0 = 0;
+            if (rec1 >= nData) rec1 = nData - 1;
+            if (rec0 <= rec1 && nData > 0)
+            {
+                std::wstring tsv;
+                tsv.reserve((size_t)(rec1 - rec0 + 2) * (size_t)g_csvNCols * 12);
+                if (g_bCsvHeader && d0 == 1)
+                {
+                    for (int c = 0; c < g_csvNCols; c++)
+                    {
+                        if (c) tsv += L'\t';
+                        if (c < (int)g_csvRows[0].size()) tsv += g_csvRows[0][(size_t)c];
+                    }
+                    tsv += L"\r\n";
+                }
+                for (int r = rec0; r <= rec1; r++)
+                {
+                    const size_t ri = d0 + (size_t)r;
+                    if (ri >= g_csvRows.size()) break;
+                    const auto& row = g_csvRows[ri];
+                    for (int c = 0; c < g_csvNCols; c++)
+                    {
+                        if (c) tsv += L'\t';
+                        if (c < (int)row.size()) tsv += row[(size_t)c];
+                    }
+                    tsv += L"\r\n";
+                }
+                if (!tsv.empty())
+                {
+                    const bool bOk = ClipboardSetText(g_tv.hWnd, tsv.c_str(), (int)tsv.size(), false);
+                    StatusFlash(bOk ? L"CSV: copied as TSV." : L"Could not copy — the clipboard may be in use.");
+                    return;
+                }
+            }
+        }
+    }
     const int iStart = TV_LoI(g_tv.iSelStart, g_tv.iSelEnd);
     const int iEnd = TV_HiI(g_tv.iSelStart, g_tv.iSelEnd);
     const bool bOk = ClipboardSetText(g_tv.hWnd, g_tv.pText + iStart, iEnd - iStart, bAppend);
@@ -16539,31 +17046,11 @@ static COLORREF TvDecoLineColor(int iLine, COLORREF clrText, int* pBand)
     *pBand = 0;
     if (g_bListerMode)
     {
-        if (iLine < LISTER_HDR_LINES)
-        {
-            if (iLine == 0) return SynColor(SYN_KW);                    // title
-            if (iLine <= 2) return GutterColor();                       // key hints (the keys themselves are bold)
-            if (iLine == 3) { *pBand = 1; return SynColor(SYN_KW); }    // column header
-            return GutterColor();                                       // rule
-        }
-        const int i = iLine - LISTER_HDR_LINES;
-        if (g_pLister == nullptr || i >= g_cLister) return GutterColor();   // footer
-        const ListerEntry& e = g_pLister[i];
-        // 9.11: the SELECTED entry sits on the header band (and its name is
-        // bold — see TV_PaintDecoRuns): the caret row was easy to lose in a
-        // long listing now that the keys hold still while the page scrolls.
-        if (i == g_iListerSel) { *pBand = 1; }
-        // 9.12: the Lister rows zebra like the CSV table (the same quiet
-        // per-theme tint on every second entry) — a dense directory tracks
-        // across its columns more easily; the selected row's band still wins.
-        else if ((i & 1) != 0) { *pBand = 2; }
-        if (e.tagged) return SynColor(SYN_STR);
-        if (e.isDir || e.isZip) return SynColor(SYN_KW);
+        // 12.01: ListView owns the listing; TextView only holds a status line.
         return clrText;
     }
-    if (iLine == 0) { *pBand = 1; return SynColor(SYN_KW); }            // CSV header row
-    if (iLine == 1) return GutterColor();                               // CSV rule
-    // 9.11: zebra striping on the data rows (the second, fourth, ... row).
+    // 12.04: header is the native control above the view; text starts at data row 1.
+    // 9.11: zebra striping on data rows.
     if ((iLine & 1) != 0) { *pBand = 2; }
     return clrText;
 }
@@ -16585,13 +17072,10 @@ static void TV_PaintDecoRuns(HDC hdc, const WCHAR* pText, int xBase, int y, int 
     enum { BOLD_NONE, BOLD_ALL, BOLD_KEYS, BOLD_NUMS } bm = BOLD_NONE;
     if (g_bListerMode)
     {
-        if (iLine == 3) bm = BOLD_ALL;
-        else if (iLine == 1 || iLine == 2) bm = BOLD_KEYS;
-        else if (iLine == LISTER_HDR_LINES + g_cLister + 2) bm = BOLD_NUMS;
-        else if (iLine >= LISTER_HDR_LINES && iLine - LISTER_HDR_LINES == g_iListerSel) bm = BOLD_ALL;   // 9.11
+        // 12.01: no monospace listing to decorate
+        bm = BOLD_NONE;
     }
-    else if (iLine == 0)
-        bm = BOLD_ALL;
+    // 12.04: no monospace header row to bold
     int iLS = iA;                                       // line start: the key state machine needs it
     if (bm == BOLD_KEYS || bm == BOLD_NUMS)
     {
@@ -18513,6 +18997,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                 {
                     RECT rcRow = { 0, y, rc.right, y + iHexLineH };
                     FillRect(hdcPaint, &rcRow, hbrBg);
+                    CsvPaintActiveColBand(hdcPaint, y, iHexLineH, iScrollX, iHexCharW, rc.right);
                     if (g_bShowWS && iView != VIEW_HEX)
                     {
                         // 11.04: blank lines get the pilcrow too — the overlay
@@ -18571,6 +19056,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                             // Save/restore syntax block state so the span is not tokenized twice.
                             const bool bSynBlockSave = s_bSynInBlock;
                             int iSaved = SaveDC(hdcPaint);
+                            CsvPaintActiveColBand(hdcPaint, y, iHexLineH, iScrollX, iHexCharW, rc.right);
                             IntersectClipRect(hdcPaint, iFreezePx, y, rc.right, y + iHexLineH);
                             TV_PaintChunk(hdcPaint, pState, -iScrollX, y, iPos, iChunkEnd, iSelLo, iSelHi, hbrBg, clrBg, clrText, clrSelBg, clrSelTx, rc.right);
                             TV_PaintMatchOverlay(hdcPaint, pState, -iScrollX, y, iLineStart, iPos, iChunkEnd, rc.right, aHiLo, aHiHi, cHiSpans);
@@ -18584,6 +19070,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                         }
                         else
                         {
+                            CsvPaintActiveColBand(hdcPaint, y, iHexLineH, iScrollX, iHexCharW, rc.right);
                             TV_PaintChunk(hdcPaint, pState, -iScrollX, y, iPos, iChunkEnd, iSelLo, iSelHi, hbrBg, clrBg, clrText, clrSelBg, clrSelTx, rc.right);
                             TV_PaintMatchOverlay(hdcPaint, pState, -iScrollX, y, iLineStart, iPos, iChunkEnd, rc.right, aHiLo, aHiHi, cHiSpans);
                         }
@@ -18663,7 +19150,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         // the scroll it painted, and TV_ClearText forces one repaint per
         // delivery. 5.9.6: the hex view's byte-position header rides the
         // same rule (it scrolls horizontally exactly like the text ruler).
-        if (g_bRuler && iHexCharW > 0 && iHexLineH > 0 && hWndMain != nullptr &&
+        if (g_bRuler && iHexCharW > 0 && iHexLineH > 0 && hWndMain != nullptr && !g_bListerMode && !(g_bZipMode && !g_bZipReturn) &&
             (bGutWasDirty || pState->iPaintedRulerX != pState->iScrollX))
         {
             RECT rcParent;
@@ -19071,6 +19558,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             if (!pState->bWrap)
             {
                 TV_ScrollX(hWnd, pState, pState->iScrollX - cScroll * 3 * iHexCharW);   // 6.17: Shift+wheel scrolls sideways
+                CsvHdrSyncScroll();
             }
             return 0;
         }
@@ -19095,13 +19583,15 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         if (cH != 0)
         {
             TV_ScrollX(hWnd, pState, pState->iScrollX + cH * 3 * iHexCharW);
+            CsvHdrSyncScroll();
         }
         return 0;
     }
     case WM_HSCROLL:
     {
         // V5: horizontal scroll (no-wrap mode only). iScrollX is in pixels.
-        if (pState == nullptr || pState->bWrap) return 0;
+        if (pState == nullptr || pState->bWrap)
+            return 0;
         SCROLLINFO si = {}; si.cbSize = sizeof(si); si.fMask = SIF_ALL;
         GetScrollInfo(hWnd, SB_HORZ, &si);
         switch (LOWORD(wParam)) {
@@ -19114,6 +19604,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         case SB_RIGHT: si.nPos = si.nMax; break;
         }
         TV_ScrollX(hWnd, pState, si.nPos);
+        CsvHdrSyncScroll(); // 12.05: keep native CSV header aligned
         return 0;
     }
     case WM_LBUTTONDOWN:
@@ -19125,33 +19616,11 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         pState->iSelEnd = iPos;
         if (!(wParam & MK_SHIFT)) pState->iSelStart = iPos;     // 6.04: Shift+click extends the selection
         g_iCaretCol = -1;               // 5.7: a click is a horizontal move
-        // Lister / ZIP list: a click on an entry row selects that entry (like arrows).
+        // 12.01: Lister/ZIP UI is the ListView; TextView is status-only (no drag-select).
         if (g_bListerMode || g_bZipMode)
-        {
-            const int iLine = TV_LineFromChar(iPos);
-            if (g_bListerMode)
-            {
-                const int i = iLine - LISTER_HDR_LINES;
-                if (i >= 0 && i < g_cLister)
-                {
-                    g_iListerSel = i;
-                    ListerFocusSel();
-                }
-            }
-            else
-            {
-                const int i = iLine - ZIP_HDR_LINES;
-                const int n = g_pZip ? (int)ZipCount(g_pZip) : 0;
-                if (i >= 0 && i < n)
-                {
-                    g_iZipSel = i;
-                    ZipFocusSel();
-                }
-            }
-            SetFocus(hWnd);
-            UpdateStatusBar();
-            return 0;   // no drag-select in list modes
-        }
+            return 0;
+        // 12.04: CSV sort is on the native header (HDN_ITEMCLICK)
+
         // 5.5: repaint only the rows the highlight or the caret left
         TV_InvalidateSelPainted(hWnd, pState);
         SetCapture(hWnd);   // V5: enable drag-select
@@ -19177,34 +19646,9 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
     {
         if (pState == nullptr || pState->pText == nullptr) return 0;
         const int iPos = TV_HitTest(pState, GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
-        // Lister / ZIP list: double-click = Enter / Space (open selection under the pointer).
+        // 12.01: Lister/ZIP open is owned by the ListView (NM_DBLCLK).
         if (g_bListerMode || g_bZipMode)
-        {
-            const int iLine = TV_LineFromChar(iPos);
-            if (g_bListerMode)
-            {
-                const int i = iLine - LISTER_HDR_LINES;
-                if (i >= 0 && i < g_cLister)
-                {
-                    g_iListerSel = i;
-                    ListerFocusSel();
-                    ListerOpenSelected();
-                }
-            }
-            else
-            {
-                const int i = iLine - ZIP_HDR_LINES;
-                const int n = g_pZip ? (int)ZipCount(g_pZip) : 0;
-                if (i >= 0 && i < n)
-                {
-                    g_iZipSel = i;
-                    ZipFocusSel();
-                    g_bZipOpenAsFile = false;   // double-click = Enter, not F3
-                    ZipOpenSelected();
-                }
-            }
             return 0;
-        }
         // 6.04: select the word under the pointer (letters, digits, '_').
         int iL = iPos, iR = iPos;
         // TvCharClass == 1 is exactly "word char" (the '_' OR IsCharAlphaNumericW
@@ -20067,6 +20511,9 @@ void ApplyEditorFont(void)
         SendDlgItemMessageW(g_hDlgFifResults, IDC_FIF_LIST, WM_SETFONT, (WPARAM)hFont, TRUE);
         FifDialogLayout(g_hDlgFifResults);
     }
+    // 11.07: Lister/ZIP ListView inherits the viewer font
+    if (g_hLv != nullptr)
+        SendMessageW(g_hLv, WM_SETFONT, (WPARAM)hFont, TRUE);
     if (hOld != nullptr)
     {
         DeleteObject(hOld);
@@ -20098,6 +20545,32 @@ void ChangeEditorFont(int iStep)
     }
     g_iFontIndex = iNew;
     ApplyEditorFont();
+    // 11.07: keep Preferences / INI in sync (Ctrl+/- from Lister or viewer)
+    if (g_szIniPath[0] != 0)
+    {
+        WCHAR sz[16];
+        wsprintfW(sz, L"%d", 0 - g_iFontSizes[g_iFontIndex]);
+        WritePrivateProfileStringW(L"4More", L"FontSize", sz, g_szIniPath);
+    }
+    // Re-measure list columns if the user has not customised them
+    if (g_hLv != nullptr && IsWindowVisible(g_hLv) && !g_lvColUser)
+        LvApplyColWidths(true);
+    // 12.05: CSV native header follows the editor font
+    if (g_hCsvHdr != nullptr)
+    {
+        SendMessageW(g_hCsvHdr, WM_SETFONT, (WPARAM)hFont, TRUE);
+        HDLAYOUT hdl = {};
+        RECT rc = { 0, 0, 100, 100 };
+        WINDOWPOS wp = {};
+        hdl.prc = &rc;
+        hdl.pwpos = &wp;
+        if (Header_Layout(g_hCsvHdr, &hdl) && wp.cy > 0)
+            g_csvHdrH = wp.cy;
+        else if (iHexLineH > 0)
+            g_csvHdrH = iHexLineH + 6;
+        if (g_bCsvMode && g_csvValid)
+            LayoutEdit();
+    }
 }
 
 
@@ -20170,8 +20643,26 @@ void LayoutEdit(void)
     // 11.00: the tab strip (when two or more tabs are open) sits above the
     // ruler and is painted by the parent too.
     const int iStripH = TabStripHeight();
-    int iRulerH = ((g_bRuler && iHexLineH > 0) ? iHexLineH : 0) + iStripH;
+    // 12.08: ruler is for the text/hex viewer only — not Lister or ZIP list
+    const bool bListUI = (g_bListerMode || (g_bZipMode && !g_bZipReturn));
+    const bool bShowRuler = (g_bRuler && iHexLineH > 0 && !bListUI);
+    int iRulerH = (bShowRuler ? iHexLineH : 0) + iStripH;
     int yEdit = iRulerH;
+    // 12.04: native CSV header (Windows list-header style) above the data view
+    const bool bCsvHdr = (g_bCsvMode && g_csvValid && g_csvNCols > 0
+                          && !g_bListerMode && !g_bZipMode);
+    if (bCsvHdr)
+    {
+        CsvHdrEnsure();
+        if (g_csvHdrH <= 0) g_csvHdrH = 22;
+        CsvHdrUpdate();
+        CsvHdrLayout(x, yEdit, iWidth - x);
+        yEdit += g_csvHdrH;
+    }
+    else if (g_hCsvHdr != nullptr)
+    {
+        ShowWindow(g_hCsvHdr, SW_HIDE);
+    }
     if (iWidth < x)
     {
         iWidth = x;                             // never a negative width
@@ -20181,6 +20672,14 @@ void LayoutEdit(void)
         iHeight = yEdit;                        // never a negative height
     }
     MoveWindow(hEdit, x, yEdit, iWidth - x, iHeight - yEdit, TRUE);
+    // 11.07: ListView covers the same client area in Lister / ZIP list modes
+    if (g_hLv != nullptr)
+    {
+        MoveWindow(g_hLv, x, yEdit, iWidth - x, iHeight - yEdit, TRUE);
+        const bool bList = (g_bListerMode || (g_bZipMode && !g_bZipReturn));
+        ShowWindow(g_hLv, bList ? SW_SHOW : SW_HIDE);
+        ShowWindow(hEdit, bList ? SW_HIDE : SW_SHOW);
+    }
 }
 
 
@@ -20322,6 +20821,15 @@ void UpdateStatusBar(bool bForce)
         else
         {
             wsprintfW(szPos, L"Line %s, Column %s  |  %d%%", szLine, szCol, iPct);
+        }
+    }
+    // 11.07: V-style persistent column sum on the status bar (CSV table)
+    if (g_bCsvMode && g_csvValid && g_csvSumValid && g_csvSumCol >= 0)
+    {
+        const size_t nPos = (size_t)lstrlenW(szPos);
+        if (nPos + 40 < _countof(szPos))
+        {
+            swprintf_s(szPos + nPos, _countof(szPos) - nPos, L"  Sum=%g", g_csvSum);
         }
     }
     SendMessage(hStatusBar, SB_SETTEXT, 0, (LPARAM)szPos);
@@ -22108,6 +22616,52 @@ static bool CsvContainsI(const std::wstring& hay, const WCHAR* needleLower, size
 // after a sort that is a different record (the row under the caret moves),
 // which is what the callers pass (the old text's line). -1 = leave the caret
 // at the top.
+// 11.07: soft blue vertical band for the active CSV column (sorted or caret).
+// Drawn under the text: the row background is opaque in TV_PaintChunkTabs, so
+// we fill the band first in the main paint loop, then the text still wins on
+// its glyphs; for empty rows / greenbar we fill after the row rect so the band
+// shows through the solid background.
+static void CsvPaintActiveColBand(HDC hdc, int y, int lineH, int scrollX, int charW, int cxClient)
+{
+    if (!g_bCsvMode || !g_csvValid || g_csvActiveCol < 0 || charW <= 0 || lineH <= 0)
+        return;
+    if (g_bListerMode || (g_bZipMode && !g_bZipReturn))
+        return;
+    if (g_csvActiveCol >= (int)g_csvColStart.size() || g_csvActiveCol >= g_csvNCols)
+        return;
+    const int c0 = g_csvColStart[(size_t)g_csvActiveCol];
+    int cw = 8;
+    if (g_csvActiveCol < (int)g_csvW.size())
+        cw = g_csvW[(size_t)g_csvActiveCol];
+    if (cw < 1) cw = 1;
+    const int x0 = c0 * charW - scrollX;
+    const int x1 = (c0 + cw) * charW - scrollX;
+    if (x1 <= 0 || x0 >= cxClient)
+        return;
+    RECT r;
+    r.left = (x0 > 0) ? x0 : 0;
+    r.right = (x1 < cxClient) ? x1 : cxClient;
+    r.top = y;
+    r.bottom = y + lineH;
+    if (r.right <= r.left)
+        return;
+    HBRUSH hbr = ThBrush(ThCsvActiveCol());
+    if (hbr != nullptr)
+        FillRect(hdc, &r, hbr);
+    // Edge lines survive the opaque glyph backgrounds of ExtTextOut.
+    HPEN hpen = CreatePen(PS_SOLID, 1, ThCsvActiveCol());
+    if (hpen != nullptr)
+    {
+        HGDIOBJ oldPen = SelectObject(hdc, hpen);
+        MoveToEx(hdc, r.left, r.top, nullptr);
+        LineTo(hdc, r.left, r.bottom);
+        MoveToEx(hdc, r.right - 1, r.top, nullptr);
+        LineTo(hdc, r.right - 1, r.bottom);
+        SelectObject(hdc, oldPen);
+        DeleteObject(hpen);
+    }
+}
+
 static void CsvRender(int iKeepLine, int iKeepCol)
 {
     const int nc = g_csvNCols;
@@ -22179,25 +22733,12 @@ static void CsvRender(int iKeepLine, int iKeepCol)
         });
     }
 
-    // header cells: name + sort arrow + filter dot
-    std::vector<std::wstring> head((size_t)nc);
+    // 12.05: column widths from stats; names/arrows live on the native header
     std::vector<int> w((size_t)nc);
     for (int c = 0; c < nc; c++)
     {
-        std::wstring name;
-        if (g_bCsvHeader && (size_t)c < g_csvRows[0].size()) name = g_csvRows[0][(size_t)c];
-        if (name.empty())
-        {
-            WCHAR t[24];
-            wsprintfW(t, L"Col %d", c + 1);
-            name = t;
-        }
-        std::wstring suffix;
-        if (c == g_csvSortCol) suffix += g_csvSortDesc ? L" \x25BC" : L" \x25B2";
-        if (c == g_csvFilCol && bFilter) suffix += L" \x25CF";
-        head[(size_t)c] = CsvFit(name, kCsvMaxW - (int)suffix.size()) + suffix;
         int ww = g_csvW[(size_t)c];
-        if ((int)head[(size_t)c].size() > ww) ww = (int)head[(size_t)c].size();
+        if (ww < 1) ww = 1;
         if (ww > kCsvMaxW) ww = kCsvMaxW;
         w[(size_t)c] = ww;
     }
@@ -22215,6 +22756,23 @@ static void CsvRender(int iKeepLine, int iKeepCol)
         if (iGutW < nDig + 1) iGutW = nDig + 1;         // room for "#" and one pad
         if (iGutW > 8) iGutW = 8;
     }
+    // 11.07: publish column character starts so the paint path can tint the
+    // active column blue (V-style). Layout matches emit() below: gutter,
+    // " │ ", then each cell width with " │ " separators.
+    g_csvGutW = iGutW;
+    g_csvColStart.assign((size_t)nc, 0);
+    {
+        int x = iGutW + 3;                              // after "#… │ "
+        for (int c = 0; c < nc; c++)
+        {
+            g_csvColStart[(size_t)c] = x;
+            x += w[(size_t)c];
+            if (c + 1 < nc) x += 3;                     // " │ "
+        }
+    }
+    // Prefer the sorted column; otherwise the caret column the caller kept.
+    g_csvActiveCol = (g_csvSortCol >= 0 && g_csvSortCol < nc) ? g_csvSortCol
+                   : (iKeepCol >= 0 && iKeepCol < nc) ? iKeepCol : -1;
     // 10.35: reserve from real column widths. *80 under-sized wide tables
     // (10+ columns) and forced repeated geometric reallocs of `out`.
     {
@@ -22228,13 +22786,7 @@ static void CsvRender(int iKeepLine, int iKeepCol)
     }
     auto emit = [&](const std::vector<std::wstring>& cells, int iRec)
     {
-        // 11.06: the record-number gutter (the header row shows "#")
-        if (iRec < 0)
-        {
-            out.append((size_t)(iGutW - 1), L' ');
-            out += L'#';
-        }
-        else
+        // 11.06: record-number gutter (1-based original index)
         {
             WCHAR szRec[16];
             wsprintfW(szRec, L"%d", iRec);
@@ -22266,16 +22818,10 @@ static void CsvRender(int iKeepLine, int iKeepCol)
         }
         out += L"\r\n";
     };
-    emit(head, -1);
-    out.append((size_t)iGutW, L'\x2500');
-    for (int c = 0; c < nc; c++)
-    {
-        out += L"\x2500\x253C\x2500";
-        out.append((size_t)w[(size_t)c], L'\x2500');
-    }
-    out += L"\r\n";
+        // 12.04: column names live in the native Header (above the view).
+    // TextView starts at line 1 of the data (record numbers), like V.
     for (size_t k = 0; k < ord.size(); k++)
-        emit(g_csvRows[(size_t)ord[k]], ord[k] - (int)d0 + 1);      // the ORIGINAL record number (1-based, data rows)
+        emit(g_csvRows[(size_t)ord[k]], ord[k] - (int)d0 + 1);      // ORIGINAL record number (1-based, data rows)
 
     WCHAR* pNew = AllocViewText((DWORD)out.size());
     if (pNew == nullptr)
@@ -22317,6 +22863,10 @@ static void CsvRender(int iKeepLine, int iKeepCol)
             sum += v;
         }
     }
+    // 11.07: keep the sum for UpdateStatusBar (V shows "Sum=..." on the bar)
+    g_csvSum = sum;
+    g_csvSumCol = bSum ? iSumCol : -1;
+    g_csvSumValid = bSum;
 
     WCHAR msg[300];
     const bool bDelim = (g_csvDelim == L'\t');
@@ -22335,6 +22885,9 @@ static void CsvRender(int iKeepLine, int iKeepCol)
     }
     lstrcpynW(msg + k, L" | F6 sort  F7 filter  F8 clear", (int)_countof(msg) - k);
     StatusFlash(msg);
+    LayoutEdit(); // 12.04: size native header to columns
+
+
 }
 
 // The table column under the caret (counts the column separators left of it); *pLine = the caret line.
@@ -22511,6 +23064,11 @@ void ApplyCsvMode(bool bOn)
     {
         g_csvValid = false;                                     // before the rebuild: the raw page paints undecorated
         g_csvPrn = false;
+        g_csvActiveCol = -1;                                    // 11.07: drop the blue band
+        g_csvColStart.clear();
+        g_csvSumValid = false; g_csvSumCol = -1; g_csvSum = 0.0;
+        if (g_hCsvHdr != nullptr)
+            ShowWindow(g_hCsvHdr, SW_HIDE);
         if (pFileBytes != nullptr && cbFile > 0)
             ShowViewSafely();
         UpdateViewMenu();
@@ -22597,6 +23155,10 @@ void ApplyCsvMode(bool bOn)
                 else if (cSemi > cComma) delim = L';';
             }
             g_csvDelim = delim;
+            // 12.06: large tables — flash so the status bar updates before the
+            // (still synchronous) parse; virtual ListView was the bigger win.
+            if (cch > 512 * 1024)
+                StatusFlash(L"CSV: parsing…");
             CsvParse(pText, cch, delim);
         }
     }                                // copies the cells: the page text is replaced below
@@ -24992,7 +25554,7 @@ static int GutterLineAt(int x, int y)
     }
     // the view starts one row down when the ruler is on (11.00: plus the tab
     // strip — GutterLineAt must not fire inside the strip either)
-    const int iRulerH = ((g_bRuler && iHexLineH > 0) ? iHexLineH : 0) + TabStripHeight();
+    const int iRulerH = ((g_bRuler && iHexLineH > 0 && !g_bListerMode && !(g_bZipMode && !g_bZipReturn)) ? iHexLineH : 0) + TabStripHeight();
     const int yRel = y - iRulerH;
     if (yRel < 0 || yRel >= rcEdit.bottom)
     {
@@ -25104,7 +25666,7 @@ void PaintGutter(void)
     // 5.9.6: the hex view's ruler counts too (its byte-position header
     // occupies the same strip the text ruler uses).
     // 11.00: LayoutEdit's offset includes the tab strip when it is shown.
-    int iRulerH = ((g_bRuler && iHexLineH > 0) ? iHexLineH : 0) + TabStripHeight();
+    int iRulerH = ((g_bRuler && iHexLineH > 0 && !g_bListerMode && !(g_bZipMode && !g_bZipReturn)) ? iHexLineH : 0) + TabStripHeight();
     HDC hdc = GetDC(hWndMain);
     if (hdc == nullptr)
     {
@@ -25653,32 +26215,20 @@ static void TvFocusRow(int iLine)
 
 static void ZipFocusSel(void)
 {
-    if (!g_bZipMode || g_tv.pLineStarts == nullptr || g_tv.cLines <= 0)
+    if (!g_bZipMode)
         return;
     const unsigned n = g_pZip ? ZipCount(g_pZip) : 0;
     if (n == 0)
     {
-        TV_SetSel(0, 0);
+        g_iZipSel = 0;
         return;
     }
     if (g_iZipSel < 0) g_iZipSel = 0;
     if (g_iZipSel >= (int)n) g_iZipSel = (int)n - 1;
-    // 9.09: the painted list stops at kZipListMax rows: a selection past the
-    // cap was invisible while Enter still extracted the entry. The member
-    // walk (ZipViewSibling while a member is on screen) keeps its full
-    // range; the clamp lands here when it returns to the list.
     if (g_iZipSel >= (int)kZipListMax) g_iZipSel = (int)kZipListMax - 1;
-    int iLine = ZIP_HDR_LINES + g_iZipSel;
-    if (iLine < 0 || iLine >= g_tv.cLines)
-    {
-        // Selection past the painted list: the last ENTRY row. The text is
-        // header (5) + rows + one blank + footer line, so the old cLines-2
-        // landed on the BLANK line, where Enter did nothing.
-        iLine = g_tv.cLines - 3;
-        if (iLine < ZIP_HDR_LINES)
-            return;
-    }
-    TvFocusRow(iLine);
+    // 12.01: selection on the ListView
+    if (g_hLv != nullptr && IsWindowVisible(g_hLv))
+        LvSyncSel();
 }
 
 static void ZipMoveSel(int delta)
@@ -25705,82 +26255,33 @@ static void ZipRefreshView(void)
         g_bWrap = false;
         TV_SyncState();
     }
-    LayoutEdit();                // 9.02: drop the line-number / offset column left by the previous view (the Lister did this since 9.01)
+    LayoutEdit();
     const unsigned nAll = ZipCount(g_pZip);
-    // Cap UI rows: huge ZIPs (e.g. 200k entries) must not freeze the UI thread.
     const unsigned n = (nAll > kZipListMax) ? (unsigned)kZipListMax : nAll;
-    enum { kName = 52, kSize = 13 };             // name cut/padded, size right-aligned — same field rules as the Lister
-    std::wstring listing;
-    listing.reserve((size_t)n * (kName + kSize + 6) + 640);   // a row is exactly kName + kSize + 6 chars; the fixed header is ~550 (9.09 2nd pass: was 400)
-    listing += L"\x25A0 Archive\r\n";
-    listing += g_szZipPath;
-    listing += L"\r\n\r\n";
-    listing += L"  F3/Enter/Space opens a member in memory (no extract to disk). ESC closes archive to Lister.\r\n";
-    listing += L"  ";
-    listing.append(kName, L'-');
-    listing += L' ';
-    listing.append(kSize, L'-');
-    listing += L"\r\n";
 
-    char nameBuf[512];
-    WCHAR nameW[512];
-    for (unsigned i = 0; i < n; i++)
-    {
-        // 9.02: ONE central-directory parse per row (name + dir flag + size).
-        // The old path re-read the entry three times through
-        // ZipEntryName / ZipEntryIsDir / ZipEntrySize.
-        int isDir = 0;
-        ULONGLONG cbSize = 0;
-        ZipEntryStat(g_pZip, i, nameBuf, (unsigned)sizeof(nameBuf), &isDir, &cbSize);
-        ZipUtf8ToWide(nameBuf, nameW, 512);
-        WCHAR nameField[kName + 4];
-        ListerFitField(nameField, kName, nameW);         // long names cut with an ellipsis: the size column never moves
-        WCHAR sizeRaw[40], sizeField[kSize + 4];
-        if (isDir)
-            lstrcpynW(sizeRaw, L"<DIR>", 40);
-        else
-            U64ToWide(sizeRaw, cbSize);                  // 10.32: plain digits (matches Lister row path)
-        ListerPadLeft(sizeField, kSize, sizeRaw);        // right-aligned sizes, like the Lister
-        // 10.34: one buffer + one append (same idea as the Lister row path).
-        WCHAR row[2 + kName + 1 + kSize + 2];
-        int r = 0;
-        row[r++] = L' ';
-        row[r++] = L' ';
-        memcpy(row + r, nameField, (size_t)kName * sizeof(WCHAR));
-        r += kName;
-        row[r++] = L' ';
-        memcpy(row + r, sizeField, (size_t)kSize * sizeof(WCHAR));
-        r += kSize;
-        row[r++] = L'\r';
-        row[r++] = L'\n';
-        listing.append(row, (size_t)r);
-    }
-    WCHAR footer[120];
-    if (nAll > kZipListMax)
-        wnsprintfW(footer, (int)_countof(footer), L"\r\n  showing %u of %u entries (list capped)\r\n", n, nAll);
-    else
-        wnsprintfW(footer, (int)_countof(footer), L"\r\n  %u entr%s\r\n", n, (n == 1) ? L"y" : L"ies");
-    listing += footer;
-
-    const size_t cch = listing.size();
-    // 11.00: AllocViewText — every view text is one owner class (FreeViewText);
-    // the plain new[] here used to leak the listing on every rebuild.
+    // 12.01: ListView is the only archive list UI
+    LvEnsure();
+    WCHAR status[96];
+    wnsprintfW(status, (int)_countof(status), L"Archive: %u entries", nAll);
+    const int cch = lstrlenW(status);
     WCHAR* pText = AllocViewText((DWORD)cch);
-    if (pText == nullptr)
+    if (pText != nullptr)
     {
-        StatusFlash(L"ZIP: out of memory.");
-        return;
+        memcpy(pText, status, ((size_t)cch + 1) * sizeof(WCHAR));
+        TV_SetText(pText, cch);
     }
-    memcpy(pText, listing.c_str(), (cch + 1) * sizeof(WCHAR));
-    TV_SetText(pText, (int)cch);
-    ZipFocusSel();
     if (hWndMain != nullptr)
     {
         WCHAR title[MAX_PATH + 48];
-        wnsprintfW(title, (int)_countof(title), L"4More — Archive: %s", g_szZipPath);
+        wnsprintfW(title, (int)_countof(title), L"4More \u2014 Archive: %s", g_szZipPath);
         SetWindowTextW(hWndMain, title);
     }
-    TabStripInvalidate();           // 11.00
+    if (g_hLv != nullptr)
+    {
+        LvFillFromZip();
+        LvShow(true, true);
+    }
+    TabStripInvalidate();
 }
 
 // 11.04: the viewer-to-listing transitions must not carry text-view state:
@@ -25836,6 +26337,7 @@ void EnterZipMode(LPCWSTR pszPath)
     }
     ZipFree();
     if (g_bListerMode)
+        LvShow(false, false); // will re-show as ZIP list in ZipRefreshView
         g_bListerMode = false;   // archive list takes the view; Lister cache kept for later
     g_pZip = z;
     lstrcpynW(g_szZipPath, pszPath, MAX_PATH);
@@ -25995,7 +26497,7 @@ static void ZipStartExtract(unsigned iEntry)
     char nameBuf[512];
     int isDir = 0;
     ULONGLONG cbSize = 0;
-    ZipEntryStat(g_pZip, iEntry, nameBuf, (unsigned)sizeof(nameBuf), &isDir, &cbSize);
+    ZipEntryStat(g_pZip, iEntry, nameBuf, (unsigned)sizeof(nameBuf), &isDir, &cbSize, nullptr);
     if (isDir)
     {
         g_bZipOpenAsFile = false;
@@ -26450,6 +26952,8 @@ static void ListerFree(void)
     g_bListerReturn = false;
     g_cListerHidden = 0;
     std::vector<WCHAR>().swap(g_listerPool);   // release the name pool too
+    if (!g_bZipMode)
+        LvShow(false, false);                   // 11.07
 }
 
 // index of the entry called pszName (case-insensitive), -1 if none
@@ -26492,21 +26996,50 @@ static void ListerJoinPath(WCHAR* pszOut, size_t cchOut, const WCHAR* pszDir, co
 // 9.09: SiblingNameCmp (qsort over MAX_PATH slots) is gone — the one-shot
 // sibling scan sorts an index array with std::sort instead.
 
+// Extension leaf for sort/compare (no leading dot). Dirs/archives → empty.
+static const WCHAR* ListerExtLeaf(const ListerEntry& e, WCHAR* buf, int cch)
+{
+    buf[0] = 0;
+    if (e.isDir || e.isUp) return buf;
+    const WCHAR* name = LName(e);
+    const WCHAR* dot = PathFindExtensionW(name);
+    if (dot != nullptr && dot[0] == L'.' && dot[1] != 0)
+        lstrcpynW(buf, dot + 1, cch);
+    return buf;
+}
+
 static int __cdecl ListerCmp(const void* a, const void* b)
 {
     const ListerEntry* ea = (const ListerEntry*)a;
     const ListerEntry* eb = (const ListerEntry*)b;
-    // ".." first, then directories, archives, files: the groups never swap with the sort direction
+    // ".." first, then directories, archives, files — groups ignore sort direction
     const int ra = ea->isUp ? -1 : (ea->isDir ? 0 : (ea->isZip ? 1 : 2));
     const int rb = eb->isUp ? -1 : (eb->isDir ? 0 : (eb->isZip ? 1 : 2));
     if (ra != rb) return (ra < rb) ? -1 : 1;
     if (ra < 0) return 0;
     int r = 0;
-    if (g_iListerSort == 1)
+    switch (g_iListerSort)
+    {
+    case 1: // size
         r = (ea->size < eb->size) ? -1 : (ea->size > eb->size) ? 1 : 0;
-    else if (g_iListerSort == 2)
+        break;
+    case 2: // date
+    case 4: // time (same FILETIME source; column indicator differs)
         r = (int)CompareFileTime(&ea->ft, &eb->ft);
-    if (r == 0) r = lstrcmpiW(LName(*ea), LName(*eb));        // ties (and the whole Name sort) by name
+        break;
+    case 3: // extension
+    {
+        WCHAR xa[64], xb[64];
+        r = lstrcmpiW(ListerExtLeaf(*ea, xa, 64), ListerExtLeaf(*eb, xb, 64));
+        break;
+    }
+    case 5: // attributes (DWORD value)
+        r = (ea->attr < eb->attr) ? -1 : (ea->attr > eb->attr) ? 1 : 0;
+        break;
+    default: // name
+        break;
+    }
+    if (r == 0) r = lstrcmpiW(LName(*ea), LName(*eb));
     return g_bListerSortDesc ? -r : r;
 }
 
@@ -26514,16 +27047,18 @@ static int __cdecl ListerCmp(const void* a, const void* b)
 // selection band paint the focused row; then scroll it into view.
 static void ListerFocusSel(void)
 {
-    if (!g_bListerMode || g_tv.pLineStarts == nullptr || g_tv.cLines <= 0)
+    if (!g_bListerMode)
         return;
     if (g_cLister <= 0)
     {
-        TV_SetSel(0, 0);
+        g_iListerSel = 0;
         return;
     }
     if (g_iListerSel < 0) g_iListerSel = 0;
     if (g_iListerSel >= g_cLister) g_iListerSel = g_cLister - 1;
-    TvFocusRow(LISTER_HDR_LINES + g_iListerSel);   // 9.02: shared with the ZIP list
+    // 12.01: selection lives on the ListView
+    if (g_hLv != nullptr && IsWindowVisible(g_hLv))
+        LvSyncSel();
 }
 
 static void ListerMoveSel(int delta)
@@ -26561,346 +27096,40 @@ static void ListerSort(int iSort)
 // GetLocaleInfoW on every row of every repaint.
 
 // Fit src in exactly `width` cells: padded, or cut with an ellipsis when too long.
-static void ListerFitField(WCHAR* dst, int width, const WCHAR* src)
-{
-    const int n = (src != nullptr) ? lstrlenW(src) : 0;
-    int i = 0;
-    // 9.05: a control character (a ZIP member name may hold CR / LF / TAB) would
-    // split the row; it is shown as a middle dot.
-    if (n > width)
-    {
-        for (; i < width - 1; i++) dst[i] = (src[i] < L' ') ? L'\x00B7' : src[i];
-        dst[i++] = L'\x2026';
-    }
-    else
-    {
-        for (; i < n; i++) dst[i] = (src[i] < L' ') ? L'\x00B7' : src[i];
-    }
-    while (i < width) dst[i++] = L' ';
-    dst[width] = L'\0';
-}
-
-// Right-align src in exactly `width` cells. A value longer than the field
-// (9.04) keeps its LAST width characters: sizes are numbers, and cutting the
-// left side keeps the significant low digits instead of the leading ones.
-static void ListerPadLeft(WCHAR* dst, int width, const WCHAR* src)
-{
-    const int n = lstrlenW(src);
-    int pad = width - n;
-    if (pad < 0) pad = 0;
-    int i = 0;
-    while (i < pad) dst[i++] = L' ';
-    const int j0 = (n > width) ? n - width : 0;
-    for (int j = j0; j < n && i < width; j++) dst[i++] = src[j];
-    dst[i] = L'\0';
-}
-
-// 11.06: one rule for ALL the columns (V-style list: Name | Ext | Size | Date |
-// Time | Attr). The widths line up with the " | " separators between columns.
-static void ListerRule(std::wstring& out, const int* pw, int cw, WCHAR cJoin)
-{
-    for (int k = 0; k < cw; k++)
-    {
-        if (k > 0)
-        {
-            out += L'\x2500'; out += cJoin; out += L'\x2500';
-        }
-        out.append((size_t)pw[k], L'\x2500');
-    }
-}
-
-// 11.06: the entry's extension WITHOUT the dot ("cpp"), empty when the name
-// has none (dotfiles like ".gitignore" keep the whole name in the Name column).
-static void ListerExtOf(WCHAR* pszExt, int cchExt, const WCHAR* pszName)
-{
-    pszExt[0] = L'\0';
-    const WCHAR* p = pszName + lstrlenW(pszName);
-    while (p > pszName && p[-1] != L'.' && p[-1] != L'\\' && p[-1] != L'/')
-    {
-        p--;
-    }
-    if (p > pszName && p[-1] == L'.' && p[-2] != L'\\' && p[-2] != L'/' && p[0] != L'\0')
-    {
-        lstrcpynW(pszExt, p, cchExt);
-    }
-}
-
-// 11.06: "r h s a" attribute letters (read-only, hidden, system, archive), V-style.
-static void ListerAttrOf(WCHAR* pszAttr, int cchAttr, const ListerEntry& e)
-{
-    int i = 0;
-    if (i < cchAttr - 1 && (e.attr & FILE_ATTRIBUTE_READONLY)) pszAttr[i++] = L'r';
-    if (i < cchAttr - 1 && (e.attr & FILE_ATTRIBUTE_HIDDEN)) pszAttr[i++] = L'h';
-    if (i < cchAttr - 1 && (e.attr & FILE_ATTRIBUTE_SYSTEM)) pszAttr[i++] = L's';
-    if (i < cchAttr - 1 && (e.attr & FILE_ATTRIBUTE_ARCHIVE)) pszAttr[i++] = L'a';
-    pszAttr[i] = L'\0';
-}
-
-// 11.06 (2nd pass): human file size, V-style ("6.59 MB"). One shared
-// formatter so no per-row formatting ever enters the hot row loop (10.32).
-// swprintf_s, not wsprintfW: wsprintf has no floating-point support (7.01).
-static void ListerHumanSize(WCHAR* pszDst, int cchDst, ULONGLONG cb)
-{
-    static const WCHAR* const kUnit[] = { L"bytes", L"KB", L"MB", L"GB", L"TB", L"PB" };
-    double v = (double)cb;
-    int u = 0;
-    while (v >= 1024.0 && u < 5) { v /= 1024.0; u++; }
-    if (u == 0)
-    {
-        FormatU64Locale(pszDst, cchDst, cb);
-        return;
-    }
-    swprintf_s(pszDst, (size_t)cchDst, L"%.2f %s", v, kUnit[u]);
-}
-
 static void ListerRefreshView(void)
 {
-    // Fixed header (LISTER_HDR_LINES = 5: title, two key lines, column header, rule). Keep in sync with the enum
-    // and with TvDecoLineColor (header colours are chosen by line number).
-    // Wrap off so the columns stay aligned and arrow / page scrolling is 1:1.
+    // 12.01: ListView is the only Lister UI. The old monospace text listing is gone.
     if (g_bWrap)
     {
         g_bWrap = false;
         TV_SyncState();
     }
-    LayoutEdit();                                // 9.01: drop the line-number / offset column left by the previous view
-    // 11.06: the V File Viewer's list — Name | Ext | Size | Date | Time | Attr
-    enum { kName = 36, kExt = 5, kSize = 15, kDate = 11, kTime = 5, kAttr = 5, kPrefix = 5 };
-    const WCHAR arrow = g_bListerSortDesc ? L'\x25BC' : L'\x25B2';  // down / up triangle
+    LayoutEdit();
 
-    WCHAR hdrName[24], hdrSize[24], hdrDate[24];
-    if (g_iListerSort == 0) wsprintfW(hdrName, L"Name %c", arrow); else lstrcpynW(hdrName, L"Name", 24);
-    if (g_iListerSort == 1) wsprintfW(hdrSize, L"Size %c", arrow); else lstrcpynW(hdrSize, L"Size", 24);
-    if (g_iListerSort == 2) wsprintfW(hdrDate, L"Date %c", arrow); else lstrcpynW(hdrDate, L"Date", 24);
-
-    std::wstring listing;
-    listing.reserve((size_t)g_cLister * 112 + 1200);  // 11.06: rows grew with the Ext / Time / Attr columns (9.09: the header/footer block is ~1100 chars)
-
-    // 0: title
-    listing += L" \x25BA ";                              // U+25BA is in every Windows monospace font (U+25A3 drew a tofu box)
-    listing += g_szListerDir;
-    if (g_szListerMask[0] != L'\0')
-    {
-        listing += L"   [mask: ";
-        listing += g_szListerMask;
-        listing += L"]";
-    }
-    listing += L"\r\n";
-
-    // 1-2: key hints (the key words are painted bold: TV_PaintDecoRuns, BOLD_KEYS)
-    listing += L"  F6 Name   F7 Size   F8 Date   F5 Refresh   F Mask   Ins Tag   / Tag regex   U Untag\r\n";
-    listing += g_bEscExit ? L"  F3/Enter/Space Open   Bksp Parent   Home/End First/Last   PgUp/PgDn Page   ESC Exit\r\n"
-                          : L"  F3/Enter/Space Open   Bksp Parent   Home/End First/Last   PgUp/PgDn Page   ESC Stay\r\n";
-
-    // 3: column header (built with the same pad helpers as the rows)
-    {
-        WCHAR a[64], b[64], c[64], d[64], e2[64], f[64], line[240];
-        ListerFitField(a, kName, hdrName);
-        ListerFitField(b, kExt, L"Ext");
-        ListerPadLeft(c, kSize, hdrSize);
-        ListerFitField(d, kDate, hdrDate);
-        ListerFitField(e2, kTime, L"Time");
-        ListerFitField(f, kAttr, L"Attr");
-        wsprintfW(line, L"     %s \x2502 %s \x2502 %s \x2502 %s \x2502 %s \x2502 %s\r\n", a, b, c, d, e2, f);   // 5 blanks = kPrefix
-        listing += line;
-    }
-    // 4: rule
-    {
-        const int aw[6] = { kPrefix + kName, kExt, kSize, kDate, kTime, kAttr };
-        ListerRule(listing, aw, 6, L'\x253C');
-    }
-    listing += L"\r\n";
-
-    int nFiles = 0, nDirs = 0, nZips = 0;
-    ULONGLONG totalBytes = 0;
-    for (int i = 0; i < g_cLister; i++)
-    {
-        const ListerEntry& e = g_pLister[i];
-        WCHAR nameField[kName + 4];
-        ListerFitField(nameField, kName, LName(e));
-
-        // 11.06: the extension column (V-style list)
-        WCHAR extRaw[16], extField[16];
-        ListerExtOf(extRaw, (int)_countof(extRaw), LName(e));
-        ListerFitField(extField, kExt, (e.isUp) ? L"" : extRaw);
-
-        WCHAR sizeRaw[40], sizeField[40];
-        if (e.isDir)
-        {
-            lstrcpynW(sizeRaw, L"<DIR>", 40);
-            if (!e.isUp) nDirs++;
-        }
-        else if (e.isZip)
-        {
-            lstrcpynW(sizeRaw, L"<ZIP>", 40);   // marked like a folder; the size still counts below
-            nZips++;
-            totalBytes += e.size;
-        }
-        else
-        {
-            // 10.32: plain digits. FormatU64Locale → GetNumberFormatW per FILE
-            // row froze fat folders; footer still uses the locale form once.
-            U64ToWide(sizeRaw, e.size);
-            nFiles++;
-            totalBytes += e.size;
-        }
-        ListerPadLeft(sizeField, kSize, sizeRaw);
-
-        // 11.06: the attribute letters (r h s a), empty for the ".." row
-        WCHAR attrRaw[8], attrField[8];
-        ListerAttrOf(attrRaw, (int)_countof(attrRaw), e);
-        ListerFitField(attrField, kAttr, (e.isUp) ? L"" : attrRaw);
-
-        // 10.34: ONE stack buffer + one append per row. The old path did
-        // ~12 wstring appends per entry (and digit loops into the string);
-        // on a 20k-file folder that was tens of thousands of small growths.
-        WCHAR row[kPrefix + kName + 3 + kExt + 3 + kSize + 3 + kDate + 3 + kTime + 3 + kAttr + 4];
-        int r = 0;
-        row[r++] = L' ';
-        row[r++] = e.tagged ? L'\x25CF' : L' ';
-        row[r++] = L' ';
-        row[r++] = (e.isDir || e.isZip) ? L'\x25B8' : L' ';
-        row[r++] = L' ';
-        memcpy(row + r, nameField, (size_t)kName * sizeof(WCHAR));
-        r += kName;
-        row[r++] = L' ';
-        row[r++] = L'\x2502';
-        row[r++] = L' ';
-        memcpy(row + r, extField, (size_t)kExt * sizeof(WCHAR));
-        r += kExt;
-        row[r++] = L' ';
-        row[r++] = L'\x2502';
-        row[r++] = L' ';
-        memcpy(row + r, sizeField, (size_t)kSize * sizeof(WCHAR));
-        r += kSize;
-        row[r++] = L' ';
-        row[r++] = L'\x2502';
-        row[r++] = L' ';
-        {
-            // 11.06: the date and time live in SEPARATE columns (V-style). The
-            // grid is always emitted: a failed conversion shows blank cells
-            // instead of a row whose columns slide left.
-            FILETIME ftLocal = {};
-            SYSTEMTIME st = {};
-            const bool bTime = (!e.isUp && FileTimeToLocalFileTime(&e.ft, &ftLocal)
-                && FileTimeToSystemTime(&ftLocal, &st) && r + 19 <= (int)_countof(row));
-            if (bTime)
-            {
-                // 11.06 (2nd pass): dd/mm/yyyy, like V's Lister (same 10 cells)
-                WCHAR* d = row + r;
-                d[0] = (WCHAR)(L'0' + (st.wDay / 10) % 10);
-                d[1] = (WCHAR)(L'0' + st.wDay % 10);
-                d[2] = L'/';
-                d[3] = (WCHAR)(L'0' + (st.wMonth / 10) % 10);
-                d[4] = (WCHAR)(L'0' + st.wMonth % 10);
-                d[5] = L'/';
-                d[6] = (WCHAR)(L'0' + (st.wYear / 1000) % 10);
-                d[7] = (WCHAR)(L'0' + (st.wYear / 100) % 10);
-                d[8] = (WCHAR)(L'0' + (st.wYear / 10) % 10);
-                d[9] = (WCHAR)(L'0' + st.wYear % 10);
-                r += kDate;                                 // the date column (11 cells)
-            }
-            else
-            {
-                for (int k = 0; k < kDate; k++) row[r++] = L' ';
-            }
-            row[r++] = L' ';
-            row[r++] = L'\x2502';
-            row[r++] = L' ';
-            if (bTime)
-            {
-                WCHAR* d = row + r;
-                d[0] = (WCHAR)(L'0' + (st.wHour / 10) % 10);
-                d[1] = (WCHAR)(L'0' + st.wHour % 10);
-                d[2] = L':';
-                d[3] = (WCHAR)(L'0' + (st.wMinute / 10) % 10);
-                d[4] = (WCHAR)(L'0' + st.wMinute % 10);
-                r += kTime;                                 // the time column (5 cells)
-            }
-            else
-            {
-                for (int k = 0; k < kTime; k++) row[r++] = L' ';
-            }
-        }
-        row[r++] = L' ';
-        row[r++] = L'\x2502';
-        row[r++] = L' ';
-        memcpy(row + r, attrField, (size_t)kAttr * sizeof(WCHAR));
-        r += kAttr;
-        row[r++] = L'\r';
-        row[r++] = L'\n';
-        listing.append(row, (size_t)r);
-    }
-
-    // 11.06 (2nd pass): the drive's free/total space for the V-style footer.
-    // Fetched ONCE per rebuild (the 10.32 ban on per-row system calls covers
-    // this too); a non-drive path or a failing volume just leaves it blank.
-    WCHAR szDisk[96] = L"";
-    {
-        ULARGE_INTEGER qwFree = {}, qwTot = {};
-        if (GetDiskFreeSpaceExW(g_szListerDir, &qwFree, &qwTot, nullptr)
-            && g_szListerDir[0] != L'\0' && g_szListerDir[1] == L':')
-        {
-            WCHAR szFree[32], szTot[32];
-            ListerHumanSize(szFree, 32, qwFree.QuadPart);
-            ListerHumanSize(szTot, 32, qwTot.QuadPart);
-            wnsprintfW(szDisk, 96, L"%c: %s free, %s total", g_szListerDir[0], szFree, szTot);
-        }
-    }
-
-    // footer: blank, rule, summary
-    listing += L"\r\n ";
-    {
-        const int aw[6] = { kPrefix + kName - 1, kExt, kSize, kDate, kTime, kAttr };
-        ListerRule(listing, aw, 6, L'\x2534');
-    }
-    listing += L"\r\n";
-    {
-        WCHAR szTotal[48], szFiles[48], footer[300];
-        // 11.06 (2nd pass): the total goes human, V-style ("20 files  6.59 MB");
-        // the Size column still shows every file's exact byte count.
-        ListerHumanSize(szTotal, 48, totalBytes);
-        FormatU64Locale(szFiles, 48, (ULONGLONG)nFiles);
-        const int nTag = ListerTaggedCount();
-        // 10.31: each append is bounded by remaining room (was unbounded
-        // wsprintfW chain into footer[300] with optional mask/cap clauses).
-        int k = wnsprintfW(footer, (int)_countof(footer), L"  %s files   %d folders   %s", szFiles, nDirs, szTotal);
-        if (k < 0) k = 0;
-        auto rem = [&]() { return (int)_countof(footer) - k - 3; };   // reserve CRLF + NUL
-        int n;
-        if (nZips > 0 && rem() > 1 && (n = wnsprintfW(footer + k, rem(), L"   %d archive(s)", nZips)) > 0) k += n;
-        if (nTag > 0 && rem() > 1 && (n = wnsprintfW(footer + k, rem(), L"   %d tagged", nTag)) > 0) k += n;
-        if (g_cListerHidden > 0 && rem() > 1 && (n = wnsprintfW(footer + k, rem(), L"   %d hidden by mask", g_cListerHidden)) > 0) k += n;
-        if (g_cLister >= (int)kListerMax && rem() > 1 && (n = wnsprintfW(footer + k, rem(), L"   (list capped at %d)", (int)kListerMax)) > 0) k += n;
-        if (szDisk[0] != L'\0' && rem() > 1 && (n = wnsprintfW(footer + k, rem(), L"   |   %s", szDisk)) > 0) k += n;
-        if (k + 2 < (int)_countof(footer))
-        {
-            footer[k++] = L'\r';
-            footer[k++] = L'\n';
-            footer[k] = L'\0';
-        }
-        listing += footer;
-    }
-
-    const size_t cch = listing.size();
-    // 11.00: AllocViewText — every view text is one owner class (FreeViewText);
-    // the plain new[] here used to leak the listing on every F5 / sort.
+    LvEnsure();
+    WCHAR status[MAX_PATH + 80];
+    wnsprintfW(status, (int)_countof(status), L"Lister: %s  (%d items)",
+        g_szListerDir, g_cLister);
+    const int cch = lstrlenW(status);
     WCHAR* pText = AllocViewText((DWORD)cch);
-    if (pText == nullptr) { StatusFlash(L"Lister: out of memory."); return; }
-    memcpy(pText, listing.c_str(), (cch + 1) * sizeof(WCHAR));
-    TV_SetText(pText, (int)cch);
-
-    ListerFocusSel();
-
+    if (pText != nullptr)
+    {
+        memcpy(pText, status, ((size_t)cch + 1) * sizeof(WCHAR));
+        TV_SetText(pText, cch);
+    }
     if (hWndMain != nullptr)
     {
         WCHAR title[MAX_PATH + 40];
-        wnsprintfW(title, (int)_countof(title), L"4More \x2014 Lister: %s", g_szListerDir);
+        wnsprintfW(title, (int)_countof(title), L"4More \u2014 Lister: %s", g_szListerDir);
         SetWindowTextW(hWndMain, title);
     }
-    TabStripInvalidate();           // 11.00
+    if (g_hLv != nullptr)
+    {
+        LvFillFromLister();
+        LvShow(true, false);
+    }
+    TabStripInvalidate();
 }
-
 
 static int ListerTaggedCount(void)
 {
@@ -26922,94 +27151,14 @@ static void ListerToggleTag(void)
         return;
     if (g_iListerSel < 0 || g_iListerSel >= g_cLister || g_pLister[g_iListerSel].isUp)
         return;
-    ListerEntry& e = g_pLister[g_iListerSel];
-    e.tagged = !e.tagged;
-    const bool bOn = e.tagged;
-    const int iTagged = g_iListerSel;
-    if (g_iListerSel + 1 < g_cLister) g_iListerSel++;          // like Ins in every file manager: tag, then step down
-    // 9.09 (3rd pass): in-place patch. The tag mark is ONE character at a
-    // fixed column and the footer count is digits-only: when neither change
-    // touches the text length, the whole rebuild (buffer alloc + row loop +
-    // TV_SetText + line index + full repaint) collapses to two character
-    // writes plus the focus step — the per-Ins cost stops scaling with the
-    // directory size. The full repaint still runs (TvFocusRow invalidates),
-    // now painting the PATCHED text. Any surprise (wrap on, layout off-
-    // model, footer length change like the first tag or 9→10) falls back to
-    // the rebuild, which stays the source of truth.
-    bool bPatched = false;
-    const int cLinesModel = LISTER_HDR_LINES + g_cLister + 3;   // header + rows + blank/rule/footer
-    if (g_tv.pText != nullptr && g_tv.pLineStarts != nullptr && !g_bWrap && !g_bFilter &&
-        g_tv.cLines == cLinesModel)
-    {
-        const int iRow = LISTER_HDR_LINES + iTagged;
-        const int offRow = g_tv.pLineStarts[iRow];
-        if (offRow + 3 < g_tv.cch)
-        {
-            const WCHAR want = bOn ? L'\x25CF' : L' ';
-            if (g_tv.pText[offRow + 1] == want)
-            {
-                bPatched = true;                // already the right mark (defensive)
-            }
-            else if (g_tv.pText[offRow + 1] == L'\x25CF' || g_tv.pText[offRow + 1] == L' ')
-            {
-                g_tv.pText[offRow + 1] = want;
-                bPatched = true;
-            }
-        }
-        if (bPatched)
-        {
-            const int iFoot = LISTER_HDR_LINES + g_cLister + 2;
-            const int offFoot = g_tv.pLineStarts[iFoot];
-            // the footer is the LAST line: its start-array has no [iFoot + 1]
-            const int offFootEnd = (iFoot + 1 < g_tv.cLines) ? g_tv.pLineStarts[iFoot + 1] - 2 : g_tv.cch - 2;
-            int iWord = -1;
-            for (int i = offFoot; i + 6 <= offFootEnd; i++)
-            {
-                if (g_tv.pText[i] == L't' && g_tv.pText[i + 1] == L'a' && g_tv.pText[i + 2] == L'g' &&
-                    g_tv.pText[i + 3] == L'g' && g_tv.pText[i + 4] == L'e' && g_tv.pText[i + 5] == L'd')
-                {
-                    iWord = i;              // the LAST "tagged" (the footer's own)
-                }
-            }
-            if (iWord > offFoot)
-            {
-                int j = iWord - 1;
-                while (j > offFoot && g_tv.pText[j] >= L'0' && g_tv.pText[j] <= L'9')
-                {
-                    j--;
-                }
-                const int iDig0 = j + 1;
-                const int cOld = iWord - iDig0;
-                const int nTag = ListerTaggedCount();
-                WCHAR szNew[16];
-                const int cNew = wsprintfW(szNew, L"%d", nTag);
-                if (cNew == cOld)
-                {
-                    memcpy(g_tv.pText + iDig0, szNew, (size_t)cNew * sizeof(WCHAR));
-                }
-                else
-                {
-                    bPatched = false;       // count changed length (0→1, 9→10): rebuild
-                }
-            }
-            else
-            {
-                bPatched = false;           // footer has no "tagged" yet (first tag)
-            }
-        }
-    }
-    if (!bPatched)
-    {
-        ListerRefreshView();
-    }
+    g_pLister[g_iListerSel].tagged = !g_pLister[g_iListerSel].tagged;
+    const bool bOn = g_pLister[g_iListerSel].tagged;
+    if (g_iListerSel + 1 < g_cLister)
+        g_iListerSel++;
+    if (g_hLv != nullptr && IsWindowVisible(g_hLv))
+        LvFillFromLister();
     else
-    {
-        ListerFocusSel();                   // caret steps down; the selection delta repaints the patched ROW
-        // 9.17: the patched footer digit used to ride TvFocusRow's full
-        // invalidate; that is a 2-row delta now — repaint the footer line
-        // explicitly (this is exactly the bPatched case: the count fits).
-        TvInvalidateTextRow(hEdit, g_tv.cLines - 1);
-    }
+        ListerFocusSel();
     StatusFlash(bOn ? L"Lister: tagged." : L"Lister: untagged.");
 }
 
@@ -27178,6 +27327,7 @@ static void ListerOpenSelected(void)
     // Keep the entry list so ESC can return to this directory
     g_bListerReturn = true;
     g_bListerMode = false;
+    LvShow(false, false);                       // 11.07: uncover the text view
     // Enter / Space: archives MUST open as member lists. Clear any leftover
     // F3 "view as file" intent so a prior cancelled F3 cannot force raw/Hex.
     g_bLoadSkipArchive = false;
@@ -27216,6 +27366,7 @@ static void ListerViewSelected(void)
     ListerJoinPath(szPath, MAX_PATH, g_szListerDir, LName(e));
     g_bListerReturn = true;
     g_bListerMode = false;
+    LvShow(false, false);                       // 11.07
     g_bLoadSkipArchive = true;   // do not EnterZipMode — view raw bytes only
     g_bZipOpenAsFile = false;    // not a member extract
     LoadFile(szPath);
@@ -27492,6 +27643,70 @@ static bool ListerAdd(const WCHAR* pszName, bool bDir, bool bUp, ULONGLONG qwSiz
 
 // Read + sort the folder (szDir is already normalized). Leaves the viewer in Lister state; the
 // caller repaints with ListerRefreshView.
+static unsigned __stdcall ListerScanThread(void* pv)
+{
+    ListerScanJob* job = (ListerScanJob*)pv;
+    if (job == nullptr) return 0;
+    try {
+        job->pool.reserve(16384);
+        job->ents.reserve(1024);
+        const FILETIME ftNone = {};
+        auto add = [&](const WCHAR* name, bool isDir, bool isUp, ULONGLONG sz, FILETIME ft, DWORD attr) -> bool {
+            if ((int)job->ents.size() >= (int)kListerMax) return false;
+            const size_t off = job->pool.size();
+            const size_t n = (size_t)lstrlenW(name) + 1;
+            job->pool.insert(job->pool.end(), name, name + n);
+            ListerEntry e = {};
+            e.nameOff = (DWORD)off;
+            e.attr = attr;
+            e.isDir = isDir;
+            e.tagged = false;
+            e.isZip = (!isDir && !isUp && ZipExtIsArchive(name) != 0);
+            e.isUp = isUp;
+            e.size = sz;
+            e.ft = ft;
+            job->ents.push_back(e);
+            return true;
+        };
+        if (!PathIsRootW(job->szDir))
+            add(L"..", true, true, 0, ftNone, 0);
+        WCHAR szMask[MAX_PATH + 4];
+        ListerJoinPath(szMask, MAX_PATH + 4, job->szDir, L"*");
+        WIN32_FIND_DATAW fd = {};
+        HANDLE hFind = FindFirstFileW(szMask, &fd);
+        if (hFind != INVALID_HANDLE_VALUE)
+        {
+            do
+            {
+                if (fd.cFileName[0] == L'.' &&
+                    (fd.cFileName[1] == 0 ||
+                     (fd.cFileName[1] == L'.' && fd.cFileName[2] == 0)))
+                    continue;
+                const bool bDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                if (!bDir && job->szMask[0] != 0 && !PathMatchSpecW(fd.cFileName, job->szMask))
+                {
+                    job->cHidden++;
+                    continue;
+                }
+                if ((int)job->ents.size() >= (int)kListerMax)
+                    break;
+                const ULONGLONG qw = bDir ? 0ULL : (((ULONGLONG)fd.nFileSizeHigh << 32) | (ULONGLONG)fd.nFileSizeLow);
+                if (!add(fd.cFileName, bDir, false, qw, fd.ftLastWriteTime, fd.dwFileAttributes))
+                    break;
+            } while (FindNextFileW(hFind, &fd));
+            FindClose(hFind);
+        }
+    } catch (...) {
+        job->ents.clear();
+        job->pool.clear();
+    }
+    if (hWndMain != nullptr)
+        PostMessageW(hWndMain, WM_APP_LISTERSCAN, 0, (LPARAM)job);
+    else
+        delete job;
+    return 0;
+}
+
 static void ListerLoadDir(const WCHAR* pszDir)
 {
     ListerFree();
@@ -27499,7 +27714,7 @@ static void ListerLoadDir(const WCHAR* pszDir)
     g_bListerMode = true;
     g_bListerReturn = false;
     g_iListerSel = 0;
-    ViewerStateReset();                         // 11.04: was conditional on g_bCsvAuto — a manual table and a live filter leaked into the listing
+    ViewerStateReset();
 
     if (pFileBytes != nullptr)
     {
@@ -27507,45 +27722,708 @@ static void ListerLoadDir(const WCHAR* pszDir)
         pFileBytes = nullptr;
         cbFile = 0;
     }
-    g_szCurrentFile[0] = L'\0';
+    g_szCurrentFile[0] = 0;
     g_cbFileTotal = 0;
     iView = VIEW_UTF16;
     g_iLastTextView = VIEW_UTF16;
 
-    try { g_listerPool.reserve(16384); } catch (...) {}
-    const FILETIME ftNone = {};
-    if (!PathIsRootW(pszDir))
-        ListerAdd(L"..", true, true, 0, ftNone, 0);
-
-    WCHAR szMask[MAX_PATH + 4];
-    ListerJoinPath(szMask, MAX_PATH + 4, pszDir, L"*");
-    WIN32_FIND_DATAW fd = {};
-    HANDLE hFind = FindFirstFileW(szMask, &fd);
-    if (hFind != INVALID_HANDLE_VALUE)
+    // 12.01: FindFirstFile on a worker so large folders do not freeze the UI
+    ListerScanJob* job = new (std::nothrow) ListerScanJob();
+    if (job == nullptr)
     {
-        do
-        {
-            if (fd.cFileName[0] == L'.' &&
-                (fd.cFileName[1] == L'\0' ||
-                 (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0')))
-                continue;
-            const bool bDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-            if (!bDir && g_szListerMask[0] != L'\0' && !PathMatchSpecW(fd.cFileName, g_szListerMask))
-            {
-                g_cListerHidden++;                                 // the mask only filters files
-                continue;
-            }
-            // 10.30: stop before the hard cap so qsort + RefreshView stay responsive.
-            if (g_cLister >= (int)kListerMax)
-                break;
-            const ULONGLONG qw = bDir ? 0ULL : (((ULONGLONG)fd.nFileSizeHigh << 32) | (ULONGLONG)fd.nFileSizeLow);
-            if (!ListerAdd(fd.cFileName, bDir, false, qw, fd.ftLastWriteTime, fd.dwFileAttributes))
-                break;
-        } while (FindNextFileW(hFind, &fd));
-        FindClose(hFind);
+        StatusFlash(L"Lister: out of memory.");
+        return;
     }
-    if (g_cLister > 1)
-        qsort(g_pLister, (size_t)g_cLister, sizeof(ListerEntry), ListerCmp);
+    lstrcpynW(job->szDir, pszDir, MAX_PATH);
+    lstrcpynW(job->szMask, g_szListerMask, 96);
+    job->cHidden = 0;
+    job->seq = InterlockedIncrement(&g_listerScanSeq);
+    g_bListerScanning = true;
+    StatusFlash(L"Lister: reading directory...");
+    const uintptr_t h = _beginthreadex(nullptr, 0, ListerScanThread, job, 0, nullptr);
+    if (h == 0)
+    {
+        // Fallback: run on UI thread
+        ListerScanThread(job);
+    }
+    else
+    {
+        CloseHandle((HANDLE)h);
+    }
+}
+
+
+
+/* -------------------------------------------------------------------------------------------- */
+// 11.07: SysListView32 overlay for the Lister and the ZIP list — real columns,
+// shell icons (system image list), double-click / Enter open. The text listing
+// is still built so keyboard/session paths that walk the TextView keep working;
+// when the ListView is visible it owns focus and selection feedback.
+// Extension → system icon index cache (avoids SHGetFileInfo per identical ext).
+// Directories always use a fixed dummy name so SHGFI_USEFILEATTRIBUTES returns
+// the real folder icon (passing "C:\foo" or "." can yield a drive/special icon).
+enum { kIconCacheN = 96 };
+static struct { WCHAR ext[16]; int idx; } s_iconCache[kIconCacheN];
+static int s_iconCacheN = 0;
+static int s_iconDir = -1;
+
+static int LvIconIndex(LPCWSTR pszPath, bool bDir)
+{
+    if (bDir)
+    {
+        if (s_iconDir >= 0)
+            return s_iconDir;
+        SHFILEINFOW sfi = {};
+        // Dummy leaf with DIRECTORY attr → standard closed-folder icon
+        const DWORD_PTR r = SHGetFileInfoW(L"Folder", FILE_ATTRIBUTE_DIRECTORY, &sfi, sizeof(sfi),
+            SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
+        if (r == 0)
+            return 0;
+        if (g_hLvSys == nullptr)
+            g_hLvSys = (HIMAGELIST)r;
+        s_iconDir = (int)sfi.iIcon;
+        return s_iconDir;
+    }
+    // Files: cache by extension; query with "x.ext" so attributes path is stable
+    WCHAR key[16] = {};
+    const WCHAR* dot = (pszPath != nullptr) ? PathFindExtensionW(pszPath) : nullptr;
+    if (dot != nullptr && dot[0] == L'.' && dot[1] != 0)
+        lstrcpynW(key, dot, 16);
+    else
+        lstrcpynW(key, L".", 16);   // no extension
+    for (int i = 0; i < s_iconCacheN; i++)
+    {
+        if (lstrcmpiW(s_iconCache[i].ext, key) == 0)
+            return s_iconCache[i].idx;
+    }
+    WCHAR probe[32];
+    if (key[0] == L'.' && key[1] != 0)
+        wsprintfW(probe, L"x%s", key);   // "x.txt", "x.zip", …
+    else
+        lstrcpynW(probe, L"x", 32);
+    SHFILEINFOW sfi = {};
+    const DWORD_PTR r = SHGetFileInfoW(probe, FILE_ATTRIBUTE_NORMAL, &sfi, sizeof(sfi),
+        SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
+    if (r == 0)
+        return 0;
+    if (g_hLvSys == nullptr)
+        g_hLvSys = (HIMAGELIST)r;
+    const int idx = (int)sfi.iIcon;
+    if (s_iconCacheN < kIconCacheN)
+    {
+        lstrcpynW(s_iconCache[s_iconCacheN].ext, key, 16);
+        s_iconCache[s_iconCacheN].idx = idx;
+        s_iconCacheN++;
+    }
+    return idx;
+}
+
+static void LvEnsure(void)
+{
+    if (g_hLv != nullptr || hWndMain == nullptr)
+        return;
+    INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES };
+    InitCommonControlsEx(&icc);
+    g_hLv = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
+        WS_CHILD | WS_TABSTOP | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS
+        | LVS_SHAREIMAGELISTS | LVS_OWNERDATA,  // 12.06: virtual list
+        0, 0, 0, 0, hWndMain, (HMENU)(UINT_PTR)40001, hInst, nullptr);
+    if (g_hLv == nullptr)
+        return;
+    ListView_SetExtendedListViewStyle(g_hLv,
+        LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_HEADERDRAGDROP | LVS_EX_LABELTIP);
+
+    // System small-icon list (shared — never DestroyImageList)
+    SHFILEINFOW sfi = {};
+    HIMAGELIST hil = (HIMAGELIST)SHGetFileInfoW(L".", FILE_ATTRIBUTE_DIRECTORY, &sfi,
+        sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
+    if (hil != nullptr)
+    {
+        g_hLvSys = hil;
+        ListView_SetImageList(g_hLv, hil, LVSIL_SMALL);
+    }
+
+    WCHAR colName[] = L"Name"; WCHAR colExt[] = L"Ext"; WCHAR colSize[] = L"Size";
+    WCHAR colDate[] = L"Date"; WCHAR colTime[] = L"Time"; WCHAR colAttr[] = L"Attr";
+    WCHAR* colTitles[LV_COL_COUNT] = { colName, colExt, colSize, colDate, colTime, colAttr };
+    const int colCx[LV_COL_COUNT] = { 220, 56, 90, 90, 56, 48 };
+    for (int i = 0; i < LV_COL_COUNT; i++)
+    {
+        LVCOLUMNW col = {};
+        col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM | LVCF_FMT;
+        col.pszText = colTitles[i];
+        col.cx = colCx[i];
+        col.iSubItem = i;
+        col.fmt = (i == LV_COL_SIZE) ? LVCFMT_RIGHT : LVCFMT_LEFT;
+        ListView_InsertColumn(g_hLv, i, &col);
+    }
+    if (hFont != nullptr)
+        SendMessageW(g_hLv, WM_SETFONT, (WPARAM)hFont, FALSE);
+    ShowWindow(g_hLv, SW_HIDE);
+}
+
+static void LvDestroy(void)
+{
+    if (g_hLv != nullptr)
+    {
+        DestroyWindow(g_hLv);
+        g_hLv = nullptr;
+    }
+    g_hLvSys = nullptr;   // system list — not ours
+}
+
+static void LvShow(bool bShow, bool bZip)
+{
+    LvEnsure();
+    if (g_hLv == nullptr)
+        return;
+    g_bLvZip = bZip;
+    ShowWindow(g_hLv, bShow ? SW_SHOW : SW_HIDE);
+    if (hEdit != nullptr)
+        ShowWindow(hEdit, bShow ? SW_HIDE : SW_SHOW);
+    if (bShow)
+    {
+        LayoutEdit();
+        SetFocus(g_hLv);
+    }
+    else if (hEdit != nullptr)
+        SetFocus(hEdit);
+}
+
+static void LvIconPrewarmStart(void); // forward
+
+static void LvFillFromLister(void)
+{
+    LvEnsure();
+    if (g_hLv == nullptr)
+        return;
+    // 12.06: virtual list — only publish the count; LVN_GETDISPINFO supplies cells
+    SendMessageW(g_hLv, WM_SETREDRAW, FALSE, 0);
+    ListView_SetItemCountEx(g_hLv, g_cLister, LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
+    SendMessageW(g_hLv, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(g_hLv, nullptr, TRUE);
+    LvApplyColWidths(g_lvColUser ? false : true);
+    LvUpdateHeaders();
+    LvSyncSel();
+    LvIconPrewarmStart();
+}
+
+static void LvFillFromZip(void)
+{
+    LvEnsure();
+    if (g_hLv == nullptr || g_pZip == nullptr)
+        return;
+    const unsigned nAll = ZipCount(g_pZip);
+    const int n = (int)((nAll > kZipListMax) ? (unsigned)kZipListMax : nAll);
+    SendMessageW(g_hLv, WM_SETREDRAW, FALSE, 0);
+    ListView_SetItemCountEx(g_hLv, n, LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
+    SendMessageW(g_hLv, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(g_hLv, nullptr, TRUE);
+    LvApplyColWidths(g_lvColUser ? false : true);
+    LvSyncSel();
+    LvIconPrewarmStart();
+}
+
+// 12.06: fill one virtual cell (Lister or ZIP)
+static void LvGetDispInfo(NMLVDISPINFOW* pInfo)
+{
+    if (pInfo == nullptr || g_hLv == nullptr)
+        return;
+    const int i = pInfo->item.iItem;
+    const int col = pInfo->item.iSubItem;
+    if (i < 0 || col < 0)
+        return;
+
+    if (g_bLvZip)
+    {
+        if (g_pZip == nullptr)
+            return;
+        const unsigned nAll = ZipCount(g_pZip);
+        const int n = (int)((nAll > kZipListMax) ? (unsigned)kZipListMax : nAll);
+        if (i >= n)
+            return;
+        char nameA[260] = {};
+        int isDir = 0;
+        ULONGLONG sz = 0;
+        FILETIME ft = {};
+        ZipEntryStat(g_pZip, (unsigned)i, nameA, (unsigned)sizeof(nameA), &isDir, &sz, &ft);
+        WCHAR nameW[260] = {};
+        MultiByteToWideChar(CP_UTF8, 0, nameA, -1, nameW, 260);
+        if (pInfo->item.mask & LVIF_IMAGE)
+        {
+            pInfo->item.iImage = LvIconIndex(nameW, isDir != 0);
+        }
+        if (pInfo->item.mask & LVIF_TEXT)
+        {
+            WCHAR buf[260] = {};
+            if (col == LV_COL_NAME)
+                lstrcpynW(buf, nameW, 260);
+            else if (col == LV_COL_EXT)
+            {
+                if (isDir) lstrcpynW(buf, L"<DIR>", 260);
+                else {
+                    const WCHAR* dot = PathFindExtensionW(nameW);
+                    if (dot && dot[0] == L'.') lstrcpynW(buf, dot + 1, 260);
+                }
+            }
+            else if (col == LV_COL_SIZE)
+            {
+                if (!isDir) FormatU64Locale(buf, 260, sz);
+            }
+            else if (col == LV_COL_DATE || col == LV_COL_TIME)
+            {
+                if (ft.dwLowDateTime || ft.dwHighDateTime)
+                {
+                    FILETIME ftLocal = {};
+                    SYSTEMTIME st = {};
+                    if (FileTimeToLocalFileTime(&ft, &ftLocal) && FileTimeToSystemTime(&ftLocal, &st))
+                    {
+                        if (col == LV_COL_DATE)
+                            wsprintfW(buf, L"%02u/%02u/%04u", st.wDay, st.wMonth, st.wYear);
+                        else
+                            wsprintfW(buf, L"%02u:%02u", st.wHour, st.wMinute);
+                    }
+                }
+            }
+            else if (col == LV_COL_ATTR && isDir)
+                buf[0] = L'd';
+            if (pInfo->item.pszText && pInfo->item.cchTextMax > 0)
+                lstrcpynW(pInfo->item.pszText, buf, pInfo->item.cchTextMax);
+        }
+        return;
+    }
+
+    // Lister
+    if (g_pLister == nullptr || i >= g_cLister)
+        return;
+    const ListerEntry& e = g_pLister[i];
+    const WCHAR* name = LName(e);
+    if (pInfo->item.mask & LVIF_IMAGE)
+    {
+        if (e.isUp || e.isDir)
+            pInfo->item.iImage = LvIconIndex(nullptr, true);
+        else
+            pInfo->item.iImage = LvIconIndex(name, false);
+    }
+    if (pInfo->item.mask & LVIF_TEXT)
+    {
+        WCHAR buf[MAX_PATH + 4] = {};
+        if (col == LV_COL_NAME)
+        {
+            if (e.tagged && !e.isUp)
+            {
+                buf[0] = 0x25CF;
+                buf[1] = L' ';
+                lstrcpynW(buf + 2, name, MAX_PATH);
+            }
+            else
+                lstrcpynW(buf, name, MAX_PATH);
+        }
+        else if (col == LV_COL_EXT)
+        {
+            if (e.isDir || e.isUp) lstrcpynW(buf, L"<DIR>", 32);
+            else {
+                const WCHAR* dot = PathFindExtensionW(name);
+                if (dot && dot[0] == L'.') lstrcpynW(buf, dot + 1, 32);
+            }
+        }
+        else if (col == LV_COL_SIZE)
+        {
+            if (!e.isDir && !e.isUp)
+                FormatU64Locale(buf, (int)_countof(buf), e.size);
+        }
+        else if (col == LV_COL_DATE || col == LV_COL_TIME)
+        {
+            if (!e.isUp)
+            {
+                FILETIME ftLocal = {};
+                SYSTEMTIME st = {};
+                if (FileTimeToLocalFileTime(&e.ft, &ftLocal) && FileTimeToSystemTime(&ftLocal, &st))
+                {
+                    if (col == LV_COL_DATE)
+                        wsprintfW(buf, L"%02u/%02u/%04u", st.wDay, st.wMonth, st.wYear);
+                    else
+                        wsprintfW(buf, L"%02u:%02u", st.wHour, st.wMinute);
+                }
+            }
+        }
+        else if (col == LV_COL_ATTR && !e.isUp)
+        {
+            int a = 0;
+            if (e.attr & FILE_ATTRIBUTE_READONLY)  buf[a++] = L'r';
+            if (e.attr & FILE_ATTRIBUTE_HIDDEN)    buf[a++] = L'h';
+            if (e.attr & FILE_ATTRIBUTE_SYSTEM)    buf[a++] = L's';
+            if (e.attr & FILE_ATTRIBUTE_ARCHIVE)   buf[a++] = L'a';
+            buf[a] = 0;
+        }
+        if (pInfo->item.pszText && pInfo->item.cchTextMax > 0)
+            lstrcpynW(pInfo->item.pszText, buf, pInfo->item.cchTextMax);
+    }
+}
+
+// 12.06: background icon prewarm for unique extensions currently listed
+struct IconPrewarmJob {
+    LONG seq;
+    std::vector<std::wstring> keys; // ".txt", ".cpp", ...
+};
+static unsigned __stdcall IconPrewarmThread(void* pv)
+{
+    IconPrewarmJob* job = (IconPrewarmJob*)pv;
+    if (job == nullptr) return 0;
+    for (size_t i = 0; i < job->keys.size(); i++)
+    {
+        if (InterlockedCompareExchange(&g_iconPrewarmSeq, 0, 0) != job->seq)
+            break;
+        const WCHAR* key = job->keys[i].c_str();
+        WCHAR probe[32];
+        if (key[0] == L'.' && key[1] != 0)
+            wsprintfW(probe, L"x%s", key);
+        else
+            lstrcpynW(probe, L"x", 32);
+        SHFILEINFOW sfi = {};
+        SHGetFileInfoW(probe, FILE_ATTRIBUTE_NORMAL, &sfi, sizeof(sfi),
+            SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
+        (void)sfi; // warms the shell icon cache; UI fills s_iconCache in GETDISPINFO
+    }
+    if (hWndMain != nullptr
+        && InterlockedCompareExchange(&g_iconPrewarmSeq, 0, 0) == job->seq)
+        PostMessageW(hWndMain, WM_APP_ICONPREWARM, 0, 0);
+    delete job;
+    return 0;
+}
+
+static void LvIconPrewarmStart(void)
+{
+    if (g_hLv == nullptr) return;
+    IconPrewarmJob* job = new (std::nothrow) IconPrewarmJob();
+    if (job == nullptr) return;
+    job->seq = InterlockedIncrement(&g_iconPrewarmSeq);
+    // Collect unique extensions from current list
+    if (g_bLvZip && g_pZip != nullptr)
+    {
+        const unsigned nAll = ZipCount(g_pZip);
+        const int n = (int)((nAll > kZipListMax) ? (unsigned)kZipListMax : nAll);
+        for (int i = 0; i < n && (int)job->keys.size() < 64; i++)
+        {
+            char nameA[260] = {};
+            int isDir = 0;
+            ZipEntryStat(g_pZip, (unsigned)i, nameA, (unsigned)sizeof(nameA), &isDir, nullptr, nullptr);
+            if (isDir) continue;
+            WCHAR nameW[260] = {};
+            MultiByteToWideChar(CP_UTF8, 0, nameA, -1, nameW, 260);
+            const WCHAR* dot = PathFindExtensionW(nameW);
+            if (!dot || !dot[0]) continue;
+            WCHAR key[16] = {};
+            lstrcpynW(key, dot, 16);
+            bool found = false;
+            for (size_t k = 0; k < job->keys.size(); k++)
+                if (lstrcmpiW(job->keys[k].c_str(), key) == 0) { found = true; break; }
+            if (!found) job->keys.push_back(key);
+        }
+    }
+    else if (g_pLister != nullptr)
+    {
+        for (int i = 0; i < g_cLister && (int)job->keys.size() < 64; i++)
+        {
+            const ListerEntry& e = g_pLister[i];
+            if (e.isDir || e.isUp) continue;
+            const WCHAR* name = LName(e);
+            const WCHAR* dot = PathFindExtensionW(name);
+            if (!dot || !dot[0]) continue;
+            WCHAR key[16] = {};
+            lstrcpynW(key, dot, 16);
+            bool found = false;
+            for (size_t k = 0; k < job->keys.size(); k++)
+                if (lstrcmpiW(job->keys[k].c_str(), key) == 0) { found = true; break; }
+            if (!found) job->keys.push_back(key);
+        }
+    }
+    if (job->keys.empty()) { delete job; return; }
+    const uintptr_t th = _beginthreadex(nullptr, 0, IconPrewarmThread, job, 0, nullptr);
+    if (th == 0) delete job;
+    else CloseHandle((HANDLE)th);
+}
+
+// 11.07: apply stored widths, or measure content against the client area.
+static void LvApplyColWidths(bool bFromContent)
+{
+    if (g_hLv == nullptr)
+        return;
+    // User/INI widths already known
+    if (g_lvColUser && !bFromContent)
+    {
+        for (int c = 0; c < LV_COL_COUNT; c++)
+        {
+            if (g_lvColW[c] > 0)
+                ListView_SetColumnWidth(g_hLv, c, g_lvColW[c]);
+        }
+        return;
+    }
+    if (!bFromContent)
+        return;
+
+    // 12.07: measure from the model (virtual list has no stored item text)
+    HDC hdc = GetDC(g_hLv);
+    if (hdc == nullptr)
+        return;
+    HFONT hUse = (hFont != nullptr) ? hFont : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    HGDIOBJ hOld = SelectObject(hdc, hUse);
+    const int iconPad = GetSystemMetrics(SM_CXSMICON) + 8;
+    int maxW[LV_COL_COUNT] = {};
+    static const WCHAR* kHdr[LV_COL_COUNT] = { L"Name ****", L"Ext ****", L"Size ****", L"Date ****", L"Time ****", L"Attr **" };
+    SIZE sz = {};
+    for (int c = 0; c < LV_COL_COUNT; c++)
+    {
+        GetTextExtentPoint32W(hdc, kHdr[c], lstrlenW(kHdr[c]), &sz);
+        maxW[c] = sz.cx + 16;
+    }
+    maxW[LV_COL_NAME] += iconPad;
+    auto widen = [&](int col, const WCHAR* s, int pad)
+    {
+        if (s == nullptr || s[0] == 0) return;
+        GetTextExtentPoint32W(hdc, s, lstrlenW(s), &sz);
+        const int need = sz.cx + pad;
+        if (need > maxW[col]) maxW[col] = need;
+    };
+    if (!g_bLvZip && g_pLister != nullptr)
+    {
+        const int nSample = (g_cLister > 200) ? 200 : g_cLister;
+        WCHAR buf[48];
+        for (int i = 0; i < nSample; i++)
+        {
+            const ListerEntry& e = g_pLister[i];
+            const WCHAR* name = LName(e);
+            widen(LV_COL_NAME, name, iconPad);
+            if (e.isDir || e.isUp) widen(LV_COL_EXT, L"<DIR>", 12);
+            else {
+                const WCHAR* dot = PathFindExtensionW(name);
+                if (dot && dot[0] == L'.') widen(LV_COL_EXT, dot + 1, 12);
+            }
+            if (!e.isDir && !e.isUp)
+            {
+                FormatU64Locale(buf, 48, e.size);
+                widen(LV_COL_SIZE, buf, 12);
+            }
+            widen(LV_COL_DATE, L"00/00/0000", 12);
+            widen(LV_COL_TIME, L"00:00", 12);
+            widen(LV_COL_ATTR, L"rhsa", 12);
+        }
+    }
+    else if (g_bLvZip && g_pZip != nullptr)
+    {
+        const unsigned nAll = ZipCount(g_pZip);
+        const int n = (int)((nAll > kZipListMax) ? (unsigned)kZipListMax : nAll);
+        const int nSample = (n > 200) ? 200 : n;
+        WCHAR nameW[260], buf[48];
+        char nameA[260];
+        for (int i = 0; i < nSample; i++)
+        {
+            int isDir = 0; ULONGLONG fsz = 0;
+            nameA[0] = 0;
+            ZipEntryStat(g_pZip, (unsigned)i, nameA, (unsigned)sizeof(nameA), &isDir, &fsz, nullptr);
+            MultiByteToWideChar(CP_UTF8, 0, nameA, -1, nameW, 260);
+            widen(LV_COL_NAME, nameW, iconPad);
+            if (isDir) widen(LV_COL_EXT, L"<DIR>", 12);
+            else {
+                const WCHAR* dot = PathFindExtensionW(nameW);
+                if (dot && dot[0] == L'.') widen(LV_COL_EXT, dot + 1, 12);
+            }
+            if (!isDir) { FormatU64Locale(buf, 48, fsz); widen(LV_COL_SIZE, buf, 12); }
+            widen(LV_COL_DATE, L"00/00/0000", 12);
+            widen(LV_COL_TIME, L"00:00", 12);
+        }
+    }
+    SelectObject(hdc, hOld);
+    ReleaseDC(g_hLv, hdc);
+
+    // Fit into client width: Name absorbs slack / shrinks first
+    RECT rc = {};
+    GetClientRect(g_hLv, &rc);
+    const int avail = (rc.right > 40) ? rc.right - 4 : 600;
+    int fixed = 0;
+    for (int c = 1; c < LV_COL_COUNT; c++)
+    {
+        if (maxW[c] < 40) maxW[c] = 40;
+        if (maxW[c] > 160) maxW[c] = 160;
+        fixed += maxW[c];
+    }
+    int nameW = avail - fixed;
+    if (nameW < 120) nameW = 120;
+    if (nameW > maxW[0] && maxW[0] > 120)
+        nameW = maxW[0] + 8;   // don't over-stretch if content is short
+    if (nameW > avail - 100)
+        nameW = avail - 100;
+    if (nameW < 80) nameW = 80;
+    maxW[0] = nameW;
+
+    for (int c = 0; c < LV_COL_COUNT; c++)
+    {
+        g_lvColW[c] = maxW[c];
+        ListView_SetColumnWidth(g_hLv, c, maxW[c]);
+    }
+}
+
+static void LvSaveColWidths(void)
+{
+    if (g_hLv == nullptr)
+        return;
+    for (int c = 0; c < LV_COL_COUNT; c++)
+    {
+        const int w = ListView_GetColumnWidth(g_hLv, c);
+        if (w > 0)
+            g_lvColW[c] = w;
+    }
+    g_lvColUser = true;
+}
+
+// 12.01: mark the sorted column with system header arrows (HDF_SORTUP/DOWN)
+static void LvUpdateHeaders(void)
+{
+    if (g_hLv == nullptr || g_bLvZip)
+        return;
+    HWND hHdr = ListView_GetHeader(g_hLv);
+    if (hHdr == nullptr)
+        return;
+    static const WCHAR* kBase[LV_COL_COUNT] = {
+        L"Name", L"Ext", L"Size", L"Date", L"Time", L"Attr"
+    };
+    static const int kKeyToCol[6] = {
+        LV_COL_NAME, LV_COL_SIZE, LV_COL_DATE, LV_COL_EXT, LV_COL_TIME, LV_COL_ATTR
+    };
+    const int iSortCol = (g_iListerSort >= 0 && g_iListerSort < 6) ? kKeyToCol[g_iListerSort] : -1;
+    for (int c = 0; c < LV_COL_COUNT; c++)
+    {
+        WCHAR title[32];
+        lstrcpynW(title, kBase[c], 32);
+        HDITEMW hi = {};
+        hi.mask = HDI_FORMAT | HDI_TEXT;
+        hi.pszText = title;
+        hi.cchTextMax = 32;
+        hi.fmt = HDF_STRING | ((c == LV_COL_SIZE) ? HDF_RIGHT : HDF_LEFT);
+        if (c == iSortCol)
+            hi.fmt |= (g_bListerSortDesc ? HDF_SORTDOWN : HDF_SORTUP);
+        Header_SetItem(hHdr, c, &hi);
+    }
+}
+
+
+
+// 12.04: native Windows header for CSV (fixed above the data TextView)
+static void CsvHdrEnsure(void)
+{
+    if (g_hCsvHdr != nullptr || hWndMain == nullptr)
+        return;
+    INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES | ICC_WIN95_CLASSES };
+    InitCommonControlsEx(&icc);
+    g_hCsvHdr = CreateWindowExW(0, WC_HEADERW, L"",
+        WS_CHILD | WS_VISIBLE | HDS_BUTTONS | HDS_HORZ | HDS_FULLDRAG | HDS_HOTTRACK,
+        0, 0, 0, 0, hWndMain, nullptr, hInst, nullptr);
+    if (g_hCsvHdr == nullptr)
+        return;
+    // 12.05: same font size as the rest of the app (editor Consolas)
+    if (hFont != nullptr)
+        SendMessageW(g_hCsvHdr, WM_SETFONT, (WPARAM)hFont, TRUE);
+    HDLAYOUT hdl = {};
+    RECT rc = { 0, 0, 100, 100 };
+    WINDOWPOS wp = {};
+    hdl.prc = &rc;
+    hdl.pwpos = &wp;
+    if (Header_Layout(g_hCsvHdr, &hdl) && wp.cy > 0)
+        g_csvHdrH = wp.cy;
+    else
+        g_csvHdrH = (iHexLineH > 0) ? (iHexLineH + 6) : 22;
+}
+
+static void CsvHdrUpdate(void)
+{
+    if (!g_bCsvMode || !g_csvValid || g_csvNCols <= 0 || g_bListerMode || g_bZipMode)
+    {
+        if (g_hCsvHdr != nullptr)
+            ShowWindow(g_hCsvHdr, SW_HIDE);
+        return;
+    }
+    CsvHdrEnsure();
+    if (g_hCsvHdr == nullptr)
+        return;
+    const int nOld = Header_GetItemCount(g_hCsvHdr);
+    for (int i = nOld - 1; i >= 0; --i)
+        Header_DeleteItem(g_hCsvHdr, i);
+
+    const int charW = (iHexCharW > 0) ? iHexCharW : 8;
+    const int gutW = (g_csvGutW > 0) ? g_csvGutW : 3;
+
+    // Gutter placeholder (matches "#" column width of data rows) — not sortable
+    {
+        HDITEMW hi = {};
+        hi.mask = HDI_TEXT | HDI_FORMAT | HDI_WIDTH;
+        hi.pszText = (LPWSTR)L"#";
+        hi.fmt = HDF_STRING | HDF_CENTER;
+        hi.cxy = (gutW + 3) * charW; // gutter + " │ "
+        Header_InsertItem(g_hCsvHdr, 0, &hi);
+    }
+    for (int c = 0; c < g_csvNCols; ++c)
+    {
+        WCHAR title[80];
+        if (g_bCsvHeader && !g_csvRows.empty() && c < (int)g_csvRows[0].size()
+            && !g_csvRows[0][(size_t)c].empty())
+            lstrcpynW(title, g_csvRows[0][(size_t)c].c_str(), 80);
+        else
+            wsprintfW(title, L"Col %d", c + 1);
+        HDITEMW hi = {};
+        hi.mask = HDI_TEXT | HDI_FORMAT | HDI_WIDTH;
+        hi.pszText = title;
+        hi.fmt = HDF_STRING | HDF_LEFT;
+        if (c == g_csvSortCol)
+            hi.fmt |= (g_csvSortDesc ? HDF_SORTDOWN : HDF_SORTUP);
+        int w = 8;
+        if (c < (int)g_csvW.size())
+            w = g_csvW[(size_t)c];
+        if (w < 4) w = 4;
+        if (w > 64) w = 64;
+        // +3 for the " │ " gap after the cell (except we put width on cell only;
+        // separator is absorbed into next column's left edge visually)
+        hi.cxy = w * charW + 3 * charW;
+        Header_InsertItem(g_hCsvHdr, c + 1, &hi);
+    }
+    ShowWindow(g_hCsvHdr, SW_SHOW);
+}
+
+static void CsvHdrLayout(int x, int y, int cx)
+{
+    if (g_hCsvHdr == nullptr || !IsWindowVisible(g_hCsvHdr))
+        return;
+    if (g_csvHdrH <= 0) g_csvHdrH = 22;
+    // Horizontal scroll: shift header left with the text (g_tv.iScrollX)
+    const int sx = (g_bCsvMode && g_csvValid) ? g_tv.iScrollX : 0;
+    MoveWindow(g_hCsvHdr, x - sx, y, cx + sx, g_csvHdrH, TRUE);
+}
+
+static void CsvHdrSyncScroll(void)
+{
+    if (g_hCsvHdr == nullptr || !IsWindowVisible(g_hCsvHdr) || hWndMain == nullptr)
+        return;
+    RECT rcMain = {}, rcEdit = {};
+    if (!GetClientRect(hWndMain, &rcMain) || hEdit == nullptr || !GetWindowRect(hEdit, &rcEdit))
+        return;
+    POINT pt = { rcEdit.left, rcEdit.top };
+    ScreenToClient(hWndMain, &pt);
+    int x = pt.x;
+    int y = pt.y - g_csvHdrH;
+    if (y < 0) y = 0;
+    int cx = rcEdit.right - rcEdit.left;
+    CsvHdrLayout(x, y, cx);
+}
+
+static void LvSyncSel(void)
+{
+    if (g_hLv == nullptr)
+        return;
+    const int i = g_bLvZip ? g_iZipSel : g_iListerSel;
+    const int n = ListView_GetItemCount(g_hLv);
+    if (i < 0 || i >= n)
+        return;
+    ListView_SetItemState(g_hLv, i, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    ListView_EnsureVisible(g_hLv, i, FALSE);
 }
 
 void EnterListerMode(const WCHAR* pszDir)
@@ -27689,9 +28567,12 @@ void PaintRuler(HDC hdc, RECT rcRuler)
         const int iColEnd = (pass == 0) ? iFreeze : 0x7FFFFFFF;
         for (; iCol < iColEnd; iCol++)
         {
-            const int x = rcRuler.left + iCol * iHexCharW - ((iCol >= iFreeze) ? iScrollXPx : 0);
+            // 12.09: status bar Column 1 = first character at x=left.
+            // Tick for 1-based column N is at left + (N-1)*charW (was N*charW = off-by-one).
+            const int iVis = iCol - 1;
+            const int x = rcRuler.left + iVis * iHexCharW - ((iVis >= iFreeze) ? iScrollXPx : 0);
             if (x > rcRuler.right) break;
-            if (iFreeze > 0 && iCol >= iFreeze && x < xFreezeEnd) continue;   // hidden under the frozen block
+            if (iFreeze > 0 && iVis >= iFreeze && x < xFreezeEnd) continue;   // hidden under the frozen block
             const int iTickTop = (iCol % 10 == 0) ? yMajor : ((iCol % 5 == 0) ? yMid : yMinor);
             RECT rcTick = { x, iTickTop, x + 1, y + iH };
             HRGN hTick = CreateRectRgnIndirect(&rcTick);
@@ -27704,10 +28585,13 @@ void PaintRuler(HDC hdc, RECT rcRuler)
             {
                 WCHAR szLabel[12];
                 int cch = wsprintfW(szLabel, L"%d", iCol);
-                RECT rcCell = { x - (iH * 4) / 2 + 1, y, x + (iH * 4) / 2, y + iH - 6 };  // above the tick zone
+                // Center the label over the tick (was DT_LEFT → numbers sat left of their mark)
+                const int half = (iHexCharW * (cch + 1)) / 2;
+                RECT rcCell = { x - half, y, x + half + iHexCharW, y + iH - 6 };
                 if (rcCell.left < rcRuler.left) rcCell.left = rcRuler.left;
-                if (iCol < iFreeze && iScrollXPx > 0 && rcCell.right > xFreezeEnd) rcCell.right = xFreezeEnd;
-                DrawTextW(hdc, szLabel, cch, &rcCell, DT_LEFT | DT_BOTTOM | DT_SINGLELINE);
+                if (rcCell.right > rcRuler.right) rcCell.right = rcRuler.right;
+                if (iVis < iFreeze && iScrollXPx > 0 && rcCell.right > xFreezeEnd) rcCell.right = xFreezeEnd;
+                DrawTextW(hdc, szLabel, cch, &rcCell, DT_CENTER | DT_BOTTOM | DT_SINGLELINE | DT_NOPREFIX);
             }
         }
     }
@@ -28175,6 +29059,34 @@ void LoadSettings(void)
         }
     }
     g_iFontIndex = iBest;
+    // 11.07: Lister column widths "w0,w1,w2,w3,w4,w5" (0 = auto)
+    {
+        const WCHAR* v = nullptr;
+        if (s_pIniLines != nullptr && IniFind(s_pIniLines, s_cIniLines, L"LvColW", &v) && v != nullptr)
+        {
+            int w[6] = {};
+            int n = 0;
+            const WCHAR* p = v;
+            while (*p && n < 6)
+            {
+                while (*p == L' ' || *p == L',') p++;
+                if (*p < L'0' || *p > L'9') break;
+                int val = 0;
+                while (*p >= L'0' && *p <= L'9')
+                {
+                    val = val * 10 + (*p - L'0');
+                    if (val > 4000) val = 4000;
+                    p++;
+                }
+                w[n++] = val;
+            }
+            if (n == 6)
+            {
+                for (int i = 0; i < 6; i++) g_lvColW[i] = w[i];
+                g_lvColUser = (w[0] > 0);
+            }
+        }
+    }
     // 5.9.7: the four view aids come ON by default (line numbers, ruler,
     // greenbar, highlight current line). The INI keeps precedence: an
     // existing 4More.ini that already saved these keys keeps the user's
@@ -28188,6 +29100,7 @@ void LoadSettings(void)
     g_bRuler = (ProfileLong(L"Ruler", 1) != 0);
     g_bHiliteLine = (ProfileLong(L"HighlightLine", 1) != 0);   // 5.8, ON by default since 5.9.7
     g_bEscExit = (ProfileLong(L"EscExit", 1) != 0);            // 5.8: ON by default (the classic behavior)
+    g_bMinToTray = (ProfileLong(L"MinToTray", 1) != 0);         // 11.07: minimize to tray (default ON)
     g_iWrapWidth = (int)ProfileLong(L"WrapWidth", 0);
     if (g_iWrapWidth > 0 && g_iWrapWidth < 10) { g_iWrapWidth = 10; }
     if (g_iWrapWidth > 10000) { g_iWrapWidth = 10000; }
@@ -28326,6 +29239,10 @@ void SaveSettings(void)
     WCHAR szSec[1600];  // room for toggles + optional colors + window placement
     WCHAR* p = szSec;
     p += wsprintfW(p, L"FontSize=%d", 0 - g_iFontSizes[g_iFontIndex]) + 1;     // positive point size
+    // 11.07: Lister column widths (0 = auto next time)
+    if (g_hLv != nullptr) LvSaveColWidths();
+    p += wsprintfW(p, L"LvColW=%d,%d,%d,%d,%d,%d",
+        g_lvColW[0], g_lvColW[1], g_lvColW[2], g_lvColW[3], g_lvColW[4], g_lvColW[5]) + 1;
     p += wsprintfW(p, L"LineNumbers=%d", g_bLineNums ? 1 : 0) + 1;
     p += wsprintfW(p, L"WordWrap=%d", g_bWrap ? 1 : 0) + 1;
     p += wsprintfW(p, L"Tail=%d", g_bTail ? 1 : 0) + 1;
@@ -28334,6 +29251,7 @@ void SaveSettings(void)
     p += wsprintfW(p, L"Ruler=%d", g_bRuler ? 1 : 0) + 1;
     p += wsprintfW(p, L"HighlightLine=%d", g_bHiliteLine ? 1 : 0) + 1;   // 5.8
     p += wsprintfW(p, L"EscExit=%d", g_bEscExit ? 1 : 0) + 1;            // 5.8
+    p += wsprintfW(p, L"MinToTray=%d", g_bMinToTray ? 1 : 0) + 1;       // 11.07
     p += wsprintfW(p, L"WrapWidth=%d", g_iWrapWidth) + 1;
     p += wsprintfW(p, L"FreezeCols=%d", g_iFreezeCols) + 1;
     p += wsprintfW(p, L"RememberPosition=%d", g_bRememberPos ? 1 : 0) + 1;   // 6.17

@@ -24,7 +24,9 @@ unsigned ZipCount(ZipArc* z);
 // One central-directory / tar-header parse for everything a list row needs
 // (UTF-8 name truncated to cchBuf on a UTF-8 boundary, directory flag,
 // uncompressed size). Any output pointer may be NULL.
-void    ZipEntryStat(ZipArc* z, unsigned i, char* buf, unsigned cchBuf, int* pIsDir, ULONGLONG* pSize);
+// pFt optional: last-mod time from the central directory when available (ZIP);
+// TAR may leave it zeroed.
+void    ZipEntryStat(ZipArc* z, unsigned i, char* buf, unsigned cchBuf, int* pIsDir, ULONGLONG* pSize, FILETIME* pFt);
 
 int     ZipEntryIsDir(ZipArc* z, unsigned i);
 

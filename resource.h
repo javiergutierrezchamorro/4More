@@ -237,6 +237,9 @@
 #define ID_PREF_TAILJUMP                1139    // TailJumpFirst
 #define ID_PREF_WHOLEWORD               1140    // Find whole-word default
 #define ID_PREF_THEME                   1141    // theme combo
+#define ID_PREF_MINTOTRAY               1148    // Minimize to system tray
+#define ID_TRAY_OPEN                    32950   // tray context: Open (not in ID_SYN_* range)
+#define ID_TRAY_EXIT                    32951   // tray context: Exit
 #define ID_PREF_CLRWINDOW               1142    // colors page pickers
 #define ID_PREF_CLRTEXT                 1143
 #define ID_PREF_CLRGREEN                1144

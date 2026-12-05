@@ -720,11 +720,12 @@ static void ZipCopyName(char* buf, unsigned cchBuf, const char* src)
     buf[n] = 0;
 }
 
-void ZipEntryStat(ZipArc* z, unsigned i, char* buf, unsigned cchBuf, int* pIsDir, ULONGLONG* pSize)
+void ZipEntryStat(ZipArc* z, unsigned i, char* buf, unsigned cchBuf, int* pIsDir, ULONGLONG* pSize, FILETIME* pFt)
 {
     if (buf != NULL && cchBuf != 0) buf[0] = 0;
     if (pIsDir) *pIsDir = 0;
     if (pSize) *pSize = 0;
+    if (pFt) { pFt->dwLowDateTime = 0; pFt->dwHighDateTime = 0; }
     if (z == NULL) return;
     if (z->kind == ZIP_KIND_ZIP)
     {
@@ -733,6 +734,17 @@ void ZipEntryStat(ZipArc* z, unsigned i, char* buf, unsigned cchBuf, int* pIsDir
         if (buf != NULL && cchBuf != 0) ZipCopyName(buf, cchBuf, st.m_filename);
         if (pIsDir) *pIsDir = st.m_is_directory ? 1 : 0;
         if (pSize) *pSize = (ULONGLONG)st.m_uncomp_size;
+#ifndef MINIZ_NO_TIME
+        // 4More ships with MINIZ_NO_TIME (miniz_config.h): m_time is not present.
+        // When time is enabled, convert seconds-since-1970 UTC to FILETIME.
+        if (pFt && st.m_time)
+        {
+            const ULONGLONG t = (ULONGLONG)st.m_time;
+            const ULONGLONG ll = t * 10000000ULL + 116444736000000000ULL;
+            pFt->dwLowDateTime = (DWORD)ll;
+            pFt->dwHighDateTime = (DWORD)(ll >> 32);
+        }
+#endif
         return;
     }
     if (i >= z->nEnt || z->pEnt == NULL) return;

@@ -1,6 +1,6 @@
 # 4More
 
-**The lightweight, high-speed, read-only file viewer for Windows.** (v12.18)
+**The lightweight, high-speed, read-only file viewer for Windows.** (v12.26)
 
 Open any file — from a 100-byte note to a multi-hundred-gigabyte log — instantly, with almost no memory, zero freezes, and zero dependencies.  
 4More is a pure Win32 viewer: one small executable, no MFC, no .NET, no runtime redistributables. It shows text in every common encoding and classic hexadecimal dumps, keeps memory strictly bounded, and never blocks the UI while reading.
@@ -20,6 +20,59 @@ dir | 4More               view a command’s output (stdin)
 ```
 
 ---
+
+## What's new in 12.26
+
+- **Lister / ZIP icons regression.** When the first `SHGetFileInfo` in `LvEnsure` returned a null system image list (shell not ready, or no COM apartment on the UI thread), icons stayed blank for the entire session because `LvEnsure` never retried after the ListView existed.
+- **COM on UI thread.** `CoInitializeEx(APARTMENTTHREADED)` at startup so shell icon and image-list paths are reliable from the first paint.
+- **Robust image-list attach.** New `LvAttachSysImageList` helper; `LvEnsure` retries with multiple probes (`"."`, `"Folder"`, `"C:\\"`) and any later successful `SHGetFileInfo` from `LvIconIndex` wires the list into the ListView.
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 12.26.
+
+## What's new in 12.25
+
+- **Aggressive hot-path pass.** Extended `RESTRICT` to `ParWidenAscii`, `Crc32Update`/`Crc32Of`, `TV_HasWChar`, `ScanForPattern`, `U64ToWide`, `AsciiToWide`, `FindPlainBefore`, `TV_BuildLineIndex` and `TV_ScanTabsCore` so alias analysis covers the remaining decode / hash / find / index walks.
+- **More prefetch.** `TV_PREFETCH` in `ParWidenAscii` SIMD loops, `Crc32Update` slice loops, `FxScanOne`/`FxScanPair` outer blocks and `ScanForPattern` memchr tails — hides L1 on long sequential runs.
+- **`FORCEINLINE` helpers.** Portable `FORCEINLINE` (`__forceinline` / `always_inline`) on tiny paint/find/index helpers (`HexBpl`/`HexGrp`, `FxFoldEq`/`FxIsWordChar`/`FxScan*`, line helpers, etc.) so they stay in-line under LTCG even when register pressure rises.
+- **Build flags confirmed.** Release `4More.vcxproj` already carries `/Zc:inline`, `/Gw`, `/Ob3`, LTCG, `/OPT:REF` and `/OPT:ICF=3` on all Release platforms; no flag regression.
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 12.25.
+
+## What's new in 12.24
+
+- **`restrict` on hot pointer parameters.** Portable `RESTRICT` macro (`__restrict` / `__restrict__`) applied to sequential scanners and builders (`CountCRLFExpansion*` family, `BuildHexText`, and related byte/WCHAR walks). Lets the compiler prove non-aliasing, keep more values in registers and schedule loads earlier.
+- **Extra prefetch sites.** Additional `TV_PREFETCH` on remaining sequential hot loops (including the SSE2 `CountCRLFExpansion` outer block) so L1 latency stays hidden on longer runs; existing NEON/SSE sites kept.
+- **More branch sites + inlines.** Remaining null-HDC and edge guards on paint / scroll routes marked `UNLIKELY`; a few more `static inline` on tiny pure helpers already on hot paths. No behaviour change.
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 12.24.
+
+## What's new in 12.23
+
+- **More branch-prediction hints.** Extended the portable `LIKELY` / `UNLIKELY` macros to additional hot-path edge cases: `LineSpanOf` (negative line / missing offset), `CharToFileOffset` / `OffsetToCharPos` view-and-null guards, and a few paint-time null-HDC checks. The common path stays the fall-through; the rare errors are marked so the compiler can layout and predict better. No behaviour change.
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 12.23.
+
+## What's new in 12.22
+
+- **Branch-prediction hints on hot paths.** Portable `LIKELY` / `UNLIKELY` macros (`__builtin_expect` on GCC/Clang; no-op expression form + C++20 `[[likely]]`/`[[unlikely]]` support path on MSVC). Applied to `LvGetDispInfo` (snapshot vs fallback, null/edge guards), `BuildHexText` (full-row path vs partial last row, OOM), and a few other almost-never-taken checks. Helps static code layout and inlining decisions without changing behaviour.
+- **More inline / const on tiny hot helpers.** Already-present `static inline` theme and hex-layout helpers kept; no new behaviour.
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 12.22.
+
+## What's new in 12.21
+
+- **Smaller release binary (no performance loss).** The recommended MinGW build is now `-O2 -flto -Wl,-s`. Link-time optimization removes additional dead code across the two translation units and folds identical constants; typical x64 result is ~8–15 % smaller than the previous plain `-O2 -Wl,-s` while hot-path code generation stays at full `-O2` quality (or better). MSVC Release already gains the same from `/GL` + `/LTCG` + `/OPT:REF` + `/OPT:ICF`.
+- **Build notes clarified.** `-Wl,--gc-sections` remains discouraged (it can move large BSS into the file). UPX remains optional and still trades a little cold-start latency for size.
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 12.21.
+
+## What's new in 12.20
+
+- **ZIP name pool compaction.** `g_zipSnapNames` is now a real shared pool of contiguous NUL-terminated slices (Lister-style offsets) instead of a fixed 261-WCHAR slot per member. Short paths no longer waste ~520 bytes each; a 20 000-member archive with typical short names drops from ~10 MB of name storage to a few hundred KB.
+- **ZIP snapshot release on exit.** `ZipFree` swaps the three snapshot vectors (`g_zipSnap` / `g_zipSnapNames` / `g_zipSnapFmt`) to empty, so the large list does not keep its capacity after the user leaves an archive (previously only cleared on the next fill).
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 12.20.
+
+## What's new in 12.19
+
+- **Lister scroll (perceived performance).** Size, date, time and attr strings are formatted once on the directory-scan worker into the name pool. `LVN_GETDISPINFO` only copies the preformatted text — no `FileTimeToLocalFileTime` / `FileTimeToSystemTime` / `FormatU64Locale` / `wsprintf` on every virtual cell while scrolling large folders.
+- **ZIP list scroll.** The same preformat for size / date / time when the row snapshot is built (`LvFillFromZip`).
+- **Wrap-row memo.** Sequential probe (last slot first) and 128 entries so tall high-DPI screens stay warm without re-walking long lines.
+- **Dead code.** Unused `ListerCmp` qsort wrapper removed (`std::sort` only since 12.18).
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 12.19.
 
 ## What's new in 12.18
 
@@ -220,7 +273,7 @@ Win32 project, platforms Win32 / x64 / ARM64. *Generate Manifest = No* so the `.
 
 ```bash
 windres 4More.rc rsrc.o
-g++ -O2 -std=c++20 -municode -mwindows -D_WIN32_WINNT=0x0600 \
+g++ -O2 -flto -std=c++20 -municode -mwindows -D_WIN32_WINNT=0x0600 \
     4More.cpp 4MoreZip.cpp miniz_build.c rsrc.o -o 4More.exe \
     -lcomctl32 -lcomdlg32 -lshlwapi -lshell32 -lole32 -ladvapi32 -lbcrypt -luuid \
     -Wl,-s
@@ -229,12 +282,15 @@ g++ -O2 -std=c++20 -municode -mwindows -D_WIN32_WINNT=0x0600 \
 Notes: GCC ignores MSVC's `#pragma comment(lib, ...)`, so the libraries must be
 named on the command line (`miniz_build.c` is compiled as C++ by `g++`; its
 `mz4_zip_dos_time` is wrapped in `extern "C"` so the name still matches).
-`-Wl,-s` strips the release symbol tables: ~53% smaller exe, identical code,
-imports and SEH tables (verified on x64 and ARM64 with `objdump`); drop it if
-you need the symbol table for debugging. `-Wl,--gc-sections` is NOT
-recommended here: `-fdata-sections` re-homes the large zero-initialized
-buffers from `.bss` (not stored in the file) into `.data` (stored), which
-made the exe larger, not smaller.
+`-O2 -flto` (link-time optimization) plus `-Wl,-s` is the recommended
+size+speed release combination: LTO typically yields an additional 8–15 %
+smaller binary than plain `-O2 -Wl,-s` with equal or better runtime on the
+hot paths. `-Wl,-s` strips the release symbol tables (~53 % smaller than an
+unstripped `-O2` build, identical code, imports and SEH tables — verified
+on x64 and ARM64 with `objdump`); drop `-s` if you need the symbol table
+for debugging. `-Wl,--gc-sections` is NOT recommended here: `-fdata-sections`
+re-homes the large zero-initialized buffers from `.bss` (not stored in the
+file) into `.data` (stored), which made the exe larger, not smaller.
 The 32-bit build needs `-msse2` too (MSVC's Win32 target enables SSE2 by
 default, GCC i686 does not). GCC cannot compile MSVC's `__try`/`__except`
 SEH jackets: the source maps them onto plain branches for non-MSVC

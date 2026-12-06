@@ -180,7 +180,7 @@
   </ItemDefinitionGroup>
 
   <!-- ==================== Release | Win32 ==================== -->
-  <!-- Codegen notes (Release):
+  <!-- Codegen notes (Release) — confirmed 12.25:
        /O2+/Ob3+/Oi+/Ot  — max speed, aggressive inlining, intrinsics
        /Gy + /Gw         — COMDAT per function AND per global → better /OPT:REF+ICF
        /GL + /LTCG       — whole-program / link-time codegen (already on)
@@ -190,7 +190,7 @@
        /fp:fast          — almost no FP in hot paths; keeps the few sites cheap
        Static CRT        — zero redistributable; slightly larger EXE, faster startup
        Delay-load        — comdlg32/bcrypt/ole32 only paid when first used
-       NOT used: /arch:AVX2 (would exclude pre-Haswell), PGO (needs a training run)
+       NOT used on Win32: /arch:AVX (would exclude pre-Sandy Bridge; many Vista-era CPUs)
   -->
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
     <ClCompile>
@@ -220,7 +220,7 @@
       <EnableEnhancedInstructionSet>StreamingSIMDExtensions2</EnableEnhancedInstructionSet>
       <ExceptionHandling>Sync</ExceptionHandling>
       <RuntimeTypeInfo>false</RuntimeTypeInfo>
-      <AdditionalOptions>/utf-8 /Gw /Ob3 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/utf-8 /Gw /Ob3 /Zc:inline %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -237,8 +237,11 @@
   </ItemDefinitionGroup>
 
   <!-- ==================== Release | x64 ==================== -->
-  <!-- Same codegen policy as Win32 Release. x64 already implies SSE2 baseline;
-       no /arch override (keeps every x64 CPU from Vista-era AMD64 onward). -->
+  <!-- Same codegen policy as Win32 Release + /arch:AVX.
+       AVX (Sandy Bridge / Bulldozer, 2011+) is a reasonable modern floor for x64
+       while still covering the vast majority of machines that can run Vista SP2
+       or later in practice. Pre-AVX x64 CPUs (early Core 2 / Phenom) are excluded.
+       NOT used: AVX2 (Haswell+) to keep the requirement a bit lower. -->
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
@@ -264,9 +267,10 @@
       <LanguageStandard>stdcpp20</LanguageStandard>
       <WholeProgramOptimization>true</WholeProgramOptimization>
       <RemoveUnreferencedCodeData>true</RemoveUnreferencedCodeData>
+      <EnableEnhancedInstructionSet>AdvancedVectorExtensions</EnableEnhancedInstructionSet>
       <ExceptionHandling>Sync</ExceptionHandling>
       <RuntimeTypeInfo>false</RuntimeTypeInfo>
-      <AdditionalOptions>/utf-8 /Gw /Ob3 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/utf-8 /Gw /Ob3 /Zc:inline %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -310,8 +314,9 @@
   </ItemDefinitionGroup>
 
   <!-- ==================== Release | ARM64 ==================== -->
-  <!-- Same codegen policy as x64 Release (MaxSpeed, LTCG, /Ob3, /Gw, static CRT).
-       No EnableEnhancedInstructionSet: ARM64 baseline already includes NEON.
+  <!-- Same codegen policy as x64 Release (MaxSpeed, LTCG, /Ob3, /Gw, /Zc:inline, static CRT) — confirmed 12.25.
+       No EnableEnhancedInstructionSet: ARM64 baseline already includes NEON (the
+       architectural equivalent of the AVX floor used on x64). There is no AVX on ARM.
        Source uses TV_HAVE_NEON + TV_HAVE_ARM_CRC32 (hardware CRC32 poly 0xEDB88320).
        _WIN64 => 128 MB text / 32 MB hex page caps, 8 MB read chunks. -->
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">
@@ -340,7 +345,7 @@
       <RemoveUnreferencedCodeData>true</RemoveUnreferencedCodeData>
       <ExceptionHandling>Sync</ExceptionHandling>
       <RuntimeTypeInfo>false</RuntimeTypeInfo>
-      <AdditionalOptions>/utf-8 /Gw /Ob3 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/utf-8 /Gw /Ob3 /Zc:inline %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>

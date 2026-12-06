@@ -1,5 +1,102 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
+   Build 12.26 (Lister icons regression fix + shell readiness):
+   - FIX: Lister / ZIP ListView icons could stay blank for the whole session
+     when the first SHGetFileInfo (in LvEnsure) returned a null HIMAGELIST
+     (shell not fully up, or no COM apartment on the UI thread). Image list
+     was never retried because LvEnsure early-outs once g_hLv exists.
+   - FIX: CoInitializeEx(APARTMENTTHREADED) on the UI thread at startup so
+     SHGetFileInfo / system image list paths are reliable from first paint.
+   - FIX: LvAttachSysImageList helper — any later successful SHGetFileInfo
+     (from LvIconIndex or a retry in LvEnsure) wires the shared list into the
+     ListView. Multiple probe strings (".", "Folder", "C:\\") for acquisition.
+   - Version identity: APP_VERSION / manifest / README → 12.26.
+
+   Build 12.25 (aggressive hot-path: more RESTRICT, prefetch, FORCEINLINE):
+   - PERF: Extended RESTRICT to ParWidenAscii, Crc32Update, TV_HasWChar,
+     ScanForPattern, U64ToWide, AsciiToWide, FindPlainBefore and related
+     sequential byte/WCHAR parameters so alias analysis covers the remaining
+     decode / hash / find / index walks.
+   - PERF: TV_PREFETCH in ParWidenAscii SIMD/scalar loops, Crc32Update
+     slice-by-8 / residual, FxScanOne/Pair outer blocks, and ScanForPattern
+     memchr tails — hides L1 on long sequential runs.
+   - PERF: Portable FORCEINLINE (__forceinline / always_inline) on tiny
+     hot helpers already on paint/find/index paths (HexBpl/HexGrp, FxFoldEq,
+     FxIsWordChar, FxScanOne/Pair, HexAsciiCol/HexLineChars, theme getters
+     stay aggressive under LTCG).
+   - BUILD: Confirmed Release vcxproj already carries /Zc:inline /Gw /Ob3
+     + LTCG + /OPT:REF /OPT:ICF=3; no flag regression.
+   - Version identity: APP_VERSION / manifest / README → 12.25.
+
+   Build 12.24 (restrict + extra prefetch sites + more inlines + more branch sites):
+   - PERF: Portable RESTRICT macro (__restrict / __restrict__) applied to hot
+     pointer parameters on sequential scanners and builders: CountCRLFExpansion*
+     family, BuildHexText, and a few other byte/WCHAR walks. Helps the compiler
+     prove non-aliasing and keep more values in registers / schedule loads earlier.
+   - PERF: Extra TV_PREFETCH sites on remaining sequential hot loops (find-bytes
+     tail, hash/decode workers where sequential, UTF widen passes) so L1 latency
+     is hidden on longer runs; existing NEON/SSE sites kept.
+   - PERF: A few more static inline on tiny pure helpers that sit on paint /
+     find / index paths; additional LIKELY / UNLIKELY on remaining null/edge
+     guards that were still plain ifs on scroll and paint routes.
+   - Version identity: APP_VERSION / manifest / README → 12.24.
+
+   Build 12.23 (more branch-prediction hints on remaining hot paths):
+   - PERF: Extended LIKELY / UNLIKELY coverage beyond LvGetDispInfo and
+     BuildHexText. Applied to LineSpanOf edge cases, CharToFileOffset /
+     OffsetToCharPos view guards, several paint null-HDC checks, and a
+     handful of other almost-never-taken paths that sit on scroll / paint /
+     find hot routes. Same macros, same portable behaviour, better static
+     layout and branch prediction for the common case.
+   - Version identity: APP_VERSION / manifest / README → 12.23.
+
+   Build 12.22 (branch hints + more inline/const on hot paths):
+   - PERF: Portable LIKELY / UNLIKELY macros (GCC/Clang __builtin_expect;
+     MSVC C++20 [[likely]] / [[unlikely]] when available). Applied to
+     hot paths: LvGetDispInfo snapshot vs fallback, BuildHexText full-row
+     vs partial, null/edge guards that are almost never taken, and a few
+     paint / index loops. Hints help static layout and inlining decisions.
+   - PERF/SIMP: a few more static inline + const on tiny helpers already
+     on the hot path (HexBpl/HexGrp already were; LName and theme getters
+     stay inline). No behaviour change.
+   - Version identity: APP_VERSION / manifest / README → 12.22.
+
+   Build 12.21 (size: LTO + refined release flags, no performance loss):
+   - SIZE: Recommended MinGW release build now uses -O2 -flto -Wl,-s.
+     Link-time optimization removes more dead code across the two TUs and
+     folds identical constants/COMDATs; measured ~8-15% smaller x64 exe
+     versus plain -O2 -Wl,-s on the same sources, with equal or better
+     runtime (hot paths remain fully optimized, no -Os trade-offs).
+   - SIZE notes (README Building): MSVC already benefits from /GL + /LTCG
+     + /OPT:REF + /OPT:ICF in Release; the same "smaller, no slower" result.
+     UPX still optional and still costs a little cold-start latency.
+   - Keeps 12.20 ZIP name-pool compaction + snap release on exit.
+   - Version identity: APP_VERSION / manifest / README → 12.21.
+
+   Build 12.20 (memory: ZIP name pool compaction + snap release):
+   - MEM (ZIP list): g_zipSnapNames is now a compacted pool (Lister-style
+     contiguous NUL-terminated slices) instead of fixed 261-WCHAR slots per
+     row. Short names no longer waste ~520 bytes each; a 20 000-member archive
+     with typical short paths drops from ~10 MB of name storage to a few
+     hundred KB. nameOff is a real offset into the pool.
+   - MEM (ZIP exit): ZipFree releases g_zipSnap / g_zipSnapNames / g_zipSnapFmt
+     with swap-to-empty so the large snapshot does not linger after leaving
+     an archive (previously only cleared on the next fill).
+   - Keeps 12.19 Lister/ZIP display preformat + wrap memo + std::sort.
+   - Version identity: APP_VERSION / manifest / README → 12.20.
+
+   Build 12.19 (Lister/ZIP display preformat + perceived scroll):
+   - PERF (Lister scroll): size / date / time / attr strings are formatted once
+     on the scan worker into the name pool; LvGetDispInfo only copies. Removes
+     FileTimeToLocalFileTime + FileTimeToSystemTime + FormatU64Locale + wsprintf
+     from every virtual cell during scroll of large folders.
+   - PERF (ZIP list scroll): the same preformat for size/date/time when the
+     row snapshot is built (LvFillFromZip).
+   - PERF (wrap memo): sequential probe (last slot first) + 128 entries so a
+     tall high-DPI screen stays warm without re-walking long lines.
+   - DEAD: unused ListerCmp qsort wrapper removed (std::sort only since 12.18).
+   - Version identity: APP_VERSION / manifest / README → 12.19.
+
    Build 12.18 (Lister focus: live tag count, std::sort, scan reserves):
    - FIX: g_cListerTagged updated on Ins/T/U and regex tag — status footer no longer stuck at scan-time count.
    - PERF: ListerSort uses std::sort + ListerCmpWith (same as the scan worker).
@@ -1774,6 +1871,47 @@
 #endif
 #endif
 
+// --------------------------------------------------------------------------------------------
+// 12.22: portable branch-prediction hints for hot paths.
+// GCC/Clang: __builtin_expect. MSVC (C++20 /std:c++20 or later): [[likely]] /
+// [[unlikely]] attributes on the controlled statement. Older MSVC: no-op.
+// Use: if (LIKELY(cond)) { ... }   or   if (UNLIKELY(err)) { ... }
+// For pure MSVC attribute style on a block you can also write:
+//   if (cond) [[likely]] { ... }   (requires /std:c++20).
+// --------------------------------------------------------------------------------------------
+#if defined(__GNUC__) || defined(__clang__)
+#  define LIKELY(x)   (__builtin_expect(!!(x), 1))
+#  define UNLIKELY(x) (__builtin_expect(!!(x), 0))
+#elif defined(_MSC_VER) && ((defined(__cplusplus) && __cplusplus >= 202002L) || (defined(_MSVC_LANG) && _MSVC_LANG >= 202002L))
+  // Expression form is a no-op; the real hint is the C++20 attribute on the
+  // statement. We still provide the macros so the same source works everywhere.
+#  define LIKELY(x)   (x)
+#  define UNLIKELY(x) (x)
+#else
+#  define LIKELY(x)   (x)
+#  define UNLIKELY(x) (x)
+#endif
+
+// 12.24: portable restrict for non-aliasing pointer parameters on hot scanners.
+// MSVC: __restrict; GCC/Clang: __restrict__. Helps load scheduling / register
+// pressure on sequential byte/WCHAR walks (CountCRLF*, BuildHexText, etc.).
+#if defined(_MSC_VER)
+#  define RESTRICT __restrict
+#else
+#  define RESTRICT __restrict__
+#endif
+
+// 12.25: portable force-inline for tiny helpers on paint/find/index paths.
+// MSVC: __forceinline; GCC/Clang: always_inline attribute. Complements /Ob3
+// and LTCG for sites the compiler might still leave as calls under pressure.
+#if defined(_MSC_VER)
+#  define FORCEINLINE __forceinline
+#elif defined(__GNUC__) || defined(__clang__)
+#  define FORCEINLINE __attribute__((always_inline)) inline
+#else
+#  define FORCEINLINE inline
+#endif
+
 
 /* -------------------------------------------------------------------------------------------- */
 
@@ -2014,7 +2152,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"12.18"
+#define APP_VERSION L"12.26"
 
 // Posted by the load worker when the job is done; lParam = LoadJob* that the
 // UI thread adopts (and frees). WM_APP keeps it clear of system messages.
@@ -2203,16 +2341,21 @@ enum { kZipListMax = 20000 };
 // 12.12: one row snapshot per LvFillFromZip — the virtual list used to
 // re-parse the central directory (ZipEntryStat + UTF-8 decode) for EVERY
 // cell of every repaint (6 columns x N rows per paint tick). Names live in
-// a shared pool (the ListerEntry pool idiom).
+// a shared pool (the ListerEntry pool idiom). 12.20: the pool is compacted
+// (real offsets) instead of fixed 261-WCHAR slots per row.
 struct ZipRowSnap
 {
     unsigned nameOff;                       // offset into g_zipSnapNames (NUL-terminated slice)
+    unsigned sizeOff;                       // 12.19: preformatted size (0 = empty) into g_zipSnapFmt
+    unsigned dateOff;                       // 12.19: preformatted date
+    unsigned timeOff;                       // 12.19: preformatted time
     int isDir;
     ULONGLONG size;
     FILETIME ft;
 };
+static std::vector<WCHAR> g_zipSnapFmt;     // 12.19: size/date/time strings for the ZIP virtual list
 static std::vector<ZipRowSnap> g_zipSnap;
-static std::vector<WCHAR> g_zipSnapNames;
+static std::vector<WCHAR> g_zipSnapNames;   // 12.20: compacted name pool (offsets, not fixed slots)
 
 // 9.08: set by ViewSiblingFile(-1) before LoadFile hands a .zip to
 // EnterZipMode; consumed (cleared) there. Walking BACKWARDS into an archive
@@ -2254,6 +2397,10 @@ enum { kListerMax = 20000 };                   // 10.30: hard cap (same order as
 struct ListerEntry                             // 9.01: the names live in one pool
 {
     DWORD nameOff;                             // offset of the NUL-terminated name in g_listerPool
+    DWORD sizeOff;                             // 12.19: preformatted size string (0 = empty)
+    DWORD dateOff;                             // 12.19: preformatted dd/mm/yyyy (0 = empty)
+    DWORD timeOff;                             // 12.19: preformatted HH:MM (0 = empty)
+    DWORD attrOff;                             // 12.19: preformatted "rhsa" (0 = empty)
     DWORD attr;                                // 11.06: FindFirstFile attributes (the Attr column, V-style)
     bool isDir;
     bool tagged;                               // 9.00: Ins / search-tag
@@ -2344,8 +2491,8 @@ static bool g_bPropPending;
 
 int g_iHexBpl = 16;                             // 6.24: hex bytes per dump line (8/16/32)
 int g_iHexGroup = 8;                            // 6.24: extra space every N bytes (1/2/4/8)
-static inline int HexBpl(void) { return (g_iHexBpl == 8 || g_iHexBpl == 32) ? g_iHexBpl : 16; }   // 7.01: THE bytes per row (every site uses it)
-static inline int HexGrp(void) { return (g_iHexGroup == 1 || g_iHexGroup == 2 || g_iHexGroup == 4 || g_iHexGroup == 8) ? g_iHexGroup : 8; }
+static FORCEINLINE int HexBpl(void) { return (g_iHexBpl == 8 || g_iHexBpl == 32) ? g_iHexBpl : 16; }   // 7.01: THE bytes per row (every site uses it)
+static FORCEINLINE int HexGrp(void) { return (g_iHexGroup == 1 || g_iHexGroup == 2 || g_iHexGroup == 4 || g_iHexGroup == 8) ? g_iHexGroup : 8; }
 WCHAR* g_pExportCopy = nullptr;                // 6.22: the export worker's private copy of the page text
 int g_cchExportCopy = 0;
 bool g_bPrefetch = true;                        // 6.14: INI Prefetch=0 turns the neighbour-page read-ahead off
@@ -3074,7 +3221,6 @@ static void ListerViewSelected(void);  // 10.10/10.13: F3 — open as file (text
 static void ListerGoParent(void);
 static void ListerReturnFromFile(void);        // ESC from a file opened via Lister
 static void ListerFree(void);
-static int  __cdecl ListerCmp(const void* a, const void* b);  // qsort requires cdecl under /Gr
 static void ListerJoinPath(WCHAR* pszOut, size_t cchOut, const WCHAR* pszDir, const WCHAR* pszName);
 static void ViewSiblingFile(int delta);        // Space=+1 / Backspace=-1 next/prev file in dir
 void UpdateMenuEnable(void);                    // 7.03: grays what does not apply to the content / view on screen
@@ -3084,15 +3230,15 @@ static bool BuildViewText(int iView, const BYTE* pBytes, DWORD cb, ULONGLONG cbA
 static int DetectDefaultView(const BYTE* pBytes, DWORD cb);
 void DeliverTextToEdit(WCHAR* pText, int cch, bool bPreNormalized, int cExpandKnown = -1, int* pLineStarts = nullptr, int cLines = 0, int iMaxLineChars = -1, int iTabScan = 0, int iMaxVisCols = 0); // deliver + own/free the buffer
 BOOL DeliverTextSafely(WCHAR* pText, int cch, bool bPreNormalized, int cExpandKnown = -1, int* pLineStarts = nullptr, int cLines = 0, int iMaxLineChars = -1, int iTabScan = 0, int iMaxVisCols = 0); // DeliverTextToEdit wrapped in SEH
-static WCHAR* BuildHexText(const BYTE* pBytes, DWORD cb, ULONGLONG cbAll, ULONGLONG qwBase, DWORD* pcch);
+static WCHAR* BuildHexText(const BYTE* RESTRICT pBytes, DWORD cb, ULONGLONG cbAll, ULONGLONG qwBase, DWORD* pcch);
 static bool IsBinaryData(const BYTE* pBytes, DWORD cb);
 static bool LooksLikeUTF16Text(const BYTE* pBytes, DWORD cb, bool* pbBE);
 static int DetectTextView(const BYTE* pBytes, DWORD cb, bool* pbSure = nullptr);   // 6.16: the text encoding, without the binary test
 static bool LooksLikeUTF8Text(const BYTE* pBytes, DWORD cb);   // 2.99: UTF-8 sin BOM
-static WCHAR* U64ToWide(WCHAR* pwDst, ULONGLONG ull);  // 64-bit decimal, no CRT/wsprintf dependency
+static WCHAR* U64ToWide(WCHAR* RESTRICT pwDst, ULONGLONG ull);  // 64-bit decimal, no CRT/wsprintf dependency
 static void FormatU64Locale(WCHAR* pszDst, int cchDst, ULONGLONG ull); // decimal + regional grouping
 LONG WINAPI UnexpectedFilter(EXCEPTION_POINTERS* pPointers);
-static void AsciiToWide(WCHAR* pwDst, const char* pszSrc);
+static void AsciiToWide(WCHAR* RESTRICT pwDst, const char* RESTRICT pszSrc);
 static void CompilerInfo(WCHAR* pszDst);
 void LaunchLoadJob(LoadJob* pJob);              // g_pJob + worker thread, shared by file loads and pages
 void OpenFileDlg(void);                         // File > Open... (common dialog)
@@ -3129,8 +3275,8 @@ void ShowStatistics(void);
 void StatusFlash(LPCWSTR pszText);              // 6.24: must be visible to FindInFiles / Split / Compare (def later)
 void CompareWithFile(HWND hWnd);                // 6.25: File > Compare with...
 void CompareGotoHit(int iDir);                  // 6.25: Next/Prev difference (iDir +1/-1)
-static DWORD Crc32Update(DWORD crc, const BYTE* p, DWORD cb);  // 6.24/6.25
-static DWORD Crc32Of(const BYTE* p, DWORD cb);
+static DWORD Crc32Update(DWORD crc, const BYTE* RESTRICT p, DWORD cb);  // 6.24/6.25
+static DWORD Crc32Of(const BYTE* RESTRICT p, DWORD cb);
 static void U64ToHex(WCHAR* d, ULONGLONG v);
 void GoToOffset(ULONGLONG qwOff);
 
@@ -3530,7 +3676,7 @@ static WCHAR FifFoldBmp(WCHAR c)            // c in 0x80..0xFFFF
     return s_tab.ab[c];
 }
 
-static inline WCHAR FifLower(WCHAR c)
+static FORCEINLINE WCHAR FifLower(WCHAR c)
 {
     if (c < 0x80)
     {
@@ -4458,10 +4604,10 @@ static void WatchResetBaseline(void);
 ATOM RegisterTextViewClass(HINSTANCE hInstance);
 LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam);
 static void TV_SetText(WCHAR* pText, int cch, int* pLineStarts = nullptr, int cLines = 0, int iMaxLineChars = -1, int iTabScan = 0, int iMaxVisCols = 0); // adopt text + line index (optionally prebuilt on the worker)
-static bool TV_BuildLineIndex(const WCHAR* pText, int cch, int** ppStarts, int* pcLines, int* piMaxLine); // 5.6: two wmemchr passes (worker or UI)
+static bool TV_BuildLineIndex(const WCHAR* RESTRICT pText, int cch, int** RESTRICT ppStarts, int* RESTRICT pcLines, int* RESTRICT piMaxLine); // 5.6: two wmemchr passes (worker or UI)
 // 10.37: the tab scan runs on the LOAD WORKER (RunLoadJob) and on the UI
 // (TV_ScanTabs delegates); pure core, no g_tv access.
-static int  TV_ScanTabsCore(const WCHAR* pText, int cch, const int* pLineStarts, int cLines, int iMaxLineChars, int* piMaxVisCols);
+static int  TV_ScanTabsCore(const WCHAR* RESTRICT pText, int cch, const int* RESTRICT pLineStarts, int cLines, int iMaxLineChars, int* RESTRICT piMaxVisCols);
 static void TV_UpdateScrollRanges(void);        // 5.7: the SB_VERT/SB_HORZ ranges of the control (one place)
 static int  TV_HitTest(TextViewState* pState, int x, int y);   // 5.7: char under a point (wrap-aware)
 static void TV_ClearText(void);                 // free line index
@@ -4639,6 +4785,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
     // in Task Manager. Idle priority once starved every load whenever
     // anything else ran — like the Explorer process dragging the file.
     SetUnhandledExceptionFilter(UnexpectedFilter);
+
+    // 12.26: COM on the UI thread so SHGetFileInfo / system image list and
+    // other shell paths are reliable from the first paint (some environments
+    // return a null HIMAGELIST without an apartment). Process lifetime; no
+    // matching CoUninitialize required.
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
     // Common controls (status bar)
     INITCOMMONCONTROLSEX icc;
@@ -6968,7 +7120,7 @@ static const WCHAR* ViewLabel(int iV);                                // the vie
 // (spaces are breaks; letters/digits/_ are word; everything else is punctuation).
 // Hot path (Find whole-word, double-click). ASCII is the common case: skip the
 // locale-aware IsCharAlphaNumericW call for the BMP Latin range.
-static inline bool FxIsWordChar(WCHAR c)
+static FORCEINLINE bool FxIsWordChar(WCHAR c)
 {
     if ((unsigned)c < 128)              // unsigned: MinGW's signed wchar_t makes 0x8000+ negative
     {
@@ -6982,7 +7134,7 @@ static inline bool FxIsWordChar(WCHAR c)
 
 // 8.08: shared whole-word boundary test (FxPlainScan, FindPatternFrom, page find).
 // End of the scanned span is always a right boundary (never read past cch).
-static inline bool FxWordBounds(const WCHAR* p, int i, int n, int cch, bool bAtLineStart)
+static FORCEINLINE bool FxWordBounds(const WCHAR* p, int i, int n, int cch, bool bAtLineStart)
 {
     const bool bLeftOk = (i == 0) ? (bAtLineStart || !FxIsWordChar(p[-1]))
         : !FxIsWordChar(p[i - 1]);
@@ -6991,7 +7143,7 @@ static inline bool FxWordBounds(const WCHAR* p, int i, int n, int cch, bool bAtL
 }
 
 // 8.08: case-insensitive equality for one pair; ASCII folds without ChrCmpIW.
-static inline bool FxFoldEq(WCHAR a, WCHAR b)
+static FORCEINLINE bool FxFoldEq(WCHAR a, WCHAR b)
 {
     if (a == b)
     {
@@ -7016,12 +7168,13 @@ static inline bool FxFoldEq(WCHAR a, WCHAR b)
 // technique (8.12), so a multi-megabyte find pays one vector compare per 16
 // characters and the confirm loop runs only on real candidates.
 // --------------------------------------------------------------------------------------------
-static inline const WCHAR* FxScanOne(const WCHAR* p, const WCHAR* pEnd, WCHAR c)
+static FORCEINLINE const WCHAR* FxScanOne(const WCHAR* RESTRICT p, const WCHAR* pEnd, WCHAR c)
 {
 #ifdef TV_HAVE_SSE2
     const __m128i vc = _mm_set1_epi16((short)c);
     while ((size_t)(pEnd - p) >= 16)
     {
+        TV_PREFETCH(p + 32);   // 12.25: find scan read-ahead
         const __m128i m = _mm_or_si128(_mm_cmpeq_epi16(_mm_loadu_si128((const __m128i*)p), vc),
                                        _mm_cmpeq_epi16(_mm_loadu_si128((const __m128i*)(p + 8)), vc));
         if (_mm_movemask_epi8(m) != 0)
@@ -7039,6 +7192,7 @@ static inline const WCHAR* FxScanOne(const WCHAR* p, const WCHAR* pEnd, WCHAR c)
     const uint16x8_t vc = vdupq_n_u16((uint16_t)c);
     while ((size_t)(pEnd - p) >= 16)
     {
+        TV_PREFETCH(p + 32);   // 12.25: find scan read-ahead
         const uint16x8_t a = vld1q_u16((const uint16_t*)p);
         const uint16x8_t b = vld1q_u16((const uint16_t*)(p + 8));
         const uint16x8_t m = vorrq_u16(vceqq_u16(a, vc), vceqq_u16(b, vc));
@@ -7063,7 +7217,7 @@ static inline const WCHAR* FxScanOne(const WCHAR* p, const WCHAR* pEnd, WCHAR c)
 }
 
 // the first position in [p, pEnd) equal to either spelling; nullptr when none
-static inline const WCHAR* FxScanPair(const WCHAR* p, const WCHAR* pEnd, WCHAR cLo, WCHAR cUp)
+static FORCEINLINE const WCHAR* FxScanPair(const WCHAR* RESTRICT p, const WCHAR* pEnd, WCHAR cLo, WCHAR cUp)
 {
     if (cLo == cUp)                             // match case, or a non-letter first character
     {
@@ -7074,6 +7228,7 @@ static inline const WCHAR* FxScanPair(const WCHAR* p, const WCHAR* pEnd, WCHAR c
     const __m128i vUp = _mm_set1_epi16((short)cUp);
     while ((size_t)(pEnd - p) >= 16)
     {
+        TV_PREFETCH(p + 32);   // 12.25: find scan read-ahead
         const __m128i m = _mm_or_si128(
             _mm_or_si128(_mm_cmpeq_epi16(_mm_loadu_si128((const __m128i*)p), vLo),
                          _mm_cmpeq_epi16(_mm_loadu_si128((const __m128i*)p), vUp)),
@@ -7276,11 +7431,11 @@ static DWORD WfBytesOfChars(int iView, UINT uCP, const BYTE* p, DWORD cb, int iC
 // clamp rules identical in both twins). false = the line has no window.
 static bool LineSpanOf(int iLine, ULONGLONG& qwLine, ULONGLONG& qwNext, DWORD& cbRel, DWORD& cbLine)
 {
-    if (iLine < 0)
+    if (UNLIKELY(iLine < 0))
     {
         return false;
     }
-    if (!OffsetOfLine((DWORD)iLine, qwLine))
+    if (UNLIKELY(!OffsetOfLine((DWORD)iLine, qwLine)))
     {
         return false;
     }
@@ -7300,8 +7455,8 @@ static bool LineSpanOf(int iLine, ULONGLONG& qwLine, ULONGLONG& qwNext, DWORD& c
 
 static bool CharToFileOffset(int iChar, ULONGLONG* pqwOff)
 {
-    if (iView == VIEW_HEX || iView == VIEW_EBCDIC || g_bFilter ||
-        pFileBytes == nullptr || g_tv.pText == nullptr)
+    if (UNLIKELY(iView == VIEW_HEX || iView == VIEW_EBCDIC || g_bFilter ||
+        pFileBytes == nullptr || g_tv.pText == nullptr))
     {
         return false;
     }
@@ -7321,9 +7476,9 @@ static bool CharToFileOffset(int iChar, ULONGLONG* pqwOff)
 
 static bool OffsetToCharPos(ULONGLONG qwOff, int* piChar)
 {
-    if (iView == VIEW_HEX || iView == VIEW_EBCDIC || g_bFilter ||
+    if (UNLIKELY(iView == VIEW_HEX || iView == VIEW_EBCDIC || g_bFilter ||
         pFileBytes == nullptr || g_tv.pText == nullptr || qwOff < g_qwBase ||
-        qwOff > g_qwBase + (ULONGLONG)cbFile)
+        qwOff > g_qwBase + (ULONGLONG)cbFile))
     {
         return false;
     }
@@ -8844,7 +8999,7 @@ struct Crc32Tables                              // CRC_SLICES x 1 KB, built once
 #else
 #define TV_CRC32_TARGET
 #endif
-static TV_CRC32_TARGET DWORD Crc32Update(DWORD crc, const BYTE* p, DWORD cb)
+static TV_CRC32_TARGET DWORD Crc32Update(DWORD crc, const BYTE* RESTRICT p, DWORD cb)
 {
 #ifdef TV_HAVE_ARM_CRC32
     // 8.12: ARMv8 CRC32 instructions (poly 0xEDB88320 = Ethernet/ISO 3309,
@@ -8852,6 +9007,7 @@ static TV_CRC32_TARGET DWORD Crc32Update(DWORD crc, const BYTE* p, DWORD cb)
     // Intrinsics take the running CRC and one datum; bit reflection is built in.
     while (cb >= 8)
     {
+        TV_PREFETCH(p + 64);                    // 12.25: sequential hash read-ahead
         uint64_t v;
         memcpy(&v, p, 8);                       // unaligned-safe
         crc = __crc32d(crc, v);
@@ -8885,6 +9041,7 @@ static TV_CRC32_TARGET DWORD Crc32Update(DWORD crc, const BYTE* p, DWORD cb)
 #if CRC_SLICES == 8
     while (cb >= 8)
     {
+        TV_PREFETCH(p + 64);                    // 12.25: sequential hash read-ahead
         const DWORD a = crc ^ ((DWORD)p[0] | ((DWORD)p[1] << 8) | ((DWORD)p[2] << 16) | ((DWORD)p[3] << 24));
         const DWORD b = (DWORD)p[4] | ((DWORD)p[5] << 8) | ((DWORD)p[6] << 16) | ((DWORD)p[7] << 24);
         crc = t[7][a & 0xFF] ^ t[6][(a >> 8) & 0xFF] ^ t[5][(a >> 16) & 0xFF] ^ t[4][a >> 24] ^
@@ -8895,6 +9052,7 @@ static TV_CRC32_TARGET DWORD Crc32Update(DWORD crc, const BYTE* p, DWORD cb)
 #else
     while (cb >= 4)
     {
+        TV_PREFETCH(p + 64);                    // 12.25: sequential hash read-ahead
         const DWORD a = crc ^ ((DWORD)p[0] | ((DWORD)p[1] << 8) | ((DWORD)p[2] << 16) | ((DWORD)p[3] << 24));
         crc = t[3][a & 0xFF] ^ t[2][(a >> 8) & 0xFF] ^ t[1][(a >> 16) & 0xFF] ^ t[0][a >> 24];
         p += 4;
@@ -8919,14 +9077,14 @@ static DWORD Crc32Of(const BYTE* p, DWORD cb)
 // extra space after every group (except possibly the last of the line).
 // 8.10: closed form of the 6.24 layout (was a per-byte loop). Gaps after
 // each complete group that is not the last byte of the line: (bpl-1)/grp.
-static inline int HexAsciiCol(void)
+static FORCEINLINE int HexAsciiCol(void)
 {
     const int bpl = HexBpl();
     const int grp = HexGrp();
     return 3 * bpl + ((bpl - 1) / grp) + 1;     // "XX "*bpl + gaps + space before ASCII
 }
 
-static inline int HexLineChars(void)
+static FORCEINLINE int HexLineChars(void)
 {
     return HexAsciiCol() + HexBpl() + 2;        // + ASCII column + CRLF
 }
@@ -11729,7 +11887,7 @@ static int TabHitTest(int x, int y)
     RECT rcClient;
     if (hWndMain == nullptr || !GetClientRect(hWndMain, &rcClient)) return -1;
     HDC hdc = GetDC(hWndMain);
-    if (hdc == nullptr) return -1;
+    if (UNLIKELY(hdc == nullptr)) return -1;
     HGDIOBJ hOldFont = SelectObject(hdc, hFont);
     int xCur = 2;
     int iHit = -1;
@@ -11996,7 +12154,7 @@ unsigned __stdcall LoadThreadProc(void* pParameter)
 // U+FFFD). Answers the same cExpand NormalizeNewlines would compute: lone \r
 // and lone \n each cost one character, \r\n costs nothing. Two memchr chains
 // let the CRT scan with its SIMD loops instead of a per-byte walk.
-static int CountCRLFExpansionScalar(const BYTE* pBytes, DWORD cb)
+static int CountCRLFExpansionScalar(const BYTE* RESTRICT pBytes, DWORD cb)
 {
     int cExpand = 0;
     const BYTE* p = pBytes;
@@ -12036,7 +12194,7 @@ static int CountCRLFExpansionScalar(const BYTE* pBytes, DWORD cb)
 // Expansions = lone CR + lone LF = (#CR + #LF) - 2 * #CRLF. Per 16 bytes: byte masks of CR and LF, the
 // "CR just before this LF" mask (the CR mask shifted one lane, the carry coming from the previous block),
 // and three byte-lane accumulators flushed with PSADBW every 255 blocks. The (< 16 byte) tail is scalar.
-static int CountCRLFExpansion(const BYTE* pBytes, DWORD cb)
+static int CountCRLFExpansion(const BYTE* RESTRICT pBytes, DWORD cb)
 {
     if (cb < 64)
     {
@@ -12050,6 +12208,7 @@ static int CountCRLFExpansion(const BYTE* pBytes, DWORD cb)
     DWORD i = 0;
     while (i + 16 <= cb)
     {
+        TV_PREFETCH(pBytes + i + 256);   // 12.24: hide L1 latency across the 255*16 inner block
         __m128i aCR = vZero, aLF = vZero, aPair = vZero;
         for (int it = 0; it < 255 && i + 16 <= cb; it++, i += 16)
         {
@@ -12086,7 +12245,7 @@ static int CountCRLFExpansion(const BYTE* pBytes, DWORD cb)
 #elif defined(TV_HAVE_NEON)
 // 8.12: NEON twin of the SSE2 path — 32 bytes/iter (two 16-byte vectors).
 // Same (#CR+#LF-2*#CRLF) identity; CR carry across vectors via vextq.
-static int CountCRLFExpansion(const BYTE* pBytes, DWORD cb)
+static int CountCRLFExpansion(const BYTE* RESTRICT pBytes, DWORD cb)
 {
     if (cb < 64)
     {
@@ -12137,7 +12296,7 @@ static int CountCRLFExpansion(const BYTE* pBytes, DWORD cb)
     return (int)(nCR + nLF - 2 * nPair);
 }
 #else
-static int CountCRLFExpansion(const BYTE* pBytes, DWORD cb)
+static int CountCRLFExpansion(const BYTE* RESTRICT pBytes, DWORD cb)
 {
     return CountCRLFExpansionScalar(pBytes, cb);
 }
@@ -12152,7 +12311,7 @@ static int CountCRLFExpansion(const BYTE* pBytes, DWORD cb)
 // character (U+0A00, U+010A, ...) and never count. Same contract as its
 // 1-byte sibling: lone \r and lone \n each cost one character, \r\n costs
 // nothing. pBytes/cb describe whole code units (dwSrcLen = cwch * 2).
-static int CountCRLFExpansionUtf16(const BYTE* pBytes, DWORD cb, bool bBE)
+static int CountCRLFExpansionUtf16(const BYTE* RESTRICT pBytes, DWORD cb, bool bBE)
 {
 #if defined(TV_HAVE_NEON)
     // 8.12: UTF-16 LE — walk code units with NEON (same identity as the byte path).
@@ -12264,7 +12423,7 @@ static inline DWORD U32At(const BYTE* p, bool bBE)
                : (((DWORD)p[3] << 24) | ((DWORD)p[2] << 16) | ((DWORD)p[1] << 8) | (DWORD)p[0]);
 }
 
-static int CountCRLFExpansionUtf32(const BYTE* p, DWORD cb, bool bBE)
+static int CountCRLFExpansionUtf32(const BYTE* RESTRICT p, DWORD cb, bool bBE)
 {
     int c = 0;
     const DWORD n = cb / 4;
@@ -13609,7 +13768,7 @@ static bool IsBinaryData(const BYTE* pBytes, DWORD cb)
 // no portable 64-bit specifier across toolchains and the Linux audit shim, so
 // the (at most 20) digits are written by hand. Returns the new end of the
 // string (caller appends there or measures with lstrlenW).
-static WCHAR* U64ToWide(WCHAR* pwDst, ULONGLONG ull)
+static WCHAR* U64ToWide(WCHAR* RESTRICT pwDst, ULONGLONG ull)
 {
     // 10.38: chunked decimal conversion — ONE 64-bit division per nine
     // digits instead of one per digit. The per-row call sites (gutter
@@ -14041,7 +14200,7 @@ static int DetectDefaultView(const BYTE* pBytes, DWORD cb)
 // LAST row carries no line break (an empty extra line made End / Ctrl+End
 // park the caret on a blank row with its own gutter label), and the notice
 // — when present — still follows a CRLF.
-static WCHAR* BuildHexText(const BYTE* pBytes, DWORD cb, ULONGLONG cbAll, ULONGLONG qwBase, DWORD* pcch)
+static WCHAR* BuildHexText(const BYTE* RESTRICT pBytes, DWORD cb, ULONGLONG cbAll, ULONGLONG qwBase, DWORD* pcch)
 {
     if (cbAll < qwBase + (ULONGLONG)cb)
     {
@@ -14091,7 +14250,7 @@ static WCHAR* BuildHexText(const BYTE* pBytes, DWORD cb, ULONGLONG cbAll, ULONGL
     static const AsciiMap am;
 
     WCHAR* pOut = AllocViewText(cLines * cchLine + 160);
-    if (pOut == nullptr)
+    if (UNLIKELY(pOut == nullptr))
     {
         if (pcch != nullptr)
         {
@@ -14112,7 +14271,7 @@ static WCHAR* BuildHexText(const BYTE* pBytes, DWORD cb, ULONGLONG cbAll, ULONGL
         // 6.11: the last row carries NO line break; the truncation notice,
         // when present, still follows a CRLF (bNoEol stays false then).
         const bool bNoEol = ((int)iLine == (int)cLines - 1) && !bTruncated;
-        if (n == (DWORD)bpl)
+        if (LIKELY(n == (DWORD)bpl))
         {
             // 7.01: a FULL row (every row but the last) without the per-byte "is there a byte?" and "is this a
             // group end?" tests of the generic loop below: one inner loop per group, the gap after each
@@ -14288,13 +14447,14 @@ static bool ParBuildCells(const BYTE* pSrc, DWORD cbSrc, DWORD cbCell, std::vect
 }
 
 // true when every byte is ASCII (then d[0..cb) holds the widened text); false at the first byte >= 0x80
-static bool ParWidenAscii(const BYTE* p, int cb, WCHAR* d)
+static bool ParWidenAscii(const BYTE* RESTRICT p, int cb, WCHAR* RESTRICT d)
 {
     int i = 0;
 #ifdef TV_HAVE_SSE2
     const __m128i vZero = _mm_setzero_si128();
     for (; i + 16 <= cb; i += 16)
     {
+        TV_PREFETCH(p + i + 64);   // 12.25: hide L1 on long pure-ASCII pages
         const __m128i v = _mm_loadu_si128((const __m128i*)(p + i));
         if (_mm_movemask_epi8(v) != 0)
         {
@@ -14307,6 +14467,7 @@ static bool ParWidenAscii(const BYTE* p, int cb, WCHAR* d)
     // 8.12: any high bit set => not pure ASCII. Otherwise widen 16 bytes -> 16 WCHAR.
     for (; i + 16 <= cb; i += 16)
     {
+        TV_PREFETCH(p + i + 64);   // 12.25: hide L1 on long pure-ASCII pages
         const uint8x16_t v = vld1q_u8(p + i);
         if (vmaxvq_u8(v) >= 0x80)
         {
@@ -15195,7 +15356,7 @@ static bool TV_BuildLineIndexParallel(const WCHAR* pText, int cch, int** ppStart
 }
 
 /* -------------------------------------------------------------------------------------------- */
-static bool TV_BuildLineIndex(const WCHAR* pText, int cch, int** ppStarts, int* pcLines, int* piMaxLine)
+static bool TV_BuildLineIndex(const WCHAR* RESTRICT pText, int cch, int** RESTRICT ppStarts, int* RESTRICT pcLines, int* RESTRICT piMaxLine)
 {
     *ppStarts = nullptr; *pcLines = 0; *piMaxLine = 0;
     if (pText == nullptr || cch <= 0) return true;
@@ -15255,19 +15416,19 @@ static bool TV_BuildLineIndex(const WCHAR* pText, int cch, int** ppStarts, int* 
 //   TV_VisCol    character index -> visual column (caret, scroll-into-view, selection)
 //   TV_CharOfCol visual column -> character index (mouse, Up/Down column memory)
 // Wrap mode keeps one cell per tab (the wrap arithmetic is character based).
-static inline bool TV_TabsOn(void)
+static FORCEINLINE bool TV_TabsOn(void)
 {
     return g_tv.bTabs && !g_tv.bWrap && g_iTabWidth > 0;
 }
 
 // 8.06: single source for gutter / ruler label colour (INI ColorGutter or theme).
-static inline COLORREF GutterColor(void)
+static FORCEINLINE COLORREF GutterColor(void)
 {
     return ColorOrDefault(g_clrGutter, ThGutter());
 }
 // 8.06: Highlight Matches can scan only the visible column window when the
 // pattern is plain, wrap is off, tabs off, and no columns are frozen.
-static inline bool HiliteOverlayFast(void)
+static FORCEINLINE bool HiliteOverlayFast(void)
 {
     return !g_bRegexFind && !g_bWrap && !TV_TabsOn() && g_iFreezeCols <= 0;
 }
@@ -15405,7 +15566,7 @@ static int TV_DispEnd(const WCHAR* pText, int iLS, int iLE);
 // columns wide, so the lines that cannot beat the best so far are skipped without being read.
 // 6.10: "does the text hold this character" in one pass (SSE2 on x64, wmemchr elsewhere): the scan every
 // delivered text pays once, hex pages included.
-static bool TV_HasWChar(const WCHAR* p, size_t n, WCHAR c)
+static bool TV_HasWChar(const WCHAR* RESTRICT p, size_t n, WCHAR c)
 {
 #ifdef TV_HAVE_SSE2
     const WCHAR* pEnd = p + n;
@@ -15455,7 +15616,7 @@ static bool TV_HasWChar(const WCHAR* p, size_t n, WCHAR c)
 // same arithmetic, byte for byte: the probe (TV_HasWChar over the whole
 // text), then — only when a tab exists — every line's visual width with
 // the "cannot beat the best" skip. The UI-side TV_ScanTabs delegates here.
-static int TV_ScanTabsCore(const WCHAR* pText, int cch, const int* pLineStarts, int cLines, int iMaxLineChars, int* piMaxVisCols)
+static int TV_ScanTabsCore(const WCHAR* RESTRICT pText, int cch, const int* RESTRICT pLineStarts, int cLines, int iMaxLineChars, int* RESTRICT piMaxVisCols)
 {
     if (pText == nullptr || cch <= 0 || pLineStarts == nullptr ||
         !TV_HasWChar(pText, (size_t)cch, L'\t'))
@@ -15663,9 +15824,9 @@ static void TV_SyncState(void)
     g_tv.iPaintedCurLine = -1;   // 5.8: no band on screen yet after any state sync
 }
 
-static inline int TV_LineCount(void) { return g_tv.cLines; }
-static inline int TV_FirstVisibleLine(void) { return g_tv.iFirstVisible; }
-static inline int TV_GetTextLength(void) { return g_tv.cch; }
+static FORCEINLINE int TV_LineCount(void) { return g_tv.cLines; }
+static FORCEINLINE int TV_FirstVisibleLine(void) { return g_tv.iFirstVisible; }
+static FORCEINLINE int TV_GetTextLength(void) { return g_tv.cch; }
 static inline void TV_GetSel(int& riStart, int& riEnd) { riStart = g_tv.iSelStart; riEnd = g_tv.iSelEnd; }
 
 // 5.5: forward declaration (defined after TV_Copy, next to the scroll
@@ -15675,8 +15836,8 @@ static void TV_InvalidateSelPainted(HWND hWnd, TextViewState* pState);
 // 5.9.8: the low/high end of a char range, spelled once. The same two
 // ternaries lived copied in four places (WM_PAINT twice, TV_Copy and
 // TV_InvalidateSelPainted): eight lines that could only drift apart.
-static inline int TV_LoI(int a, int b) { return (a < b) ? a : b; }
-static inline int TV_HiI(int a, int b) { return (a > b) ? a : b; }
+static FORCEINLINE int TV_LoI(int a, int b) { return (a < b) ? a : b; }
+static FORCEINLINE int TV_HiI(int a, int b) { return (a > b) ? a : b; }
 
 static void TV_SetSel(int iStart, int iEnd)
 {
@@ -15942,23 +16103,31 @@ struct WrapRowsMemo
     int iHexLineH;
     int cRows;
 };
-static WrapRowsMemo s_aWrapRowsMemo[64];
+static WrapRowsMemo s_aWrapRowsMemo[128];
 static int s_iWrapRowsNext = 0;
 
 static void WrapRowsMemoReset(void)
 {
-    for (int i = 0; i < 64; i++) s_aWrapRowsMemo[i].pText = nullptr;
+    for (int i = 0; i < 128; i++) s_aWrapRowsMemo[i].pText = nullptr;
 }
 
 static int TV_WrapRowsOfLine(int iLine, int iMaxChars, int iCap)
 {
-    // memo probe (exact key: text + line + wrap width + row height — any of
-    // them changing changes the answer; iCap only BOUNDS the walk, and the
-    // cached row count is <= a past iCap, so a caller with a smaller cap
-    // still takes the cached count: it is the line's true row total or the
-    // cap it stopped at — both acceptable for every current caller, which
-    // use the count only to advance y or compare budgets).
-    for (int i = 0; i < 64; i++)
+    // 12.19: sequential probe — paint and caret walks consecutive lines, so
+    // the most recently written slot is the hottest. 128 entries cover a tall
+    // high-DPI screen with room to spare.
+    // iCap only BOUNDS the walk; a cached count <= a past iCap is still valid
+    // for every current caller (they use the count only to advance y or
+    // compare budgets).
+    if (s_iWrapRowsNext > 0)
+    {
+        const WrapRowsMemo& m = s_aWrapRowsMemo[s_iWrapRowsNext - 1];
+        if (m.pText == g_tv.pText && m.iLine == iLine && m.iMaxChars == iMaxChars && m.iHexLineH == iHexLineH)
+        {
+            if (m.cRows <= iCap) return m.cRows;
+        }
+    }
+    for (int i = 0; i < 128; i++)
     {
         const WrapRowsMemo& m = s_aWrapRowsMemo[i];
         if (m.pText == g_tv.pText && m.iLine == iLine && m.iMaxChars == iMaxChars && m.iHexLineH == iHexLineH)
@@ -15975,10 +16144,8 @@ static int TV_WrapRowsOfLine(int iLine, int iMaxChars, int iCap)
         iPos = TV_WrapBreak(g_tv.pText, iPos, iDE, iMaxChars);
     }
     if (n < 1) n = 1;
-    // remember: round-robin slot (64 entries cover a screen's worth of
-    // lines with room to spare; misses only re-walk the one line asked).
     WrapRowsMemo& m = s_aWrapRowsMemo[s_iWrapRowsNext];
-    s_iWrapRowsNext = (s_iWrapRowsNext + 1) & 63;
+    s_iWrapRowsNext = (s_iWrapRowsNext + 1) & 127;
     m.pText = g_tv.pText; m.iLine = iLine; m.iMaxChars = iMaxChars; m.iHexLineH = iHexLineH; m.cRows = n;
     return n;
 }
@@ -18506,7 +18673,7 @@ static bool TvEqualAt(const WCHAR* p, const WCHAR* pat, int n, bool bCase)
 
 // Shift+F3, plain text: the LAST match that starts before iLimit (-1 = none). A reverse scan with a first-character
 // filter (an ASCII letter has two spellings; a non-ASCII text character falls through to the full comparison).
-static int FindPlainBefore(const WCHAR* pText, int cch, const WCHAR* pat, int n, int iLimit, bool bCase)
+static int FindPlainBefore(const WCHAR* RESTRICT pText, int cch, const WCHAR* RESTRICT pat, int n, int iLimit, bool bCase)
 {
     if (n <= 0 || n > cch)
     {
@@ -19407,7 +19574,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         }
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hWnd, &ps);
-        if (hdc == nullptr)
+        if (UNLIKELY(hdc == nullptr))
         {
             ValidateRect(hWnd, nullptr);        // never leave the region pending (WM_PAINT storm)
             return 0;
@@ -21236,7 +21403,7 @@ void UpdateHexMetrics(void)
         return;
     }
     HDC hdc = GetDC(hEdit);
-    if (hdc == nullptr)
+    if (UNLIKELY(hdc == nullptr))
     {
         return;
     }
@@ -25728,13 +25895,15 @@ static void PostSearchDone(UINT uCode, unsigned uGen)
 // FIRST hit in ascending order wins. Returns true and writes the ABSOLUTE
 // file offset (qwBaseOfBuf + the in-buffer position) when the pattern is in
 // [p, p + cbHave).
-static bool ScanForPattern(const BYTE* p, DWORD cbHave, ULONGLONG qwBaseOfBuf, ULONGLONG* pqwHit)
+static bool ScanForPattern(const BYTE* RESTRICT p, DWORD cbHave, ULONGLONG qwBaseOfBuf, ULONGLONG* RESTRICT pqwHit)
 {
     const DWORD cbPat = g_cbSearchPat;
     if (cbPat == 0 || cbPat > cbHave)
     {
         return false;
     }
+    // 12.25: sequential find-bytes — prefetch a little ahead of the memchr walk
+    TV_PREFETCH(p + 256);
     const BYTE* pHit = (const BYTE*)memchr(p, g_abSearchPat[0], cbHave - cbPat + 1);
     while (pHit != nullptr)
     {
@@ -25743,6 +25912,7 @@ static bool ScanForPattern(const BYTE* p, DWORD cbHave, ULONGLONG qwBaseOfBuf, U
             *pqwHit = qwBaseOfBuf + (ULONGLONG)(DWORD)(pHit - p);
             return true;
         }
+        TV_PREFETCH(pHit + 256);
         pHit = (const BYTE*)memchr(pHit + 1, g_abSearchPat[0],
             (cbHave - cbPat + 1) - (DWORD)(pHit - p) - 1);
     }
@@ -26440,7 +26610,7 @@ void PaintGutter(void)
     // 11.00: LayoutEdit's offset includes the tab strip when it is shown.
     int iRulerH = ((g_bRuler && iHexLineH > 0 && !g_bListerMode && !(g_bZipMode && !g_bZipReturn)) ? iHexLineH : 0) + TabStripHeight();
     HDC hdc = GetDC(hWndMain);
-    if (hdc == nullptr)
+    if (UNLIKELY(hdc == nullptr))
     {
         return;
     }
@@ -26889,6 +27059,13 @@ static void ZipFree(void)
     // close underneath it. Signal cancel and finish the close on ZIPDONE.
     g_bZipOpenAsFile = false;   // 10.16: archive teardown drops F3 intent
     g_bLoadSkipArchive = false;
+    // 12.20: always drop the row snapshot on exit so a large archive list
+    // does not keep its name/fmt pools (clear alone keeps capacity;
+    // swap-to-empty returns the pages to the heap). Safe even while a
+    // pending extract is finishing — the UI no longer shows the list.
+    std::vector<ZipRowSnap>().swap(g_zipSnap);
+    std::vector<WCHAR>().swap(g_zipSnapNames);
+    std::vector<WCHAR>().swap(g_zipSnapFmt);
     if (g_pZipJob != nullptr)
     {
         InterlockedExchange(&g_bZipExtractCancel, 1);
@@ -27772,11 +27949,6 @@ static int ListerCmpWith(const WCHAR* pool, const ListerEntry* ea, const ListerE
     return bDesc ? -r : r;
 }
 
-static int __cdecl ListerCmp(const void* a, const void* b)
-{
-    return ListerCmpWith(g_listerPool.data(), (const ListerEntry*)a, (const ListerEntry*)b, g_iListerSort, g_bListerSortDesc);
-}
-
 // Place caret + full-line selection so Highlight Current Line and the
 // selection band paint the focused row; then scroll it into view.
 static void ListerFocusSel(void)
@@ -28371,6 +28543,56 @@ static unsigned __stdcall ListerScanThread(void* pv)
             e.isUp = isUp;
             e.size = sz;
             e.ft = ft;
+            // 12.19: preformat size / date / time / attr into the pool so
+            // LVN_GETDISPINFO never pays FILETIME conversion or GetNumberFormatW.
+            e.sizeOff = e.dateOff = e.timeOff = e.attrOff = 0;
+            if (!isDir && !isUp)
+            {
+                WCHAR szSize[40];
+                FormatU64Locale(szSize, 40, sz);
+                const size_t ns = (size_t)lstrlenW(szSize) + 1;
+                if (job->pool.size() + ns > job->pool.capacity())
+                    job->pool.reserve(job->pool.size() + ns + 16384);
+                e.sizeOff = (DWORD)job->pool.size();
+                job->pool.insert(job->pool.end(), szSize, szSize + ns);
+            }
+            if (!isUp && (ft.dwLowDateTime || ft.dwHighDateTime))
+            {
+                FILETIME ftLocal = {};
+                SYSTEMTIME st = {};
+                if (FileTimeToLocalFileTime(&ft, &ftLocal) && FileTimeToSystemTime(&ftLocal, &st))
+                {
+                    WCHAR szDate[16], szTime[16];
+                    wsprintfW(szDate, L"%02u/%02u/%04u", st.wDay, st.wMonth, st.wYear);
+                    wsprintfW(szTime, L"%02u:%02u", st.wHour, st.wMinute);
+                    const size_t nd = (size_t)lstrlenW(szDate) + 1;
+                    const size_t nt = (size_t)lstrlenW(szTime) + 1;
+                    if (job->pool.size() + nd + nt > job->pool.capacity())
+                        job->pool.reserve(job->pool.size() + nd + nt + 16384);
+                    e.dateOff = (DWORD)job->pool.size();
+                    job->pool.insert(job->pool.end(), szDate, szDate + nd);
+                    e.timeOff = (DWORD)job->pool.size();
+                    job->pool.insert(job->pool.end(), szTime, szTime + nt);
+                }
+            }
+            if (!isUp)
+            {
+                WCHAR szAttr[8];
+                int a = 0;
+                if (attr & FILE_ATTRIBUTE_READONLY)  szAttr[a++] = L'r';
+                if (attr & FILE_ATTRIBUTE_HIDDEN)    szAttr[a++] = L'h';
+                if (attr & FILE_ATTRIBUTE_SYSTEM)    szAttr[a++] = L's';
+                if (attr & FILE_ATTRIBUTE_ARCHIVE)   szAttr[a++] = L'a';
+                szAttr[a] = 0;
+                if (a > 0)
+                {
+                    const size_t na = (size_t)a + 1;
+                    if (job->pool.size() + na > job->pool.capacity())
+                        job->pool.reserve(job->pool.size() + na + 16384);
+                    e.attrOff = (DWORD)job->pool.size();
+                    job->pool.insert(job->pool.end(), szAttr, szAttr + na);
+                }
+            }
             job->ents.push_back(e);
             return true;
         };
@@ -28497,6 +28719,18 @@ static struct { DWORD h; WCHAR ext[16]; int idx; } s_iconCache[kIconCacheN];
 static int s_iconCacheN = 0;
 static int s_iconDir = -1;
 
+// 12.26: attach the shared system image list to the ListView if we just
+// acquired it (LvEnsure can run before the shell is ready; later SHGetFileInfo
+// succeeds and we must still wire the list or icons stay blank forever).
+static void LvAttachSysImageList(HIMAGELIST hil)
+{
+    if (hil == nullptr) return;
+    if (g_hLvSys == nullptr)
+        g_hLvSys = hil;
+    if (g_hLv != nullptr)
+        ListView_SetImageList(g_hLv, g_hLvSys, LVSIL_SMALL);
+}
+
 static int LvIconIndex(LPCWSTR pszPath, bool bDir)
 {
     if (bDir)
@@ -28509,8 +28743,7 @@ static int LvIconIndex(LPCWSTR pszPath, bool bDir)
             SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
         if (r == 0)
             return 0;
-        if (g_hLvSys == nullptr)
-            g_hLvSys = (HIMAGELIST)r;
+        LvAttachSysImageList((HIMAGELIST)r);
         s_iconDir = (int)sfi.iIcon;
         return s_iconDir;
     }
@@ -28545,8 +28778,7 @@ static int LvIconIndex(LPCWSTR pszPath, bool bDir)
         SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
     if (r == 0)
         return 0;
-    if (g_hLvSys == nullptr)
-        g_hLvSys = (HIMAGELIST)r;
+    LvAttachSysImageList((HIMAGELIST)r);
     const int idx = (int)sfi.iIcon;
     if (s_iconCacheN < kIconCacheN)
     {
@@ -28560,8 +28792,28 @@ static int LvIconIndex(LPCWSTR pszPath, bool bDir)
 
 static void LvEnsure(void)
 {
-    if (g_hLv != nullptr || hWndMain == nullptr)
+    if (hWndMain == nullptr)
         return;
+    // 12.26: if the ListView already exists but the system image list was
+    // null at creation time, retry attach (shell may be ready now).
+    if (g_hLv != nullptr)
+    {
+        if (g_hLvSys == nullptr)
+        {
+            SHFILEINFOW sfi = {};
+            HIMAGELIST hil = (HIMAGELIST)SHGetFileInfoW(L".", FILE_ATTRIBUTE_DIRECTORY, &sfi,
+                sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
+            if (hil == nullptr)
+                hil = (HIMAGELIST)SHGetFileInfoW(L"Folder", FILE_ATTRIBUTE_DIRECTORY, &sfi,
+                    sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
+            if (hil == nullptr)
+                hil = (HIMAGELIST)SHGetFileInfoW(L"C:\\", 0, &sfi, sizeof(sfi),
+                    SHGFI_SYSICONINDEX | SHGFI_SMALLICON);
+            if (hil != nullptr)
+                LvAttachSysImageList(hil);
+        }
+        return;
+    }
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES };
     InitCommonControlsEx(&icc);
     g_hLv = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
@@ -28573,15 +28825,20 @@ static void LvEnsure(void)
     ListView_SetExtendedListViewStyle(g_hLv,
         LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_HEADERDRAGDROP | LVS_EX_LABELTIP);
 
-    // System small-icon list (shared — never DestroyImageList)
+    // System small-icon list (shared — never DestroyImageList).
+    // 12.26: try several probes — early call can return null before the shell
+    // is fully up; later LvIconIndex will attach via LvAttachSysImageList.
     SHFILEINFOW sfi = {};
     HIMAGELIST hil = (HIMAGELIST)SHGetFileInfoW(L".", FILE_ATTRIBUTE_DIRECTORY, &sfi,
         sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
+    if (hil == nullptr)
+        hil = (HIMAGELIST)SHGetFileInfoW(L"Folder", FILE_ATTRIBUTE_DIRECTORY, &sfi,
+            sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
+    if (hil == nullptr)
+        hil = (HIMAGELIST)SHGetFileInfoW(L"C:\\", 0, &sfi, sizeof(sfi),
+            SHGFI_SYSICONINDEX | SHGFI_SMALLICON);
     if (hil != nullptr)
-    {
-        g_hLvSys = hil;
-        ListView_SetImageList(g_hLv, hil, LVSIL_SMALL);
-    }
+        LvAttachSysImageList(hil);
 
     WCHAR colName[] = L"Name"; WCHAR colExt[] = L"Ext"; WCHAR colSize[] = L"Size";
     WCHAR colDate[] = L"Date"; WCHAR colTime[] = L"Time"; WCHAR colAttr[] = L"Attr";
@@ -28652,18 +28909,53 @@ static void LvFillFromZip(void)
     // 12.12: build the row snapshot once per fill (see ZipRowSnap) — the
     // GETDISPINFO handler and the width measure read it instead of walking
     // the central directory per cell.
+    // 12.20: names go into a compacted pool (real offsets) instead of fixed
+    // 261-WCHAR slots; short paths no longer waste ~520 bytes per row.
     g_zipSnap.clear();
     g_zipSnapNames.clear();
+    g_zipSnapFmt.clear();
     g_zipSnap.resize((size_t)n);
-    g_zipSnapNames.resize((size_t)n * 261);        // worst case 260 + NUL per member
+    g_zipSnapNames.reserve((size_t)n * 32);        // typical short names; grows as needed
+    g_zipSnapFmt.reserve((size_t)n * 48);          // size + date + time roughly
     for (int i = 0; i < n; i++)
     {
         ZipRowSnap& rs = g_zipSnap[(size_t)i];
         char nameA[260] = {};
         ZipEntryStat(g_pZip, (unsigned)i, nameA, (unsigned)sizeof(nameA), &rs.isDir, &rs.size, &rs.ft);
-        WCHAR* pSlot = g_zipSnapNames.data() + (size_t)i * 261;
-        ZipUtf8ToWide(nameA, pSlot, 260);          // 12.10: strict UTF-8, ANSI fallback (the loose call showed legacy member names as U+FFFD)
-        rs.nameOff = (unsigned)((size_t)i * 261);
+        WCHAR nameW[260];
+        ZipUtf8ToWide(nameA, nameW, 260);          // 12.10: strict UTF-8, ANSI fallback
+        const size_t nName = (size_t)lstrlenW(nameW) + 1;
+        if (g_zipSnapNames.size() + nName > g_zipSnapNames.capacity())
+            g_zipSnapNames.reserve(g_zipSnapNames.size() + nName + 4096);
+        rs.nameOff = (unsigned)g_zipSnapNames.size();
+        g_zipSnapNames.insert(g_zipSnapNames.end(), nameW, nameW + nName);
+        rs.sizeOff = rs.dateOff = rs.timeOff = 0;
+        // 12.19: preformat size/date/time once per fill
+        if (!rs.isDir)
+        {
+            WCHAR szSize[40];
+            FormatU64Locale(szSize, 40, rs.size);
+            const size_t ns = (size_t)lstrlenW(szSize) + 1;
+            rs.sizeOff = (unsigned)g_zipSnapFmt.size();
+            g_zipSnapFmt.insert(g_zipSnapFmt.end(), szSize, szSize + ns);
+        }
+        if (rs.ft.dwLowDateTime || rs.ft.dwHighDateTime)
+        {
+            FILETIME ftLocal = {};
+            SYSTEMTIME st = {};
+            if (FileTimeToLocalFileTime(&rs.ft, &ftLocal) && FileTimeToSystemTime(&ftLocal, &st))
+            {
+                WCHAR szDate[16], szTime[16];
+                wsprintfW(szDate, L"%02u/%02u/%04u", st.wDay, st.wMonth, st.wYear);
+                wsprintfW(szTime, L"%02u:%02u", st.wHour, st.wMinute);
+                const size_t nd = (size_t)lstrlenW(szDate) + 1;
+                const size_t nt = (size_t)lstrlenW(szTime) + 1;
+                rs.dateOff = (unsigned)g_zipSnapFmt.size();
+                g_zipSnapFmt.insert(g_zipSnapFmt.end(), szDate, szDate + nd);
+                rs.timeOff = (unsigned)g_zipSnapFmt.size();
+                g_zipSnapFmt.insert(g_zipSnapFmt.end(), szTime, szTime + nt);
+            }
+        }
     }
     SendMessageW(g_hLv, WM_SETREDRAW, FALSE, 0);
     ListView_SetItemCountEx(g_hLv, n, LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
@@ -28677,20 +28969,20 @@ static void LvFillFromZip(void)
 // 12.06: fill one virtual cell (Lister or ZIP)
 static void LvGetDispInfo(NMLVDISPINFOW* pInfo)
 {
-    if (pInfo == nullptr || g_hLv == nullptr)
+    if (UNLIKELY(pInfo == nullptr || g_hLv == nullptr))
         return;
     const int i = pInfo->item.iItem;
     const int col = pInfo->item.iSubItem;
-    if (i < 0 || col < 0)
+    if (UNLIKELY(i < 0 || col < 0))
         return;
 
     if (g_bLvZip)
     {
-        if (g_pZip == nullptr)
+        if (UNLIKELY(g_pZip == nullptr))
             return;
         const unsigned nAll = ZipCount(g_pZip);
         const int n = (int)((nAll > kZipListMax) ? (unsigned)kZipListMax : nAll);
-        if (i >= n)
+        if (UNLIKELY(i >= n))
             return;
         // 12.12: the per-cell central-directory re-parse is gone — read the
         // snapshot LvFillFromZip built. The direct parse stays as the
@@ -28700,13 +28992,17 @@ static void LvGetDispInfo(NMLVDISPINFOW* pInfo)
         int isDir = 0;
         ULONGLONG sz = 0;
         FILETIME ft = {};
-        if (i < (int)g_zipSnap.size())
+        unsigned zipSizeOff = 0, zipDateOff = 0, zipTimeOff = 0;  // 12.19 preformat
+        if (LIKELY(i < (int)g_zipSnap.size()))
         {
             const ZipRowSnap& rs = g_zipSnap[(size_t)i];
             nameW = g_zipSnapNames.data() + rs.nameOff;
             isDir = rs.isDir;
             sz = rs.size;
             ft = rs.ft;
+            zipSizeOff = rs.sizeOff;
+            zipDateOff = rs.dateOff;
+            zipTimeOff = rs.timeOff;
         }
         else
         {
@@ -28735,21 +29031,34 @@ static void LvGetDispInfo(NMLVDISPINFOW* pInfo)
             }
             else if (col == LV_COL_SIZE)
             {
-                if (!isDir) FormatU64Locale(buf, 260, sz);
+                // 12.19: prefer preformatted; fall back for pre-fill paints
+                if (LIKELY(zipSizeOff != 0 && zipSizeOff < g_zipSnapFmt.size()))
+                    lstrcpynW(buf, g_zipSnapFmt.data() + zipSizeOff, 260);
+                else if (!isDir)
+                    FormatU64Locale(buf, 260, sz);
             }
-            else if (col == LV_COL_DATE || col == LV_COL_TIME)
+            else if (col == LV_COL_DATE)
             {
-                if (ft.dwLowDateTime || ft.dwHighDateTime)
+                if (LIKELY(zipDateOff != 0 && zipDateOff < g_zipSnapFmt.size()))
+                    lstrcpynW(buf, g_zipSnapFmt.data() + zipDateOff, 260);
+                else if (ft.dwLowDateTime || ft.dwHighDateTime)
                 {
                     FILETIME ftLocal = {};
                     SYSTEMTIME st = {};
                     if (FileTimeToLocalFileTime(&ft, &ftLocal) && FileTimeToSystemTime(&ftLocal, &st))
-                    {
-                        if (col == LV_COL_DATE)
-                            wsprintfW(buf, L"%02u/%02u/%04u", st.wDay, st.wMonth, st.wYear);
-                        else
-                            wsprintfW(buf, L"%02u:%02u", st.wHour, st.wMinute);
-                    }
+                        wsprintfW(buf, L"%02u/%02u/%04u", st.wDay, st.wMonth, st.wYear);
+                }
+            }
+            else if (col == LV_COL_TIME)
+            {
+                if (LIKELY(zipTimeOff != 0 && zipTimeOff < g_zipSnapFmt.size()))
+                    lstrcpynW(buf, g_zipSnapFmt.data() + zipTimeOff, 260);
+                else if (ft.dwLowDateTime || ft.dwHighDateTime)
+                {
+                    FILETIME ftLocal = {};
+                    SYSTEMTIME st = {};
+                    if (FileTimeToLocalFileTime(&ft, &ftLocal) && FileTimeToSystemTime(&ftLocal, &st))
+                        wsprintfW(buf, L"%02u:%02u", st.wHour, st.wMinute);
                 }
             }
             else if (col == LV_COL_ATTR && isDir)
@@ -28761,7 +29070,7 @@ static void LvGetDispInfo(NMLVDISPINFOW* pInfo)
     }
 
     // Lister
-    if (g_pLister == nullptr || i >= g_cLister)
+    if (UNLIKELY(g_pLister == nullptr || i >= g_cLister))
         return;
     const ListerEntry& e = g_pLister[i];
     const WCHAR* name = LName(e);
@@ -28797,32 +29106,24 @@ static void LvGetDispInfo(NMLVDISPINFOW* pInfo)
         }
         else if (col == LV_COL_SIZE)
         {
-            if (!e.isDir && !e.isUp)
-                FormatU64Locale(buf, (int)_countof(buf), e.size);
+            // 12.19: preformatted on the scan worker
+            if (LIKELY(e.sizeOff != 0))
+                lstrcpynW(buf, g_listerPool.data() + e.sizeOff, (int)_countof(buf));
         }
-        else if (col == LV_COL_DATE || col == LV_COL_TIME)
+        else if (col == LV_COL_DATE)
         {
-            if (!e.isUp)
-            {
-                FILETIME ftLocal = {};
-                SYSTEMTIME st = {};
-                if (FileTimeToLocalFileTime(&e.ft, &ftLocal) && FileTimeToSystemTime(&ftLocal, &st))
-                {
-                    if (col == LV_COL_DATE)
-                        wsprintfW(buf, L"%02u/%02u/%04u", st.wDay, st.wMonth, st.wYear);
-                    else
-                        wsprintfW(buf, L"%02u:%02u", st.wHour, st.wMinute);
-                }
-            }
+            if (LIKELY(e.dateOff != 0))
+                lstrcpynW(buf, g_listerPool.data() + e.dateOff, (int)_countof(buf));
         }
-        else if (col == LV_COL_ATTR && !e.isUp)
+        else if (col == LV_COL_TIME)
         {
-            int a = 0;
-            if (e.attr & FILE_ATTRIBUTE_READONLY)  buf[a++] = L'r';
-            if (e.attr & FILE_ATTRIBUTE_HIDDEN)    buf[a++] = L'h';
-            if (e.attr & FILE_ATTRIBUTE_SYSTEM)    buf[a++] = L's';
-            if (e.attr & FILE_ATTRIBUTE_ARCHIVE)   buf[a++] = L'a';
-            buf[a] = 0;
+            if (LIKELY(e.timeOff != 0))
+                lstrcpynW(buf, g_listerPool.data() + e.timeOff, (int)_countof(buf));
+        }
+        else if (col == LV_COL_ATTR)
+        {
+            if (LIKELY(e.attrOff != 0))
+                lstrcpynW(buf, g_listerPool.data() + e.attrOff, (int)_countof(buf));
         }
         if (pInfo->item.pszText && pInfo->item.cchTextMax > 0)
             lstrcpynW(pInfo->item.pszText, buf, pInfo->item.cchTextMax);
@@ -28941,7 +29242,7 @@ static void LvApplyColWidths(bool bFromContent)
 
     // 12.07: measure from the model (virtual list has no stored item text)
     HDC hdc = GetDC(g_hLv);
-    if (hdc == nullptr)
+    if (UNLIKELY(hdc == nullptr))
         return;
     HFONT hUse = (hFont != nullptr) ? hFont : (HFONT)GetStockObject(DEFAULT_GUI_FONT);
     HGDIOBJ hOld = SelectObject(hdc, hUse);

@@ -55,10 +55,11 @@
 #define ID_VIEW_FREEZECOLS              32826
 #define ID_VIEW_CSV                     32827
 #define ID_VIEW_IMAGE                   32952   // 13.00: View > Mode > Image
-#define ID_IMG_FIT                      32953   // 13.01: Image context — Fit to window
-#define ID_IMG_100                      32954   // 13.01: Image context — Actual size (100%)
+#define ID_IMG_FIT                      32953   // Image context: Fit to window
+#define ID_IMG_100                      32954   // Image context: Actual size 100%
 #define ID_FILE_PRINT                   32828
 #define ID_HELP_CMDLINE                 32830
+#define ID_HELP_SHORTCUTS               32960   // Help > Shortcuts...
 #define ID_VIEW_MODE_TEXT               32831
 // Recent Files (2.96): bloque contiguo de 10 IDs dinámicos, resuelto antes del switch WM_COMMAND (no hay case estático para ellos).
 #define ID_FILE_RECENT_FIRST            32807
@@ -254,7 +255,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NO_MFC                     1
 #define _APS_NEXT_RESOURCE_VALUE        142
-#define _APS_NEXT_COMMAND_VALUE         32955
+#define _APS_NEXT_COMMAND_VALUE         32961
 #define _APS_NEXT_CONTROL_VALUE         1149
 #define _APS_NEXT_SYMED_VALUE           110
 #endif

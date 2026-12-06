@@ -1,5 +1,42 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
+   Build 13.21 (restore Help > Shortcuts in .rc lost in 13.20 package):
+   - FIX: 4More.rc Help menu again lists Shortcuts... (ID_HELP_SHORTCUTS).
+   - VERIFY: 13.19 features still in .cpp (ShowShortcutsHelp, Lister RCLICK,
+     copy path/name/URI, next/prev, icons, tail flash, freeze caption).
+   - Version identity: APP_VERSION / manifest / README → 13.21.
+
+   Build 13.20 (fix C2065: early CTX_* / ID_IMG_* / ListerCopy decl):
+   - FIX: CTX_COPYPATH/NAME/URI used in WndProc before defines — moved up.
+   - FIX: ListerCopySelectedPaths forward declaration for Lister RCLICK.
+   - FIX: ID_IMG_FIT / ID_IMG_100 in resource.h (32953/32954).
+   - Version identity: APP_VERSION / manifest / README → 13.20.
+
+   Build 13.19 (Help > Shortcuts + richer Lister context menu):
+   - ADD: Help > Shortcuts... (MessageBox of keyboard map, like Command Line).
+   - ADD: Lister right-click: Open, View as file, Mask, Tag, Sort, Refresh.
+   - Version identity: APP_VERSION / manifest / README → 13.19.
+
+   Build 13.18 (Post-13 audit: simplify nav, drop dead copies):
+   - SIMP: sibling nav uses live Lister table + g_bListerReturn (no
+     std::vector<wstring> name snapshot / g_nav).
+   - SIMP: removed NavContextCapture/Clear and duplicate ClipboardSetText fwd.
+   - KEEP: context menu Next/Prev file; per-file icons; copy path/name/URI.
+   - Version identity: APP_VERSION / manifest / README → 13.18.
+
+   Build 13.17 (Lister nav context for Space/Backspace + context menu):
+   - ADD: g_nav snapshot (dir + ordered file names + index) on Lister open;
+     ViewSiblingFile prefers it so Space/Bksp match Lister order/mask.
+   - UI: context menu Previous file / Next file.
+   - Version identity: APP_VERSION / manifest / README → 13.17.
+
+   Build 13.16 (Copy name/URI, tail grew flash, freeze text note):
+   - UI: context Copy path / name / file URI (view + Lister selection).
+   - UX: Tail flashes growth size; Tail on/off status flash.
+   - Freeze columns already cover text/logs; dialog title says so.
+   - ADS already File > Alternate Data Streams.
+   - Version identity: APP_VERSION / manifest / README → 13.16.
+
    Build 13.15 (Lister per-file icons: low-cost path):
    - PERF: skip real-path SHGetFileInfo while icon prewarm runs (same generic
      as other types — no PE open storm on first paint).
@@ -2303,7 +2340,17 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"13.15"
+#define APP_VERSION L"13.21"
+
+// Context-menu command IDs (view + Lister). Defined early: WndProc RCLICK uses them.
+#define CTX_COPYPATH   50004
+#define CTX_EXPLORER   50005
+#define CTX_COPYNAME   50006
+#define CTX_COPYURI    50007
+#define CTX_NEXTFILE   50008
+#define CTX_PREVFILE   50009
+static void ListerCopySelectedPaths(int iWhich);   // defined with TV_ShowContextMenu
+static void CopyPathVariants(HWND hOwner, LPCWSTR pszPath, int iWhich);
 
 // Posted by the load worker when the job is done; lParam = LoadJob* that the
 // UI thread adopts (and frees). WM_APP keeps it clear of system messages.
@@ -3300,6 +3347,7 @@ static void WheelLinesPerNotchRefresh(void);
 static UINT WheelLinesPerNotch(void);       // 11.05: the Find in Files list shares the viewer's lines per notch
 INT_PTR CALLBACK About(HWND, UINT, WPARAM, LPARAM);
 void ShowCommandLineHelp(void);
+void ShowShortcutsHelp(void);                   // 13.19: Help > Shortcuts...
 void LoadFile(const WCHAR* pacFilename);
 static void SynApplyFromPath(const WCHAR* pszPath);  // syntax from file extension
 LoadJob* BeginLoadJob(bool bStdin);            // shared setup of both load paths
@@ -5952,6 +6000,44 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 if (g_bLvZip) ZipOpenSelected();
                 else ListerOpenSelected();
             }
+            else if (pnm->code == NM_RCLICK && g_bListerMode && !g_bLvZip)
+            {
+                POINT pt; GetCursorPos(&pt);
+                HMENU hMenu = CreatePopupMenu();
+                if (hMenu != nullptr)
+                {
+                    AppendMenuW(hMenu, MF_STRING, 50100, L"&Open	Enter");
+                    AppendMenuW(hMenu, MF_STRING, 50101, L"&View as file	F3");
+                    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+                    AppendMenuW(hMenu, MF_STRING, 50102, L"File &mask...	F");
+                    AppendMenuW(hMenu, MF_STRING, 50103, L"&Tag / untag	Ins");
+                    AppendMenuW(hMenu, MF_STRING, 50104, L"Tag matching...	/");
+                    AppendMenuW(hMenu, MF_STRING, 50105, L"Clear ta&gs	U");
+                    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+                    AppendMenuW(hMenu, MF_STRING, 50106, L"Sort by &Name	F6");
+                    AppendMenuW(hMenu, MF_STRING, 50107, L"Sort by &Size	F7");
+                    AppendMenuW(hMenu, MF_STRING, 50108, L"Sort by &Date	F8");
+                    AppendMenuW(hMenu, MF_STRING, 50109, L"&Refresh	F5");
+                    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+                    AppendMenuW(hMenu, MF_STRING, CTX_COPYPATH, L"Copy &path(s)");
+                    AppendMenuW(hMenu, MF_STRING, CTX_COPYNAME, L"Copy &name(s)");
+                    AppendMenuW(hMenu, MF_STRING, CTX_COPYURI,  L"Copy file &URI(s)");
+                    const int iCmd = (int)TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hWnd, nullptr);
+                    DestroyMenu(hMenu);
+                    if (iCmd == CTX_COPYPATH || iCmd == CTX_COPYNAME || iCmd == CTX_COPYURI)
+                        ListerCopySelectedPaths(iCmd);
+                    else if (iCmd == 50100) ListerOpenSelected();
+                    else if (iCmd == 50101) ListerViewSelected();
+                    else if (iCmd == 50102) ListerMaskCmd();
+                    else if (iCmd == 50103) ListerToggleTag();
+                    else if (iCmd == 50104) { ListerTagMatching(); LvFillFromLister(); }
+                    else if (iCmd == 50105) { ListerClearTags(); ListerRefreshView(); StatusFlash(L"Lister: tags cleared."); }
+                    else if (iCmd == 50106) ListerSort(0);
+                    else if (iCmd == 50107) ListerSort(1);
+                    else if (iCmd == 50108) ListerSort(2);
+                    else if (iCmd == 50109) ListerRescan();
+                }
+            }
             else if (pnm->code == LVN_KEYDOWN)
             {
                 LPNMLVKEYDOWN pk = (LPNMLVKEYDOWN)lParam;
@@ -6170,6 +6256,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         {
         case ID_HELP_CMDLINE:
             ShowCommandLineHelp();
+            break;
+        case ID_HELP_SHORTCUTS:
+            ShowShortcutsHelp();
             break;
         case ID_ABOUT:
             DialogBox(hInst, MAKEINTRESOURCE(IDD_ABOUTBOX), hWnd, About);
@@ -7841,6 +7930,50 @@ void ShowCommandLineHelp(void)
         L"  4More /utf8 /find:ERROR /regex app.log\r\n"
         L"  4More /tail /wrap C:\\logs\\live.log\r\n";
     AppMsgBox(hWndMain, psz, L"4More - Command Line", MB_OK | MB_ICONINFORMATION);
+}
+
+// 13.19: Help > Shortcuts — document keys that never appear in menus.
+void ShowShortcutsHelp(void)
+{
+    const WCHAR* psz =
+        L"VIEWER (file open)\r\n"
+        L"  Space / Backspace   Next / previous file (Lister list or folder)\r\n"
+        L"  Ctrl+F / F3         Find / Find next     Shift+F3  Find previous\r\n"
+        L"  Ctrl+G              Go to line/offset    Ctrl+Shift+F  Find bytes\r\n"
+        L"  F2 / Shift+F2       Toggle / next bookmark\r\n"
+        L"  Ctrl+Shift+G        Filter lines (match Find pattern)\r\n"
+        L"  Alt+T               Tail file (follow growth)\r\n"
+        L"  Ctrl+O / Ctrl+L     Open file / Lister\r\n"
+        L"  Ctrl+T / Ctrl+W     New tab / Close tab\r\n"
+        L"  Esc                 Back to Lister (if opened from it) / Exit\r\n"
+        L"  Ctrl+Wheel          Zoom font            Ctrl+/-  same\r\n"
+        L"\r\n"
+        L"IMAGE VIEW\r\n"
+        L"  + / - or Wheel      Zoom                 Home  Fit   *  100%\r\n"
+        L"  Drag / Arrows       Pan                  Space/Bksp  next/prev file\r\n"
+        L"\r\n"
+        L"LISTER (directory browser)\r\n"
+        L"  Enter / Space        Open selection       Backspace  Parent folder\r\n"
+        L"  F3                  View as file (archives as raw/hex)\r\n"
+        L"  F                   File mask (*.cpp;*.h) — folders always shown\r\n"
+        L"  Ins or T            Tag / untag row      U  Clear all tags\r\n"
+        L"  /                   Tag names matching a pattern\r\n"
+        L"  F5 or *             Refresh listing\r\n"
+        L"  F6 / F7 / F8        Sort by Name / Size / Date\r\n"
+        L"  Type-ahead          Jump to name starting with typed letters\r\n"
+        L"\r\n"
+        L"ZIP LIST\r\n"
+        L"  Enter / Space        Open member          Backspace  Leave archive\r\n"
+        L"  F3                  Open member as file  Arrows/PgUp/PgDn  Move\r\n"
+        L"\r\n"
+        L"GENERAL\r\n"
+        L"  Alt+X               Exit                 F5  Refresh page\r\n"
+        L"  Ctrl+E              Export view          Ctrl+P  Print\r\n"
+        L"  Ctrl+Shift+H        Properties           Ctrl+Q  Inspect char\r\n"
+        L"\r\n"
+        L"Right-click the view or Lister for many of these commands.\r\n"
+        L"See also Help > Command Line... for switches.";
+    AppMsgBox(hWndMain, psz, L"4More - Shortcuts", MB_OK | MB_ICONINFORMATION);
 }
 
 INT_PTR CALLBACK About(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
@@ -20293,8 +20426,76 @@ static void SaveFilePosition(void)
 }
 
 // ---- right-click menu of the view -----------------------------------------------------------------------------
-#define CTX_COPYPATH   50004
-#define CTX_EXPLORER   50005
+static void CopyPathVariants(HWND hOwner, LPCWSTR pszPath, int iWhich)
+{
+    if (pszPath == nullptr || pszPath[0] == L'\0')
+        return;
+    if (iWhich == CTX_COPYNAME)
+    {
+        const WCHAR* leaf = PathFindFileNameW(pszPath);
+        ClipboardSetText(hOwner, leaf, lstrlenW(leaf), false);
+        return;
+    }
+    if (iWhich == CTX_COPYURI)
+    {
+        WCHAR full[MAX_PATH], buf[MAX_PATH * 2 + 16];
+        if (GetFullPathNameW(pszPath, MAX_PATH, full, nullptr) == 0)
+            lstrcpynW(full, pszPath, MAX_PATH);
+        for (WCHAR* p = full; *p; ++p)
+            if (*p == L'\\') *p = L'/';
+        wnsprintfW(buf, (int)_countof(buf), L"file:///%s", full);
+        ClipboardSetText(hOwner, buf, lstrlenW(buf), false);
+        return;
+    }
+    ClipboardSetText(hOwner, pszPath, lstrlenW(pszPath), false);
+}
+
+static void ListerCopySelectedPaths(int iWhich)
+{
+    if (!g_bListerMode || g_pLister == nullptr || g_cLister <= 0 || g_szListerDir[0] == L'\0')
+        return;
+    std::wstring out;
+    out.reserve(1024);
+    int n = 0;
+    for (int i = 0; i < g_cLister; i++)
+    {
+        if (g_pLister[i].isUp) continue;
+        bool bSel = false;
+        if (g_hLv != nullptr && IsWindowVisible(g_hLv))
+            bSel = (ListView_GetItemState(g_hLv, i, LVIS_SELECTED) & LVIS_SELECTED) != 0;
+        else
+            bSel = (i == g_iListerSel);
+        if (!bSel) continue;
+        WCHAR full[MAX_PATH];
+        lstrcpynW(full, g_szListerDir, MAX_PATH);
+        PathAppendW(full, LName(g_pLister[i]));
+        if (n > 0) out += L"\r\n";
+        if (iWhich == CTX_COPYNAME)
+            out += LName(g_pLister[i]);
+        else if (iWhich == CTX_COPYURI)
+        {
+            WCHAR norm[MAX_PATH], uri[MAX_PATH * 2 + 16];
+            lstrcpynW(norm, full, MAX_PATH);
+            for (WCHAR* p = norm; *p; ++p)
+                if (*p == L'\\') *p = L'/';
+            wnsprintfW(uri, (int)_countof(uri), L"file:///%s", norm);
+            out += uri;
+        }
+        else
+            out += full;
+        n++;
+    }
+    if (n == 0 && g_iListerSel >= 0 && g_iListerSel < g_cLister && !g_pLister[g_iListerSel].isUp)
+    {
+        WCHAR full[MAX_PATH];
+        lstrcpynW(full, g_szListerDir, MAX_PATH);
+        PathAppendW(full, LName(g_pLister[g_iListerSel]));
+        CopyPathVariants(hWndMain, full, iWhich);
+        return;
+    }
+    if (n > 0)
+        ClipboardSetText(hWndMain, out.c_str(), (int)out.size(), false);
+}
 
 // 7.04: the commands that do not apply right now are grayed, like in the menu bar (no content: nothing to find or
 // select; no selection: no copy; hex: no word wrap / whitespace and the "Copy as" formats appear instead).
@@ -20315,8 +20516,13 @@ static void TV_ShowContextMenu(HWND hWnd, int x, int y)
         AppendMenuW(hMenu, MF_STRING, ID_VIEW_FONTPLUS, L"Zoom &In\t+");
         AppendMenuW(hMenu, MF_STRING, ID_VIEW_FONTMINUS, L"Zoom &Out\t-");
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_COPYPATH, L"Copy file pat&h");
+        AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_COPYPATH, L"Copy file &path");
+        AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_COPYNAME, L"Copy file &name");
+        AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_COPYURI,  L"Copy file &URI");
         AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_EXPLORER, L"Show in &Explorer");
+        AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_NEXTFILE, L"&Next file	Space");
+        AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_PREVFILE, L"&Previous file	Backspace");
         const int iCmd = (int)TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, hWnd, nullptr);
         DestroyMenu(hMenu);
         if (iCmd == ID_IMG_FIT)
@@ -20342,10 +20548,14 @@ static void TV_ShowContextMenu(HWND hWnd, int x, int y)
             ImageMarkInteractive(hWnd);
             ImageRedraw(hWnd, true);
         }
-        else if (iCmd == CTX_COPYPATH)
+        else if (iCmd == CTX_COPYPATH || iCmd == CTX_COPYNAME || iCmd == CTX_COPYURI)
         {
-            ClipboardSetText(hWndMain, g_szCurrentFile, lstrlenW(g_szCurrentFile), false);
+            CopyPathVariants(hWndMain, g_szCurrentFile, iCmd);
         }
+        else if (iCmd == CTX_NEXTFILE)
+            ViewSiblingFile(+1);
+        else if (iCmd == CTX_PREVFILE)
+            ViewSiblingFile(-1);
         else if (iCmd == CTX_EXPLORER)
         {
             WCHAR szArg[MAX_PATH + 16];
@@ -20421,13 +20631,26 @@ static void TV_ShowContextMenu(HWND hWnd, int x, int y)
     AppendMenuW(hMenu, MF_STRING | (g_bLineNums ? MF_CHECKED : 0), ID_VIEW_LINENUMS, L"&Line Numbers");
     AppendMenuW(hMenu, MF_STRING | (bHex ? MF_GRAYED : 0) | (g_bShowWS ? MF_CHECKED : 0), ID_VIEW_WHITESPACE, L"Show White&space");      // 6.18
     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_COPYPATH, L"Copy file pat&h");
+    AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_COPYPATH, L"Copy file &path");
+    AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_COPYNAME, L"Copy file &name");
+    AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_COPYURI,  L"Copy file &URI");
     AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_EXPLORER, L"Show in &Explorer");
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_NEXTFILE, L"&Next file	Space");
+    AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_PREVFILE, L"&Previous file	Backspace");
     const int iCmd = (int)TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, hWnd, nullptr);
     DestroyMenu(hMenu);
-    if (iCmd == CTX_COPYPATH)
+    if (iCmd == CTX_COPYPATH || iCmd == CTX_COPYNAME || iCmd == CTX_COPYURI)
     {
-        ClipboardSetText(hWndMain, g_szCurrentFile, lstrlenW(g_szCurrentFile), false);
+        CopyPathVariants(hWndMain, g_szCurrentFile, iCmd);
+    }
+    else if (iCmd == CTX_NEXTFILE)
+    {
+        ViewSiblingFile(+1);
+    }
+    else if (iCmd == CTX_PREVFILE)
+    {
+        ViewSiblingFile(-1);
     }
     else if (iCmd == CTX_EXPLORER)
     {
@@ -23862,6 +24085,7 @@ INT_PTR CALLBACK FreezeColsProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM l
         WCHAR sz[16];
         wsprintfW(sz, L"%d", g_iFreezeCols);
         SetDlgItemTextW(hDlg, IDC_FREEZE_COLS, sz);
+        SetWindowTextW(hDlg, L"Freeze Columns (text / logs / hex)");
         return (INT_PTR)TRUE;
     }
     case WM_COMMAND:
@@ -25994,6 +26218,12 @@ static bool TailAppend(ULONGLONG cbSize)
     TV_ScrollCaret();
     UpdateStatusBar();
     InvalidateRect(hEdit, nullptr, FALSE);
+    {
+        WCHAR szFlash[80], szN[32];
+        FmtBytesHuman(szN, (int)_countof(szN), qwDelta);
+        wnsprintfW(szFlash, (int)_countof(szFlash), L"Tail: file grew (+%s)", szN);
+        StatusFlash(szFlash);
+    }
     return true;
 }
 
@@ -26028,6 +26258,11 @@ void ToggleTail(void)
             // Start from the END of the file, like a tail tool.
             LoadPage(LastPageBase(g_cbFileTotal), true);
         }
+        StatusFlash(L"Tail on — following end of file");
+    }
+    else
+    {
+        StatusFlash(L"Tail off");
     }
     // 6.22: with tail off the timer STAYS armed: it drives the change watcher (WatchTick).
 }
@@ -29578,7 +29813,7 @@ static void ViewSiblingFile(int delta)
         return;
     }
 
-    // --- Path A: Lister cache still alive (opened from Lister or siblings) ---
+    // --- Path A: live Lister table (kept while g_bListerReturn) — Lister order/mask ---
     if (g_pLister != nullptr && g_cLister > 0 && g_szListerDir[0] != L'\0')
     {
         const WCHAR* leaf = PathFindFileNameW(g_szCurrentFile);
@@ -29587,7 +29822,8 @@ static void ViewSiblingFile(int delta)
         {
             for (int i = 0; i < g_cLister; i++)
             {
-                if (!g_pLister[i].isDir && lstrcmpiW(LName(g_pLister[i]), leaf) == 0)
+                if (!g_pLister[i].isDir && !g_pLister[i].isUp &&
+                    lstrcmpiW(LName(g_pLister[i]), leaf) == 0)
                 {
                     iCur = i;
                     break;
@@ -29596,7 +29832,6 @@ static void ViewSiblingFile(int delta)
         }
         if (iCur < 0)
             iCur = g_iListerSel;
-
         int i = iCur;
         for (int step = 0; step < g_cLister; step++)
         {
@@ -29605,27 +29840,20 @@ static void ViewSiblingFile(int delta)
             else if (i >= g_cLister) i = 0;
             if (i == iCur)
                 break;
-            if (!g_pLister[i].isDir)
-            {
-                g_iListerSel = i;
-                g_bListerReturn = true;
-                WCHAR szPath[MAX_PATH];
-                ListerJoinPath(szPath, MAX_PATH, g_szListerDir, LName(g_pLister[i]));
-                // 9.08: walking backwards into an archive starts at its LAST
-                // member (forward keeps starting at the top). Seeded for
-                // LoadFile → EnterZipMode; cleared there, and never outliving
-                // one navigation: a plain open / Space path leaves it false.
-                // 10.17: sibling nav is always Enter semantics — drop any F3
-                // skip/open-as-file intent left over from a prior keypress.
-                g_bLoadSkipArchive = false;
-                g_bZipOpenAsFile = false;
-                g_bZipEnterBackwards = (delta < 0) && ZipLooksLikeZip(szPath);
-                LoadFile(szPath);
-                return;
-            }
+            if (g_pLister[i].isDir || g_pLister[i].isUp)
+                continue;
+            g_iListerSel = i;
+            g_bListerReturn = true;
+            WCHAR szPath[MAX_PATH];
+            ListerJoinPath(szPath, MAX_PATH, g_szListerDir, LName(g_pLister[i]));
+            g_bLoadSkipArchive = false;
+            g_bZipOpenAsFile = false;
+            g_bZipEnterBackwards = (delta < 0) && ZipLooksLikeZip(szPath);
+            LoadFile(szPath);
+            return;
         }
         MessageBeep(MB_ICONASTERISK);
-        StatusFlash(L"No more files in this directory.");
+        StatusFlash(L"No more files in the Lister list.");
         return;
     }
 

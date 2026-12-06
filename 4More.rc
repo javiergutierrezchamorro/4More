@@ -586,6 +586,7 @@ BEGIN
     POPUP "&Help"
     BEGIN
         MENUITEM "&Command Line...",                     ID_HELP_CMDLINE
+        MENUITEM "&Shortcuts...",                        ID_HELP_SHORTCUTS
         MENUITEM SEPARATOR
         MENUITEM "&About 4More...",                      ID_ABOUT
     END

@@ -1,5 +1,24 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
+   Build 12.27 (COM apartment + nested ZIP free + archive helpers):
+   - FIX: Find-in-Files Browse no longer CoUninitialize's the process-lifetime
+     apartment set up in wWinMain (12.26). SUCCEEDED(S_FALSE) was true after a
+     second CoInitializeEx, so the browse path tore COM down and could blank
+     shell icons / break later SH* calls for the rest of the session. Browse
+     now relies on the startup apartment alone.
+   - FIX: deferred ZipFree (extract in flight) only closed g_pZip and left
+     nested g_zipStack entries open — handle leak on ZIP-in-ZIP when the user
+     left the archive mid-extract. ZipCloseAllArcs closes the open arc and
+     the whole stack; ZipApplyExtractResult and the worker fallback use it.
+   - SIMP: ZipFree / deferred-free paths share ZipCloseAllArcs (one close path).
+   - SIMP (4MoreZip): ExtIsTarGz uses PathFindExtension + a short suffix check
+     instead of a full manual strlen walk; ExtIsTar / ExtIsGzFamily share the
+     same early-out pattern.
+   - AUDIT: focused pass over the 12.x surface (Lister async scan, ZIP
+     snapshot, deferred first-paint, COM). No further dead globals after the
+     12.12/12.18/12.26 sweeps.
+   - Version identity: APP_VERSION / manifest / README → 12.27.
+
    Build 12.26 (Lister icons regression fix + shell readiness):
    - FIX: Lister / ZIP ListView icons could stay blank for the whole session
      when the first SHGetFileInfo (in LvEnsure) returned a null HIMAGELIST
@@ -2152,7 +2171,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"12.26"
+#define APP_VERSION L"12.27"
 
 // Posted by the load worker when the job is done; lParam = LoadJob* that the
 // UI thread adopts (and frees). WM_APP keeps it clear of system messages.
@@ -3384,8 +3403,10 @@ INT_PTR CALLBACK FindInFilesDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPAR
             bi.hwndOwner = hDlg;
             bi.lpszTitle = L"Folder to search";
             bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-            // 7.01: BIF_NEWDIALOGSTYLE needs COM on the calling thread (the program never initialised it)
-            const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            // 12.27: COM is already APARTMENTTHREADED for the process (wWinMain).
+            // Do NOT CoInitializeEx/CoUninitialize here — a second init returns
+            // S_FALSE, SUCCEEDED(S_FALSE) is true, and CoUninitialize would tear
+            // down the process apartment and blank shell icons for the session.
             LPITEMIDLIST pidl = SHBrowseForFolderW(&bi);
             if (pidl != nullptr)
             {
@@ -3395,10 +3416,6 @@ INT_PTR CALLBACK FindInFilesDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPAR
                     SetDlgItemTextW(hDlg, IDC_FIF_FOLDER, sz);
                 }
                 CoTaskMemFree(pidl);
-            }
-            if (SUCCEEDED(hrCo))
-            {
-                CoUninitialize();
             }
             return (INT_PTR)TRUE;
         }
@@ -9067,7 +9084,7 @@ static TV_CRC32_TARGET DWORD Crc32Update(DWORD crc, const BYTE* RESTRICT p, DWOR
 #endif
 }
 
-static DWORD Crc32Of(const BYTE* p, DWORD cb)
+static DWORD Crc32Of(const BYTE* RESTRICT p, DWORD cb)
 {
     return Crc32Update(0xFFFFFFFFu, p, cb) ^ 0xFFFFFFFFu;
 }
@@ -27053,6 +27070,27 @@ void ToggleContextMenu(void)
 // 9.00: ZIP archive browser (miniz) — list entries, extract one member to RAM
 /* -------------------------------------------------------------------------------------------- */
 
+// Close g_pZip and every pushed nested archive. Safe from UI or from the
+// extract-worker fallback when PostMessage(ZIPDONE) failed. Does not touch
+// the snapshot vectors or the in-flight job pointer.
+static void ZipCloseAllArcs(void)
+{
+    if (g_pZip != nullptr)
+    {
+        ZipClose(g_pZip);
+        g_pZip = nullptr;
+    }
+    while (g_zipDepth > 0)
+    {
+        --g_zipDepth;
+        if (g_zipStack[g_zipDepth].z != nullptr)
+            ZipClose(g_zipStack[g_zipDepth].z);
+        g_zipStack[g_zipDepth].z = nullptr;
+        g_zipStack[g_zipDepth].path[0] = L'\0';
+        g_zipStack[g_zipDepth].sel = 0;
+    }
+}
+
 static void ZipFree(void)
 {
     // Worker may be inside mz_zip_reader_extract_to_mem on g_pZip — never
@@ -27074,18 +27112,9 @@ static void ZipFree(void)
         g_bZipReturn = false;
         return;
     }
-    if (g_pZip != nullptr)
-    {
-        ZipClose(g_pZip);
-        g_pZip = nullptr;
-    }
-    while (g_zipDepth > 0)
-    {
-        --g_zipDepth;
-        if (g_zipStack[g_zipDepth].z != nullptr)
-            ZipClose(g_zipStack[g_zipDepth].z);
-        g_zipStack[g_zipDepth].z = nullptr;
-    }
+    // 12.27: one path closes the open archive AND the nested stack
+    // (deferred free used to leak g_zipStack entries).
+    ZipCloseAllArcs();
     g_szZipPath[0] = L'\0';
     g_iZipSel = 0;
     g_bZipMode = false;
@@ -27337,12 +27366,10 @@ static unsigned __stdcall ZipExtractThreadProc(void* p)
     InterlockedExchange(&g_bZipExtractCancel, 0);
     if (InterlockedCompareExchange(&g_bZipFreePending, 0, 0) != 0)
     {
+        // Window gone / post failed: finish the deferred ZipFree on this
+        // thread (handles only — no UI). 12.27: also close the nested stack.
         InterlockedExchange(&g_bZipFreePending, 0);
-        if (g_pZip != nullptr)
-        {
-            ZipClose(g_pZip);
-            g_pZip = nullptr;
-        }
+        ZipCloseAllArcs();
         g_szZipPath[0] = L'\0';
         g_iZipSel = 0;
         g_bZipMode = false;
@@ -27481,17 +27508,10 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
     if (bFreePending)
     {
         // Someone asked to tear down the archive while we extracted.
-        g_bZipOpenAsFile = false;
+        // g_pZipJob is already cleared above, so ZipFree finishes the full
+        // close (open arc + nested stack; snap emptied when free was requested).
         delete pJob;
-        if (g_pZip != nullptr)
-        {
-            ZipClose(g_pZip);
-            g_pZip = nullptr;
-        }
-        g_szZipPath[0] = L'\0';
-        g_iZipSel = 0;
-        g_bZipMode = false;
-        g_bZipReturn = false;
+        ZipFree();
         return;
     }
 

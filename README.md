@@ -1,6 +1,6 @@
 # 4More
 
-**The lightweight, high-speed, read-only file viewer for Windows.** (v12.26)
+**The lightweight, high-speed, read-only file viewer for Windows.** (v12.27)
 
 Open any file — from a 100-byte note to a multi-hundred-gigabyte log — instantly, with almost no memory, zero freezes, and zero dependencies.  
 4More is a pure Win32 viewer: one small executable, no MFC, no .NET, no runtime redistributables. It shows text in every common encoding and classic hexadecimal dumps, keeps memory strictly bounded, and never blocks the UI while reading.
@@ -21,6 +21,13 @@ dir | 4More               view a command’s output (stdin)
 ```
 
 ---
+
+## What's new in 12.27
+
+- **COM apartment lifetime.** Find-in-Files Browse no longer calls `CoUninitialize` after a nested `CoInitializeEx`. Since 12.26 the process already holds an APARTMENTTHREADED apartment for its whole life; a second init returns `S_FALSE`, `SUCCEEDED(S_FALSE)` is true, and the matching uninit tore COM down — which could blank shell icons and break later `SH*` calls for the rest of the session. Browse now uses the startup apartment only.
+- **Nested ZIP free.** Deferred `ZipFree` (extract still in flight) only closed `g_pZip` and left nested `g_zipStack` entries open. `ZipCloseAllArcs` now closes the open archive and the whole stack; both `ZipApplyExtractResult` and the extract-worker fallback use it.
+- **Archive extension helpers.** `ExtIsTarGz` uses `PathFindExtension` plus a short `.tar.gz` suffix check; `ExtIsTar` / `ExtIsGzFamily` share the same early-out pattern.
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 12.27.
 
 ## What's new in 12.26
 

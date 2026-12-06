@@ -1,5 +1,50 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
+   Build 13.15 (Lister per-file icons: low-cost path):
+   - PERF: skip real-path SHGetFileInfo while icon prewarm runs (same generic
+     as other types — no PE open storm on first paint).
+   - PERF: LvExtWantsPerFileIcon is a 3-letter packed switch (no 8× lstrcmpi).
+   - PERF: path-icon cache is leaf-keyed (80 WCHAR) + cleared on each folder
+     install; avoids MAX_PATH compares and cross-folder stale hits.
+   - Version identity: APP_VERSION / manifest / README → 13.15.
+
+   Build 13.14 (Lister: per-file icons for .exe/.dll/.ico/.lnk):
+   - FIX: LvIconIndex used SHGFI_USEFILEATTRIBUTES + "x.ext" for every file,
+     so every .exe showed the generic app icon. Exe/dll/ico/lnk/scr/cpl now
+     query the real full path (g_szListerDir + name) without USEFILEATTRIBUTES.
+   - PERF: small path-keyed cache (64) so repeated paints stay cheap.
+   - Version identity: APP_VERSION / manifest / README → 13.14.
+
+   Build 13.13 (Exit path: ImageFree + brushes + WIC factory):
+   - FIX: WM_DESTROY did not ImageFree — DIB / present-buffer / src DC
+     leaked until process teardown when leaving while in Image mode.
+   - FIX: release process-lifetime WIC factory on exit (balanced CoCreate).
+   - FIX: TextView WM_DESTROY frees bookmark brush/dot/pen (only greenbar
+     and hilite were released).
+   - Version identity: APP_VERSION / manifest / README → 13.13.
+
+   Build 13.12 (Hex partial-row build without modulo):
+   - PERF: BuildHexText last (partial) row uses the same group-stride loop
+     as full rows — no per-byte `% grp` on x86/x64/ARM.
+   - Hex/text/CSV paint paths already double-buffered and dirty-rect limited;
+     no functional regressions intended.
+   - Version identity: APP_VERSION / manifest / README → 13.12.
+
+   Build 13.11 (Perceived speed: direct interactive paint, status, settle):
+   - PERF: while zooming/panning, paint straight to the window (no present-
+     buffer blit) — lower input-to-pixel latency on x86/x64/ARM.
+   - PERF: ImagePresent refreshes the status bar with the first frame; skips
+     ShowScrollBar when bars are already hidden.
+   - PERF: settle timer 180 ms so the first pixels are not immediately followed
+     by a HALFTONE+buffer hitch.
+   - Version identity: APP_VERSION / manifest / README → 13.11.
+
+   Build 13.10 (Image: shared GUIDs, one DIB helper):
+   - SIMP: one kWebP/kHeif GUID pair for probe + format map (was duplicated).
+   - SIMP: ImageCreateDib32 shared by ImageAdoptBGRA and ImageLoadFromMemory.
+   - SIMP: ImageLooksLikeImage magic path uses ImageGuessFormat (less dup).
+   - Version identity: APP_VERSION / manifest / README → 13.10.
+
    Build 13.09 (Image: reuse src DC, simplify SetActive):
    - PERF: ImageBindSrcDc reuses the source HDC across image loads (no
      DeleteDC/CreateCompatibleDC per file on x86/x64/ARM).
@@ -2258,7 +2303,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"13.09"
+#define APP_VERSION L"13.15"
 
 // Posted by the load worker when the job is done; lParam = LoadJob* that the
 // UI thread adopts (and frees). WM_APP keeps it clear of system messages.
@@ -3320,6 +3365,7 @@ static void CsvHdrSyncScroll(void);
 static void LvApplyColWidths(bool bFromContent);
 static void LvSaveColWidths(void);
 static int  LvIconIndex(LPCWSTR pszPath, bool bDir);
+static void LvIconPathCacheClear(void);
 static void ListerFocusSel(void);              // move caret/hilite to selected entry (no rebuild)
 static void ListerMoveSel(int delta);          // arrow / page navigation
 static void ListerSort(int iSort);             // 0=name 1=size 2=date 3=ext 4=time 5=attr
@@ -3375,6 +3421,12 @@ enum { IDT_IMG_HQ = 97 };               // short idle timer → high-quality str
 static bool g_imgHaveWebP = false;
 static bool g_imgHaveHeif = false;
 static bool g_imgCodecsProbed = false;
+
+// GUID_ContainerFormatWebp / Heif (Win10+; probe fails cleanly if absent)
+static const GUID kImgGuidWebP =
+{ 0xE094166E, 0x6B4D, 0x4EF8, { 0x8A, 0x81, 0xA7, 0x66, 0xAE, 0xB1, 0xAC, 0xC7 } };
+static const GUID kImgGuidHeif =
+{ 0xE1E62521, 0x6787, 0x405B, { 0xA3, 0x39, 0x50, 0x07, 0x15, 0xB5, 0x77, 0x3E } };
 
 // Drop the source DIB. Keeps the source DC (reselected on next bind) and the
 // present buffer so the next image avoids CreateCompatibleDC / full-screen alloc.
@@ -3457,43 +3509,28 @@ static void ImageProbeOptionalCodecs(void)
     IWICImagingFactory* f = nullptr;
     if (!ImageFactoryCreate(&f))
         return;
-    // GUID_ContainerFormatWebp / Heif (Win10+; probe fails cleanly if absent)
-    static const GUID kWebP =
-    { 0xE094166E, 0x6B4D, 0x4EF8, { 0x8A, 0x81, 0xA7, 0x66, 0xAE, 0xB1, 0xAC, 0xC7 } };
-    static const GUID kHeif =
-    { 0xE1E62521, 0x6787, 0x405B, { 0xA3, 0x39, 0x50, 0x07, 0x15, 0xB5, 0x77, 0x3E } };
     IWICBitmapDecoder* d = nullptr;
-    if (SUCCEEDED(f->CreateDecoder(kWebP, nullptr, &d)) && d)
+    if (SUCCEEDED(f->CreateDecoder(kImgGuidWebP, nullptr, &d)) && d)
     { g_imgHaveWebP = true; d->Release(); d = nullptr; }
-    if (SUCCEEDED(f->CreateDecoder(kHeif, nullptr, &d)) && d)
+    if (SUCCEEDED(f->CreateDecoder(kImgGuidHeif, nullptr, &d)) && d)
     { g_imgHaveHeif = true; d->Release(); }
     f->Release();
 }
+
+// forward — defined just below ImageLooksLikeImage
+static const WCHAR* ImageGuessFormat(const BYTE* p, DWORD cb);
 
 static bool ImageLooksLikeImage(const BYTE* p, DWORD cb, LPCWSTR pszPath)
 {
     if (p != nullptr && cb >= 4)
     {
-        if (p[0] == 0x89 && p[1] == 0x50 && p[2] == 0x4E && p[3] == 0x47) return true;
-        if (p[0] == 0xFF && p[1] == 0xD8 && p[2] == 0xFF) return true;
-        if (cb >= 6 && p[0] == 'G' && p[1] == 'I' && p[2] == 'F'
-            && p[3] == '8' && (p[4] == '7' || p[4] == '9') && p[5] == 'a') return true;
-        if (p[0] == 'B' && p[1] == 'M') return true;
-        if ((p[0] == 'I' && p[1] == 'I' && p[2] == 0x2A && p[3] == 0x00)
-            || (p[0] == 'M' && p[1] == 'M' && p[2] == 0x00 && p[3] == 0x2A)) return true;
-        if (p[0] == 0x00 && p[1] == 0x00 && (p[2] == 0x01 || p[2] == 0x02) && p[3] == 0x00) return true;
-        if (p[0] == 0x49 && p[1] == 0x49 && p[2] == 0xBC && (p[3] == 0x00 || p[3] == 0x01)) return true;
-        if (g_imgHaveWebP && cb >= 12
-            && p[0] == 'R' && p[1] == 'I' && p[2] == 'F' && p[3] == 'F'
-            && p[8] == 'W' && p[9] == 'E' && p[10] == 'B' && p[11] == 'P') return true;
-        if (g_imgHaveHeif && cb >= 12
-            && p[4] == 'f' && p[5] == 't' && p[6] == 'y' && p[7] == 'p')
+        const WCHAR* fmt = ImageGuessFormat(p, cb);
+        if (lstrcmpW(fmt, L"Image") != 0)
         {
-            const DWORD brand = ((DWORD)p[8] << 24) | ((DWORD)p[9] << 16)
-                | ((DWORD)p[10] << 8) | (DWORD)p[11];
-            if (brand == 0x68656963 || brand == 0x68656966
-                || brand == 0x6D696631 || brand == 0x6D736631
-                || brand == 0x68657663 || brand == 0x61766369) return true;
+            // WebP/HEIF only if a decoder was probed in at startup.
+            if (lstrcmpW(fmt, L"WebP") == 0) { if (g_imgHaveWebP) return true; }
+            else if (lstrcmpW(fmt, L"HEIF") == 0) { if (g_imgHaveHeif) return true; }
+            else return true;
         }
     }
     if (pszPath != nullptr && pszPath[0] != L'\0')
@@ -3564,12 +3601,8 @@ static const WCHAR* ImageFormatFromGuid(const GUID& g)
     if (IsEqualGUID(g, GUID_ContainerFormatTiff)) return L"TIFF";
     if (IsEqualGUID(g, GUID_ContainerFormatIco))  return L"ICO";
     if (IsEqualGUID(g, GUID_ContainerFormatWmp))  return L"JXR";
-    static const GUID kWebP =
-    { 0xE094166E, 0x6B4D, 0x4EF8, { 0x8A, 0x81, 0xA7, 0x66, 0xAE, 0xB1, 0xAC, 0xC7 } };
-    static const GUID kHeif =
-    { 0xE1E62521, 0x6787, 0x405B, { 0xA3, 0x39, 0x50, 0x07, 0x15, 0xB5, 0x77, 0x3E } };
-    if (IsEqualGUID(g, kWebP)) return L"WebP";
-    if (IsEqualGUID(g, kHeif)) return L"HEIF";
+    if (IsEqualGUID(g, kImgGuidWebP)) return L"WebP";
+    if (IsEqualGUID(g, kImgGuidHeif)) return L"HEIF";
     return nullptr;
 }
 
@@ -3687,7 +3720,10 @@ static void ImagePresent(void)
     ImageFitToWindow();
     if (hEdit != nullptr)
     {
-        ShowScrollBar(hEdit, SB_BOTH, FALSE);
+        // only pay ShowScrollBar when a bar is still visible
+        const DWORD st = (DWORD)GetWindowLongPtrW(hEdit, GWL_STYLE);
+        if (st & (WS_VSCROLL | WS_HSCROLL))
+            ShowScrollBar(hEdit, SB_BOTH, FALSE);
         static HCURSOR s_hcurHand = LoadCursor(nullptr, IDC_HAND);
         SetClassLongPtrW(hEdit, GCLP_HCURSOR, (LONG_PTR)s_hcurHand);
         // First frame uses COLORONCOLOR (fast); timer settles to HALFTONE.
@@ -3695,6 +3731,7 @@ static void ImagePresent(void)
         InvalidateRect(hEdit, nullptr, FALSE);
         // Paint before the message loop idles — perceived load latency drops.
         UpdateWindow(hEdit);
+        UpdateStatusBar(true);   // format / size / zoom with the first frame
     }
 }
 
@@ -3740,16 +3777,12 @@ static bool ImageDecodeBGRA(const BYTE* p, DWORD cb,
     return ok;
 }
 
-// UI: adopt worker BGRA into a DIB. Always consumes pBGRA (delete[]).
-static bool ImageAdoptBGRA(BYTE* pBGRA, int cx, int cy, int bppSrc, const WCHAR* pszFmt = nullptr)
+// Top-down 32bpp BGRA DIB; *ppBits receives the bit pointer (valid with hbm).
+static HBITMAP ImageCreateDib32(int cx, int cy, void** ppBits)
 {
-    // Keep the present buffer: same window size → first paint skips realloc.
-    ImageFreeDib();
-    if (pBGRA == nullptr || cx <= 0 || cy <= 0)
-    {
-        delete[] pBGRA;
-        return false;
-    }
+    *ppBits = nullptr;
+    if (cx <= 0 || cy <= 0)
+        return nullptr;
     BITMAPINFO bmi = {};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bmi.bmiHeader.biWidth = cx;
@@ -3762,6 +3795,26 @@ static bool ImageAdoptBGRA(BYTE* pBGRA, int cx, int cy, int bppSrc, const WCHAR*
     if (hbm == nullptr || bits == nullptr)
     {
         if (hbm) DeleteObject(hbm);
+        return nullptr;
+    }
+    *ppBits = bits;
+    return hbm;
+}
+
+// UI: adopt worker BGRA into a DIB. Always consumes pBGRA (delete[]).
+static bool ImageAdoptBGRA(BYTE* pBGRA, int cx, int cy, int bppSrc, const WCHAR* pszFmt = nullptr)
+{
+    // Keep the present buffer: same window size → first paint skips realloc.
+    ImageFreeDib();
+    if (pBGRA == nullptr || cx <= 0 || cy <= 0)
+    {
+        delete[] pBGRA;
+        return false;
+    }
+    void* bits = nullptr;
+    HBITMAP hbm = ImageCreateDib32(cx, cy, &bits);
+    if (hbm == nullptr)
+    {
         delete[] pBGRA;
         return false;
     }
@@ -3789,17 +3842,10 @@ static bool ImageLoadFromMemory(const BYTE* p, DWORD cb)
         ImageReleaseWic(conv, frame, dec, stream, fac);
         return false;
     }
-    BITMAPINFO bmi = {};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = (LONG)w;
-    bmi.bmiHeader.biHeight = -(LONG)h;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
     void* bits = nullptr;
-    HBITMAP hbm = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    HBITMAP hbm = ImageCreateDib32((int)w, (int)h, &bits);
     bool ok = false;
-    if (hbm != nullptr && bits != nullptr)
+    if (hbm != nullptr)
     {
         const UINT stride = w * 4;
         if (SUCCEEDED(conv->CopyPixels(nullptr, stride, stride * h, (BYTE*)bits)))
@@ -3812,10 +3858,6 @@ static bool ImageLoadFromMemory(const BYTE* p, DWORD cb)
         {
             DeleteObject(hbm);
         }
-    }
-    else if (hbm)
-    {
-        DeleteObject(hbm);
     }
     ImageReleaseWic(conv, frame, dec, stream, fac);
     return ok;
@@ -3902,11 +3944,12 @@ static void ImagePaint(HWND hWnd, HDC hdc, const RECT* prcPaint)
     if (rc.right <= 0 || rc.bottom <= 0)
         return;
 
-    // Defer present-buffer creation while the first interactive frame runs.
-    const bool bDirectFirst = (g_imgInteractive && s_hbmImgBuf == nullptr);
-    const bool bNeedGrow = (!bDirectFirst &&
+    // Interactive / drag: paint straight to the window (lowest latency).
+    // Settled: use the present buffer (no flicker, HALFTONE).
+    const bool bDirect = (g_imgInteractive || g_img.bDrag);
+    const bool bNeedGrow = (!bDirect &&
         (s_hbmImgBuf == nullptr || s_cxImgBuf < rc.right || s_cyImgBuf < rc.bottom));
-    const bool bNeedShrink = (s_hbmImgBuf != nullptr && !g_imgInteractive && !g_img.bDrag
+    const bool bNeedShrink = (s_hbmImgBuf != nullptr && !bDirect
         && s_cxImgBuf > rc.right * 2 && s_cyImgBuf > rc.bottom * 2);
     if (bNeedGrow || bNeedShrink)
     {
@@ -3935,7 +3978,7 @@ static void ImagePaint(HWND hWnd, HDC hdc, const RECT* prcPaint)
         }
     }
 
-    HDC hdcDraw = (s_hdcImgBuf != nullptr) ? s_hdcImgBuf : hdc;
+    HDC hdcDraw = (!bDirect && s_hdcImgBuf != nullptr) ? s_hdcImgBuf : hdc;
     RECT rcFill = (prcPaint != nullptr) ? *prcPaint : rc;
     FillRect(hdcDraw, &rcFill, ThBrushWindow());
 
@@ -3991,7 +4034,9 @@ static void ImageMarkInteractive(HWND hWnd)
     if (hWnd != nullptr)
     {
         KillTimer(hWnd, IDT_IMG_HQ);
-        SetTimer(hWnd, IDT_IMG_HQ, 120, nullptr);
+        // 180 ms: let the user see the fast COLORONCOLOR frame before the
+        // HALFTONE + present-buffer pass (avoids a hitch right after open).
+        SetTimer(hWnd, IDT_IMG_HQ, 180, nullptr);
     }
 }
 
@@ -6815,6 +6860,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         if (g_pLister != nullptr) { free(g_pLister); g_pLister = nullptr; }
         g_pLister = pNew;
         g_cLister = (pNew != nullptr) ? n : 0;
+        LvIconPathCacheClear();                 // 13.15: per-file icons are folder-local
         g_iListerSel = 0;                       // 12.10: the worker already sorted job->ents
         // 12.11: restore what F5 / the same-folder re-entry stashed in the
         // job. The list is group → size/date → name ordered (not by name), so
@@ -7656,6 +7702,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         pFileBytes = nullptr;
         ListerFree();               // 8.13: directory list (was leaked on exit)
         ZipFree();                  // 9.00: open archive handle
+        ImageFree();                // 13.13: DIB + present buffer + src DC (was process-exit only)
+        if (g_imgFactory != nullptr)
+        {
+            g_imgFactory->Release();
+            g_imgFactory = nullptr;
+        }
         // V5: free the custom control's view text buffer (leak fix)
         ReleaseViewContent();   // 5.2: one helper
         DeleteObject(hFont);
@@ -15190,35 +15242,28 @@ static WCHAR* BuildHexText(const BYTE* RESTRICT pBytes, DWORD cb, ULONGLONG cbAl
             }
             continue;
         }
-        // 12.17: partial last row — real bytes first (memcpy triples), then
-        // one bulk space fill for the remaining hex cells + group gaps.
-        // Avoids the per-byte branch on the padding that dominated when
-        // the final page was only a few bytes long.
+        // 13.12: partial last row — same group-stride shape as the full-row
+        // path (no per-byte % grp). Real bytes then space-pad to bpl.
         {
             const BYTE* const pb = pBytes + off;
-            DWORD i = 0;
-            for (; i < n; i++)
+            for (DWORD i = 0; i < (DWORD)bpl; i += (DWORD)grp)
             {
-                memcpy(p, hd.sz[pb[i]], 3 * sizeof(WCHAR));
-                p += 3;
-                if (grp > 0 && ((int)(i + 1) % grp) == 0 && (int)(i + 1) < bpl)
+                for (DWORD k = 0; k < (DWORD)grp; k++)
+                {
+                    const DWORD j = i + k;
+                    if (j < n)
+                        memcpy(p, hd.sz[pb[j]], 3 * sizeof(WCHAR));
+                    else
+                    { p[0] = p[1] = p[2] = L' '; }
+                    p += 3;
+                }
+                if (i + (DWORD)grp < (DWORD)bpl)
                     *p++ = L' ';
             }
-            for (; i < (DWORD)bpl; i++)
-            {
-                p[0] = p[1] = p[2] = L' ';
-                p += 3;
-                if (grp > 0 && ((int)(i + 1) % grp) == 0 && (int)(i + 1) < bpl)
-                    *p++ = L' ';
-            }
-        }
-        *p++ = L' ';
-        {
-            const BYTE* const pb = pBytes + off;
-            DWORD i = 0;
-            for (; i < n; i++)
+            *p++ = L' ';
+            for (DWORD i = 0; i < n; i++)
                 *p++ = am.w[pb[i]];
-            for (; i < (DWORD)bpl; i++)
+            for (DWORD i = n; i < (DWORD)bpl; i++)
                 *p++ = L' ';
         }
         if (!bNoEol)
@@ -21615,10 +21660,12 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         return 0;
     case WM_DESTROY:
         TV_ClearText();
-        // V5: free the cached greenbar brush; 8.05: its sibling, the current-line
-        // band brush (same flag-driven lifecycle in TV_SyncState).
+        // Flag-driven brushes from TV_SyncState + lazy bookmark/dot GDI.
         if (g_tv.hbrGreen != nullptr) { DeleteObject(g_tv.hbrGreen); g_tv.hbrGreen = nullptr; }
         if (g_tv.hbrHilite != nullptr) { DeleteObject(g_tv.hbrHilite); g_tv.hbrHilite = nullptr; }
+        if (g_tv.hbrBookmark != nullptr) { DeleteObject(g_tv.hbrBookmark); g_tv.hbrBookmark = nullptr; }
+        if (g_tv.hbrBmDot != nullptr) { DeleteObject(g_tv.hbrBmDot); g_tv.hbrBmDot = nullptr; }
+        if (g_tv.hpenBmDot != nullptr) { DeleteObject(g_tv.hpenBmDot); g_tv.hpenBmDot = nullptr; }
         if (s_hbmPaintBuf != nullptr) { DeleteObject(s_hbmPaintBuf); s_hbmPaintBuf = nullptr; s_cxPaintBuf = s_cyPaintBuf = 0; }   // 6.04
         g_tv.hWnd = nullptr;   // V5: clear the dangling window handle
         return 0;
@@ -29897,6 +29944,37 @@ static void LvAttachSysImageList(HIMAGELIST hil)
         ListView_SetImageList(g_hLv, g_hLvSys, LVSIL_SMALL);
 }
 
+// Types whose icon is often embedded in the file (exe/dll/ico/…).
+// Packed 3-letter compare — no lstrcmpi on the LVN_GETDISPINFO path.
+static bool LvExtWantsPerFileIcon(const WCHAR* key)
+{
+    if (key == nullptr || key[0] != L'.' || key[1] == 0 || key[2] == 0 || key[3] == 0 || key[4] != 0)
+        return false;
+    const unsigned u = ((unsigned)(key[1] | 32) << 16)
+                     | ((unsigned)(key[2] | 32) << 8)
+                     |  (unsigned)(key[3] | 32);
+    switch (u)
+    {
+    case 0x657865u: // exe
+    case 0x646c6cu: // dll
+    case 0x69636fu: // ico
+    case 0x6c6e6bu: // lnk
+    case 0x736372u: // scr
+    case 0x63706cu: // cpl
+    case 0x6f6378u: // ocx
+    case 0x737973u: // sys
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Leaf-keyed cache for per-file icons in the CURRENT folder (cleared on rescan).
+enum { kIconPathCacheN = 128 };
+static struct { DWORD h; WCHAR leaf[80]; int idx; } s_iconPathCache[kIconPathCacheN];
+static int s_iconPathCacheN = 0;
+static void LvIconPathCacheClear(void) { s_iconPathCacheN = 0; }
+
 static int LvIconIndex(LPCWSTR pszPath, bool bDir)
 {
     if (bDir)
@@ -29920,6 +29998,47 @@ static int LvIconIndex(LPCWSTR pszPath, bool bDir)
         lstrcpynW(key, dot, 16);
     else
         lstrcpynW(key, L".", 16);   // no extension
+
+    // 13.15: real-path icons only after prewarm, and only for embedded types.
+    // During s_bIconWarm fall through to the cheap "x.exe" association icon.
+    if (!s_bIconWarm
+        && LvExtWantsPerFileIcon(key)
+        && pszPath != nullptr && pszPath[0] != L'\0'
+        && g_bListerMode && g_szListerDir[0] != L'\0')
+    {
+        // Leaf only (Lister passes the name, not a full path).
+        const WCHAR* leaf = pszPath;
+        const WCHAR* slash = wcsrchr(pszPath, L'\\');
+        if (slash != nullptr && slash[1] != 0)
+            leaf = slash + 1;
+        const DWORD hLeaf = IconKeyHash(leaf);
+        for (int i = 0; i < s_iconPathCacheN; i++)
+        {
+            if (s_iconPathCache[i].h == hLeaf && lstrcmpiW(s_iconPathCache[i].leaf, leaf) == 0)
+                return s_iconPathCache[i].idx;
+        }
+        WCHAR full[MAX_PATH];
+        lstrcpynW(full, g_szListerDir, MAX_PATH);
+        PathAppendW(full, leaf);
+        SHFILEINFOW sfi = {};
+        const DWORD_PTR r = SHGetFileInfoW(full, 0, &sfi, sizeof(sfi),
+            SHGFI_SYSICONINDEX | SHGFI_SMALLICON);   // embedded icon; one open, then cached
+        if (r != 0)
+        {
+            LvAttachSysImageList((HIMAGELIST)r);
+            const int idx = (int)sfi.iIcon;
+            if (s_iconPathCacheN < kIconPathCacheN)
+            {
+                s_iconPathCache[s_iconPathCacheN].h = hLeaf;
+                lstrcpynW(s_iconPathCache[s_iconPathCacheN].leaf, leaf, 80);
+                s_iconPathCache[s_iconPathCacheN].idx = idx;
+                s_iconPathCacheN++;
+            }
+            return idx;
+        }
+        // fall through to association icon if the file cannot be opened
+    }
+
     const DWORD hKey = IconKeyHash(key);
     for (int i = 0; i < s_iconCacheN; i++)
     {

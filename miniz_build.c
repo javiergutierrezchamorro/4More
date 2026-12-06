@@ -2,14 +2,7 @@
    Pulls miniz_config.h *before* miniz so MINIZ_NO_* strip
    writer / deflate / stdio / zlib names. miniz.c itself is untouched. */
 #include "miniz_config.h"
-#if defined(__GNUC__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wunused-function"  /* audit 12.12: 2 unused vendored statics; --gc-sections strips them */
-#endif
 #include "miniz.c"
-#if defined(__GNUC__)
-#pragma GCC diagnostic pop
-#endif
 
 /* 4More: raw DOS time/date words of one central-directory entry. mz_zip_get_cdh is
    static to miniz.c, hence this accessor lives in the same translation unit. With

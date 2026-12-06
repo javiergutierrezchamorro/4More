@@ -74,6 +74,20 @@
      parameters (snapshot-the-view-by-design), left alone. No unsafe CRT
      calls (strcpy/sprintf/strcat/sscanf: zero). Vendored miniz.c left
      untouched; its 2 unused statics are stripped by --gc-sections.
+   - PERF (startup, perceived): everything the empty-command-line start does
+     that can touch disk or network now runs AFTER the first paint. The
+     reopen-last existence probe (GetFileAttributesW on the saved session
+     path) sat inside WM_CREATE: a dead UNC share or a pulled USB stick
+     stalled that probe for seconds with NO window on screen — the classic
+     "it takes forever to open". The whole ladder (reopen-last probe, session
+     restore, Lister entry, shell warm) moved into WM_APP_REOPENLAST, posted
+     from WM_CREATE: the frame paints first and StatusFlash names the path
+     that resolved ("Reopening last file..."). Order and semantics are the
+     pre-12.12 ones (stdin pipe beats reopen-last; existing session file
+     beats saved session beats Lister). ThemeApply also stops spending two
+     forced NC-recalc passes (SetWindowPos FRAMECHANGED x2) on the hidden
+     startup window — ShowWindow's first WM_NCCALCSIZE settles the frame;
+     the same IsWindowVisible gating the 10.36 invalidate fix introduced.
    - Also verified clean this pass: load-job ownership triangle, SEH
      jackets, TV index builder races, SIMD CRLF/hilite paths, the 12.11
      scan-job restore + footer math.
@@ -1982,6 +1996,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 #define WM_APP_TRAY           (WM_APP + 14)  // 11.07: system tray icon callback
 #define WM_APP_LISTERSCAN     (WM_APP + 15)  // 12.01: async directory scan done
 #define WM_APP_ICONPREWARM    (WM_APP + 16)  // 12.06: icon cache batch done
+#define WM_APP_REOPENLAST     (WM_APP + 17)  // 12.12: reopen-last / session / Lister, deferred past the first paint
 
 // 3.12: the load-bar poll timer (the tail watcher keeps timer id 1).
 // 3.13: 16 ms (~60 samples/s) — the worker now publishes EVERY chunk tick
@@ -2709,15 +2724,25 @@ static void ThemeApply(void)
         if (hEdit != nullptr)
         {
             s_pfnSetWindowTheme(hEdit, pszTheme, nullptr);
-            // Theme change does not always repaint non-client scroll bars by itself.
-            SetWindowPos(hEdit, nullptr, 0, 0, 0, 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            // Theme change does not always repaint non-client scroll bars by itself —
+            // on a VISIBLE window. 12.12: the startup pass runs before ShowWindow and
+            // its two forced NC recalcs (FRAMECHANGED) were pure startup cost; the
+            // first WM_NCCALCSIZE of ShowWindow settles the frame anyway. Later passes
+            // (theme menu, WM_SETTINGCHANGE) run visible and keep the SetWindowPos.
+            if (IsWindowVisible(hEdit))
+            {
+                SetWindowPos(hEdit, nullptr, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            }
         }
         if (hWndMain != nullptr)
         {
             s_pfnSetWindowTheme(hWndMain, pszTheme, nullptr);
-            SetWindowPos(hWndMain, nullptr, 0, 0, 0, 0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            if (IsWindowVisible(hWndMain))
+            {
+                SetWindowPos(hWndMain, nullptr, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            }
         }
     }
     // the band brushes were created with the old colours: drop them, TV_SyncState makes new ones
@@ -5626,18 +5651,17 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             {
                 LoadFile(L"");                      // "" → LoadStdin (async since 3.02)
             }
-            else if (g_bLoadSession && g_cSession > 0)
-            {
-                // 11.01: the saved session (option on, data present) takes
-                // the empty-command-line startup instead of the default Lister.
-                SessionStartRestore();
-            }
             else
             {
-                PostMessage(hWnd, WM_APP_DEFERREDLISTER, 0, 0);
-                StatusFlash(L"Reading directory...");
-                const uintptr_t hWarm = _beginthreadex(nullptr, 0, ShellWarmThread, nullptr, 0, nullptr);   // 12.10
-                if (hWarm != 0) CloseHandle((HANDLE)hWarm);
+                // 12.12: the reopen-last existence probe (GetFileAttributesW on
+                // the saved session path) used to run HERE, inside WM_CREATE,
+                // before the FIRST PAINT. A last file on a dead UNC share or a
+                // pulled USB stick stalled that probe for seconds with NO window
+                // on screen — the classic "it takes forever to open". Everything
+                // that can touch disk or network resolves one posted message
+                // later (WM_APP_REOPENLAST below): reopen-last, session restore
+                // or the Lister entry — same ladder, same semantics, frame first.
+                PostMessage(hWnd, WM_APP_REOPENLAST, 0, 0);
             }
         }
         else
@@ -5833,6 +5857,44 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         if (!g_bListerMode && g_pJob == nullptr && g_pZipJob == nullptr && g_szCurrentFile[0] == L'\0')
         {
             EnterListerMode(nullptr);
+        }
+        break;
+    case WM_APP_REOPENLAST:
+        // 12.12: the startup ladder (reopen-last / session / Lister) deferred
+        // past the first paint. The GetFileAttributesW probe on the session
+        // path used to sit inside WM_CREATE: a dead UNC share or a pulled USB
+        // stick stalled it for seconds before ANY window showed. The same
+        // ladder runs here, guarded so it yields to anything that already
+        // landed meanwhile (a dropped file, the stdin pipe document). Ladder
+        // order is the pre-12.12 one: an existing session file wins, then the
+        // saved session (option on, data present), then the plain Lister.
+        if (g_szCurrentFile[0] == L'\0' && g_pJob == nullptr
+            && !g_bZipMode && !g_bListerMode)
+        {
+            const DWORD ft = GetFileType(GetStdHandle(STD_INPUT_HANDLE));
+            if (ft == FILE_TYPE_PIPE || ft == FILE_TYPE_DISK)
+            {
+                break;                      // the pipe is the document (11.04 order: stdin beats reopen-last)
+            }
+            if (g_bReopenLast && g_szLastSession[0] != L'\0'
+                && GetFileAttributesW(g_szLastSession) != INVALID_FILE_ATTRIBUTES)
+            {
+                StatusFlash(L"Reopening last file...");
+                LoadFile(g_szLastSession);
+            }
+            else if (g_bLoadSession && g_cSession > 0)
+            {
+                // 11.01: the saved session (option on, data present) takes
+                // the empty-command-line startup instead of the default Lister.
+                SessionStartRestore();
+            }
+            else
+            {
+                PostMessage(hWnd, WM_APP_DEFERREDLISTER, 0, 0);
+                StatusFlash(L"Reading directory...");
+                const uintptr_t hWarm = _beginthreadex(nullptr, 0, ShellWarmThread, nullptr, 0, nullptr);   // 12.10
+                if (hWarm != 0) CloseHandle((HANDLE)hWarm);
+            }
         }
         break;
     case WM_TIMER:

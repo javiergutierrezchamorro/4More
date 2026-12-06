@@ -1,6 +1,6 @@
 # 4More
 
-**The lightweight, high-speed, read-only file viewer for Windows.** (v12.11)
+**The lightweight, high-speed, read-only file viewer for Windows.** (v12.18)
 
 Open any file — from a 100-byte note to a multi-hundred-gigabyte log — instantly, with almost no memory, zero freezes, and zero dependencies.  
 4More is a pure Win32 viewer: one small executable, no MFC, no .NET, no runtime redistributables. It shows text in every common encoding and classic hexadecimal dumps, keeps memory strictly bounded, and never blocks the UI while reading.
@@ -20,6 +20,44 @@ dir | 4More               view a command’s output (stdin)
 ```
 
 ---
+
+## What's new in 12.18
+
+- **Lister tag count stays live.** `g_cListerTagged` is updated on Ins / T / U and on regex tag (`/`), so the status footer no longer shows a stale "0 tagged" after the first scan.
+- **Lister sort on the UI thread.** Column re-sorts use the same `std::sort` + `ListerCmpWith` path the scan worker already uses (was `qsort`).
+- **Scan pool reserves.** The async directory scan starts with larger `ents` / name-pool capacity and grows the pool in bigger steps, cutting realloc traffic on folders with thousands of entries.
+- **Toggle-tag paint.** The ListView key path no longer double-fills after Ins/T (the toggle already refreshes when the list is visible).
+
+## What's new in 12.17
+
+- **Hex dump build (partial last row).** `BuildHexText` no longer branches per padding byte on the final incomplete row. Real bytes are still `memcpy`'d as precomputed `"XX "` triples; the remaining hex cells and group gaps are filled in a second tight loop. Same text, less work on short final pages.
+- **Hex paint (scrolled panes).** `TV_PaintChunk` skips `SaveDC` + `IntersectClipRect` when one of the two panes (hex digits / ASCII echo) is completely scrolled out of the client. Previously the DC was still saved and a clip that rejected every glyph was installed.
+- **CSV parse reserves.** `CsvParse` samples the first line for column count and average cell length, then reserves both the outer row vector and each cell with those estimates (was fixed 16 / 32). Fewer geometric reallocs on wide or long-cell tables.
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 12.17.
+
+## What's new in 12.16
+
+- **Startup INI load time.** The `[Session]` block is read with one `GetPrivateProfileSectionW` instead of `Count` + up to 16 per-key string reads + `Active` (each of those re-opened and re-parsed the whole INI). Same semantics for tab restore; less work before `CreateWindow`.
+- **Recent menu off the first-paint path.** `EnsureRecentMenu` no longer runs inside `WM_CREATE`. The empty frame paints first (`ShowWindow` / `UpdateWindow`); the Recent popup is wired immediately after. `AddRecentEntry` still updates the MRU list when the popup does not exist yet, so stdin/clipboard entries are no longer dropped on a cold start.
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 12.16.
+
+## What's new in 12.15
+
+- **First paint / perceived startup (finish the 12.12 move).** The reopen-last `GetFileAttributesW` probe that still lived inside `WM_CREATE` is gone. A last-file path on a dead UNC share or removed USB no longer stalls `CreateWindow` with zero pixels on screen. The probe and the whole empty-command-line ladder (reopen-last / session / Lister + shell warm) now run only from `WM_APP_REOPENLAST` after the first paint, exactly as the 12.12 design intended. Status flash still names the path that resolved.
+- **CLI path also deferred.** A file argument on the command line is now posted via `WM_APP_DEFERREDLOAD` so `ZipLooksLikeZip` / the first `CreateFile` cannot block the frame; the window paints first, then the load starts.
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 12.15.
+
+## What's new in 12.14
+
+- **Full-tree re-audit.** Every function in both translation units re-examined for errors, dead code, simplification and performance on x86 / x64 / ARM. No new correctness defects after the 12.12/12.13 sweeps.
+- **Empty-gzip buffer hygiene.** After a successful inflate of an empty payload the large working buffer is freed and replaced by a 1-byte allocation (outLen remains 0); previously the 64 KB+ scratch was retained.
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 12.14.
+
+## What's new in 12.13
+
+- **Empty gzip safety.** Inflating a gzip of an empty payload no longer risks a dangling pointer: the post-inflate shrink skipped `realloc(..., 0)`, which frees the buffer on most CRTs while the old pointer was still returned.
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 12.13 (manifest had lagged at 12.11).
+- **ZipClose.** Handle close tests only `INVALID_HANDLE_VALUE` (the real sentinel; `hFile` is never left as `NULL`).
 
 ## What's new in 12.12
 

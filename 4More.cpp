@@ -1,5 +1,70 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
+   Build 12.18 (Lister focus: live tag count, std::sort, scan reserves):
+   - FIX: g_cListerTagged updated on Ins/T/U and regex tag — status footer no longer stuck at scan-time count.
+   - PERF: ListerSort uses std::sort + ListerCmpWith (same as the scan worker).
+   - PERF: ListerScanThread starts with larger ents/pool reserves and grows the name pool in bigger steps.
+   - SIMP: ListView T/Ins path no longer double-fills after ListerToggleTag.
+
+   Build 12.17 (load + paint focus: text / hex / CSV):
+   - PERF (hex build): partial last row of BuildHexText no longer branches
+     per padding byte. Real bytes are memcpy'd as "XX " triples; the remaining
+     hex cells and group gaps are filled in a second tight loop. Same text,
+     less work on short final pages.
+   - PERF (hex paint): TV_PaintChunk skips SaveDC + IntersectClipRect when
+     one of the two panes (hex digits / ASCII echo) is completely scrolled
+     out of the client. Previously the DC was still saved and a clip that
+     rejected every glyph was installed.
+   - PERF (CSV parse): CsvParse now samples the first line for column count
+     and average cell length, then reserves both the outer row vector and
+     each cell with those estimates (was fixed 16 / 32). Fewer geometric
+     reallocs on wide or long-cell tables.
+   - Version identity: APP_VERSION / manifest / README → 12.17.
+
+   Build 12.16 (startup INI + menu off the first-paint path):
+   - PERF (startup, load time): [Session] is now ONE GetPrivateProfileSectionW
+     instead of Count + up to SESSION_MAX per-key strings + Active (each of
+     those re-opened and re-parsed the whole INI). LastFile stays a single
+     string read; the rest of the ladder is unchanged.
+   - PERF (first paint / perceived): EnsureRecentMenu no longer runs inside
+     WM_CREATE. Menu insertion and RebuildRecentMenu move to InitInstance
+     after ShowWindow/UpdateWindow — the empty frame paints first, then the
+     Recent popup is wired. AddRecentEntry updates the MRU list even when the
+     popup does not exist yet (stdin/clipboard paths that used to silently
+     drop the entry when the menu was still null).
+   - Version identity: APP_VERSION / manifest / README → 12.16.
+
+   Build 12.15 (first-paint / perceived startup — finish the 12.12 move):
+   - PERF (startup, first paint): the reopen-last GetFileAttributesW probe
+     that still sat inside WM_CREATE (leftover from the 12.12 ladder move)
+     is gone. A last-file path on a dead UNC share or removed USB no longer
+     stalls CreateWindow with zero pixels on screen. The probe and the whole
+     empty-command-line ladder (reopen-last / session / Lister + shell warm)
+     now run exclusively from WM_APP_REOPENLAST after the first paint, as the
+     12.12 comment already promised. StatusFlash still names the path that
+     resolved. Stdin pipe / redirection still wins and is decided with the
+     local GetFileType only.
+   - PERF (CLI path, first paint): a file argument on the command line is
+     also deferred (WM_APP_DEFERREDLOAD + g_szStartupPath). ZipLooksLikeZip
+     and the worker's first CreateFile can no longer block the frame; the
+     window paints empty, then the load starts.
+   - Version identity: APP_VERSION / manifest / README → 12.15.
+
+   Build 12.14 (full-tree re-audit + empty-gzip buffer hygiene):
+   - AUDIT: every function in 4More.cpp and 4MoreZip.cpp re-examined for
+     errors, dead code, simplification and x86/x64/ARM performance.
+     No new correctness defects found after the 12.12/12.13 sweeps.
+   - FIX/PERF: GzInflate empty payload no longer retains the 64 KB+ working
+     buffer; it frees it and allocates a 1-byte placeholder (outLen still 0).
+   - SIMP: ZipClose / MemFree / extension probes left as-is (already tight);
+     version identity, manifest and README aligned at 12.14.
+
+   Build 12.13 (archive edge-case + version identity):
+   - FIX: GzInflate no longer realloc(..., 0) after an empty gzip payload —
+     that free'd the buffer and returned a dangling pointer on typical CRTs.
+   - FIX: APP_VERSION / manifest / README aligned at 12.13 (manifest was 12.11).
+   - SIMP: ZipClose tests only INVALID_HANDLE_VALUE for hFile.
+
    Build 12.12 (full-tree audit: bugs, dead code, performance):
    - FIX (double free): WM_APP_ZIPDONE now drops a done-post whose pointer is
      not g_pZipJob (the load path's guard). WM_DESTROY deletes the job and
@@ -1949,7 +2014,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"12.12"
+#define APP_VERSION L"12.18"
 
 // Posted by the load worker when the job is done; lParam = LoadJob* that the
 // UI thread adopts (and frees). WM_APP keeps it clear of system messages.
@@ -1997,6 +2062,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 #define WM_APP_LISTERSCAN     (WM_APP + 15)  // 12.01: async directory scan done
 #define WM_APP_ICONPREWARM    (WM_APP + 16)  // 12.06: icon cache batch done
 #define WM_APP_REOPENLAST     (WM_APP + 17)  // 12.12: reopen-last / session / Lister, deferred past the first paint
+#define WM_APP_DEFERREDLOAD   (WM_APP + 18)  // 12.15: CLI file load deferred past first paint (path in g_szStartupPath)
 
 // 3.12: the load-bar poll timer (the tail watcher keeps timer id 1).
 // 3.13: 16 ms (~60 samples/s) — the worker now publishes EVERY chunk tick
@@ -2098,6 +2164,7 @@ FILETIME g_ftWatch = {};                       // last write time the screen was
 ULONGLONG g_cbWatchSize = 0;                   // size the screen was built from
 bool g_bReopenLast = false;                    // INI ReopenLastFile=1: start on the last file when no argument
 WCHAR g_szLastSession[MAX_PATH] = {};          // INI [Session] LastFile: the file of the previous run
+WCHAR g_szStartupPath[MAX_PATH] = {};          // 12.15: CLI path for WM_APP_DEFERREDLOAD (first paint first)
 // 11.01: the full session (Options > Load Session on Start). The DATA statics
 // live here (InitInstance decides the startup on them); the engine functions
 // follow TabDestroyAll (they drive TabSaveLive / LoadFile).
@@ -4759,6 +4826,10 @@ bool InitInstance(HINSTANCE hInstance, int nCmdShow)
     ShowWindow(hWnd, nCmdShow);
     }
     UpdateWindow(hWnd);
+    // 12.16: first paint has already been forced. Wire the Recent popup now
+    // (was inside WM_CREATE). Any AddRecentEntry that ran earlier (stdin)
+    // already updated g_szRecent; RebuildRecentMenu fills the popup from it.
+    EnsureRecentMenu();
 
     return(true);
 }
@@ -4965,8 +5036,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                         && (GetKeyState(VK_CONTROL) & 0x8000) == 0
                         && (GetKeyState(VK_MENU) & 0x8000) == 0)
                     {
+                        // 12.18: ListerToggleTag already fills the ListView when visible
                         ListerToggleTag();
-                        LvFillFromLister();
                     }
                     else if (pk->wVKey == L'U'
                         && (GetKeyState(VK_CONTROL) & 0x8000) == 0
@@ -5553,21 +5624,13 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         g_bTailJumpFirst = g_bTail;
         const DWORD ftStdin = GetFileType(GetStdHandle(STD_INPUT_HANDLE));   // 11.04: asked once — the ReopenLast gate and the stdin branch share it
-        // 6.22: no file argument and no input on stdin: the last session's
-        // file comes back when the INI asks for it (ReopenLastFile=1).
-        // FILE_TYPE_CHAR (a console with nothing redirected) and
-        // FILE_TYPE_UNKNOWN (a windows-subsystem start has NO std handle)
-        // both prove there is neither a pipe nor a redirection to wait for —
-        // 11.04 accepts UNKNOWN too: ReopenLastFile used to fire only for
-        // console starts.
-        if (pszFileToLoad[0] == L'\0' && g_bReopenLast && g_szLastSession[0] != L'\0')
-        {
-            if ((ftStdin == FILE_TYPE_CHAR || ftStdin == FILE_TYPE_UNKNOWN) &&
-                GetFileAttributesW(g_szLastSession) != INVALID_FILE_ATTRIBUTES)
-            {
-                pszFileToLoad = g_szLastSession;
-            }
-        }
+        // 12.15 / 12.12: NEVER probe disk/network here. The reopen-last
+        // GetFileAttributesW on g_szLastSession (and the whole empty-
+        // command-line ladder) lives in WM_APP_REOPENLAST, posted after
+        // the controls exist. A dead UNC share or pulled USB used to
+        // stall WM_CREATE for seconds with zero pixels on screen.
+        // FILE_TYPE_CHAR / UNKNOWN only decide stdin vs. the deferred
+        // ladder; the existence check itself is after first paint.
         // ES_AUTOHSCROLL + WS_HSCROLL disable word wrap (the default).
         // This is the change that most accelerates loading large files in an EDIT
         // control: without them, the control must calculate where each line breaks
@@ -5624,10 +5687,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         // is a known way to blank the item captions on real Windows
         // (fType=MFT_STRING without providing a new string), so that call
         // pattern is gone on purpose.
-        // The Recent popup must exist before the first file lands (an async
-        // load can deliver while the menus are still pristine, and
-        // AddRecentEntry only refills an existing popup).
-        EnsureRecentMenu();
+        // 12.16: EnsureRecentMenu runs AFTER the first paint (InitInstance,
+        // post-UpdateWindow). Menu insertion is pure UI work that used to sit
+        // inside WM_CREATE before any pixel was drawn. AddRecentEntry now
+        // updates the MRU list even when the popup is still null, so stdin /
+        // clipboard / early load posts cannot lose an entry.
         // The file to open was picked out of the arguments above.
         // 8.13: no file argument → Lister as the first screen (LIST.COM style).
         // 10.36: the Lister entry scan is DEFERRED to WM_APP_DEFERREDLISTER
@@ -5666,11 +5730,16 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         else
         {
-            LoadFile(pszFileToLoad);   // 3.20: simplified — pszFileToLoad is already "" when no file (stdin)
+            // 12.15: even a CLI path is deferred past the first paint. ZipLooksLikeZip
+            // (and the worker's CreateFile) can stall on a slow/UNC path; the frame
+            // must appear first. Path is copied into g_szStartupPath; the post is
+            // processed after ShowWindow/UpdateWindow.
+            lstrcpynW(g_szStartupPath, pszFileToLoad, MAX_PATH);
+            PostMessage(hWnd, WM_APP_DEFERREDLOAD, 0, 0);
         }
         if (pArgs != nullptr)
         {
-            LocalFree(pArgs);           // after LoadFile: the async job copied the path
+            LocalFree(pArgs);           // path already copied above (or not needed)
         }
         // /tail on the command line: arm the watcher as soon as the
         // window exists. The first load lands on WM_APP_LOADDONE.
@@ -5896,6 +5965,19 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 if (hWarm != 0) CloseHandle((HANDLE)hWarm);
             }
         }
+        break;
+    case WM_APP_DEFERREDLOAD:
+        // 12.15: CLI file (or reopen path that was still resolved early)
+        // deferred past the first paint. g_szStartupPath holds the copy
+        // made in WM_CREATE. Guard against anything that already landed
+        // (drop, stdin) the same way REOPENLAST does.
+        if (g_szStartupPath[0] != L'\0'
+            && g_szCurrentFile[0] == L'\0' && g_pJob == nullptr
+            && !g_bZipMode && !g_bListerMode)
+        {
+            LoadFile(g_szStartupPath);
+        }
+        g_szStartupPath[0] = L'\0';
         break;
     case WM_TIMER:
         // Tail File: watch the file on disk and refresh the page on
@@ -14062,34 +14144,36 @@ static WCHAR* BuildHexText(const BYTE* pBytes, DWORD cb, ULONGLONG cbAll, ULONGL
             }
             continue;
         }
-        for (DWORD i = 0; i < (DWORD)bpl; i++)
+        // 12.17: partial last row — real bytes first (memcpy triples), then
+        // one bulk space fill for the remaining hex cells + group gaps.
+        // Avoids the per-byte branch on the padding that dominated when
+        // the final page was only a few bytes long.
         {
-            if (i < n)
+            const BYTE* const pb = pBytes + off;
+            DWORD i = 0;
+            for (; i < n; i++)
             {
-                memcpy(p, hd.sz[pBytes[off + i]], 3 * sizeof(WCHAR));  // 10.33: same as full-row path
+                memcpy(p, hd.sz[pb[i]], 3 * sizeof(WCHAR));
                 p += 3;
+                if (grp > 0 && ((int)(i + 1) % grp) == 0 && (int)(i + 1) < bpl)
+                    *p++ = L' ';
             }
-            else
+            for (; i < (DWORD)bpl; i++)
             {
                 p[0] = p[1] = p[2] = L' ';
                 p += 3;
-            }
-            if (grp > 0 && ((int)(i + 1) % grp) == 0 && (int)(i + 1) < bpl)
-            {
-                *p++ = L' ';
+                if (grp > 0 && ((int)(i + 1) % grp) == 0 && (int)(i + 1) < bpl)
+                    *p++ = L' ';
             }
         }
         *p++ = L' ';
-        for (DWORD i = 0; i < (DWORD)bpl; i++)
         {
-            if (i < n)
-            {
-                *p++ = am.w[pBytes[off + i]];
-            }
-            else
-            {
+            const BYTE* const pb = pBytes + off;
+            DWORD i = 0;
+            for (; i < n; i++)
+                *p++ = am.w[pb[i]];
+            for (; i < (DWORD)bpl; i++)
                 *p++ = L' ';
-            }
         }
         if (!bNoEol)
         {
@@ -18219,20 +18303,41 @@ static void TV_PaintChunk(HDC hdc, const TextViewState* pState, int xBase, int y
             iHexHi = iMirHi;
         }
     }
-    if (xSplit > 0)                                         // the hex block (unless it is scrolled out to the left)
+    // 12.17: skip SaveDC/IntersectClipRect when a pane is wholly scrolled
+    // out (xSplit <= 0 or xSplit >= cxClient). The previous path still
+    // saved/restored the DC and set a clip that immediately rejected
+    // every glyph — pure overhead on a heavily scrolled hex view.
+    if (xSplit > 0)                                         // the hex block is at least partially visible
     {
-        const int iSaved = SaveDC(hdc);
-        IntersectClipRect(hdc, 0, y, (xSplit < cxClient) ? xSplit : cxClient, y + iHexLineH);
-        TV_PaintChunkTabs(hdc, pState, xBase, y, iPos, iSplit, iHexLo, iHexHi, hbrBg, clrBg, clrText, clrSelBg, clrSelTx, cxClient);
-        RestoreDC(hdc, iSaved);
+        if (xSplit >= cxClient)
+        {
+            // whole client is hex pane — no clip needed
+            TV_PaintChunkTabs(hdc, pState, xBase, y, iPos, iSplit, iHexLo, iHexHi, hbrBg, clrBg, clrText, clrSelBg, clrSelTx, cxClient);
+        }
+        else
+        {
+            const int iSaved = SaveDC(hdc);
+            IntersectClipRect(hdc, 0, y, xSplit, y + iHexLineH);
+            TV_PaintChunkTabs(hdc, pState, xBase, y, iPos, iSplit, iHexLo, iHexHi, hbrBg, clrBg, clrText, clrSelBg, clrSelTx, cxClient);
+            RestoreDC(hdc, iSaved);
+        }
     }
-    if (xSplit < cxClient)                                  // the ASCII block
+    if (xSplit < cxClient)                                  // the ASCII block is at least partially visible
     {
-        const int iSaved = SaveDC(hdc);
-        IntersectClipRect(hdc, (xSplit > 0) ? xSplit : 0, y, cxClient, y + iHexLineH);
-        SetTextColor(hdc, clrAscTx);
-        TV_PaintChunkTabs(hdc, pState, xSplit, y, iSplit, iChunkEnd, iAscLo, iAscHi, hbrAsc, clrAscBg, clrAscTx, clrSelBg, clrSelTx, cxClient);
-        RestoreDC(hdc, iSaved);
+        if (xSplit <= 0)
+        {
+            // whole client is ASCII pane
+            SetTextColor(hdc, clrAscTx);
+            TV_PaintChunkTabs(hdc, pState, xSplit, y, iSplit, iChunkEnd, iAscLo, iAscHi, hbrAsc, clrAscBg, clrAscTx, clrSelBg, clrSelTx, cxClient);
+        }
+        else
+        {
+            const int iSaved = SaveDC(hdc);
+            IntersectClipRect(hdc, xSplit, y, cxClient, y + iHexLineH);
+            SetTextColor(hdc, clrAscTx);
+            TV_PaintChunkTabs(hdc, pState, xSplit, y, iSplit, iChunkEnd, iAscLo, iAscHi, hbrAsc, clrAscBg, clrAscTx, clrSelBg, clrSelTx, cxClient);
+            RestoreDC(hdc, iSaved);
+        }
     }
     // 9.11: the byte under a COLLAPSED caret — a soft highlight on its 2 hex
     // digits AND on its ASCII twin (the 6.24 data inspector and the status bar
@@ -22455,9 +22560,13 @@ static void CsvParse(const WCHAR* p, int cch, WCHAR delim)
 {
     g_csvRows.clear();
     g_csvCut = false;
-    // 10.35: estimate row count with a wmemchr chain (SIMD in the CRT) so
-    // reserve matches the table; a fixed 256 still forced geometric growth
-    // on multi-thousand-row CSVs.
+    // 10.35 + 12.17: estimate rows with a wmemchr chain (SIMD in the CRT)
+    // and also sample the first line for average cell width / column count
+    // so both the outer vector and each cell start with a realistic
+    // capacity (fewer geometric reallocs on wide or long-cell CSVs).
+    size_t estRows = 16;
+    size_t estCols = 16;
+    size_t estCell = 32;
     {
         size_t est = 0;
         const WCHAR* q = p;
@@ -22470,16 +22579,42 @@ static void CsvParse(const WCHAR* p, int cch, WCHAR delim)
             q = nl + 1;
         }
         if (est < 16) est = 16;
-        g_csvRows.reserve(est);
+        estRows = est;
+        g_csvRows.reserve(estRows);
+
+        // first logical line → column count + average cell length
+        const WCHAR* lineEnd = (const WCHAR*)wmemchr(p, L'\n', (size_t)cch);
+        const size_t lineLen = lineEnd ? (size_t)(lineEnd - p) : (size_t)cch;
+        if (lineLen > 0 && lineLen < 65536)
+        {
+            size_t cols = 1, cellSum = 0, cellCur = 0;
+            bool inQ = false;
+            for (size_t k = 0; k < lineLen; k++)
+            {
+                const WCHAR ch = p[k];
+                if (ch == L'"') { inQ = !inQ; continue; }
+                if (!inQ && ch == delim) { cols++; cellSum += cellCur; cellCur = 0; continue; }
+                if (ch != L'\r') cellCur++;
+            }
+            cellSum += cellCur;
+            if (cols > estCols) estCols = cols;
+            if (cols > 0)
+            {
+                size_t avg = cellSum / cols;
+                if (avg > estCell) estCell = avg + (avg / 4) + 8; // a little slack
+                if (estCell > 512) estCell = 512;
+            }
+            if (estCols > (size_t)kCsvMaxCols) estCols = (size_t)kCsvMaxCols;
+        }
     }
     int i = 0;
     while (i < cch)
     {
         if ((int)g_csvRows.size() >= kCsvMaxRows) { g_csvCut = true; break; }
         std::vector<std::wstring> row;
-        row.reserve(16);                    // typical CSV width; avoids per-column realloc
+        row.reserve(estCols);               // 12.17: from first-line sample
         std::wstring cell;
-        cell.reserve(32);
+        cell.reserve(estCell);              // 12.17: from first-line average
         bool bQuote = false;
         if (g_csvPrn)
         {
@@ -27684,7 +27819,17 @@ static void ListerSort(int iSort)
     if (g_iListerSel >= 0 && g_iListerSel < g_cLister)
         lstrcpynW(szKeep, LName(g_pLister[g_iListerSel]), MAX_PATH);
     if (g_cLister > 1)
-        qsort(g_pLister, (size_t)g_cLister, sizeof(ListerEntry), ListerCmp);
+    {
+        // 12.18: std::sort (same comparator as the scan worker) — typically faster
+        // than qsort on the entry groups + name ties.
+        const WCHAR* const pPool = g_listerPool.data();
+        const int iSort = g_iListerSort;
+        const bool bDesc = g_bListerSortDesc;
+        std::sort(g_pLister, g_pLister + g_cLister,
+            [pPool, iSort, bDesc](const ListerEntry& a, const ListerEntry& b) {
+                return ListerCmpWith(pPool, &a, &b, iSort, bDesc) < 0;
+            });
+    }
     const int i = ListerFindName(szKeep);
     g_iListerSel = (i >= 0) ? i : 0;
     ListerRefreshView();
@@ -27734,6 +27879,7 @@ static void ListerClearTags(void)
 {
     for (int i = 0; i < g_cLister; i++)
         g_pLister[i].tagged = false;
+    g_cListerTagged = 0;                       // 12.18: keep footer count live
 }
 
 static void ListerToggleTag(void)
@@ -27742,8 +27888,12 @@ static void ListerToggleTag(void)
         return;
     if (g_iListerSel < 0 || g_iListerSel >= g_cLister || g_pLister[g_iListerSel].isUp)
         return;
-    g_pLister[g_iListerSel].tagged = !g_pLister[g_iListerSel].tagged;
-    const bool bOn = g_pLister[g_iListerSel].tagged;
+    ListerEntry& e = g_pLister[g_iListerSel];
+    e.tagged = !e.tagged;
+    const bool bOn = e.tagged;
+    // 12.18: keep g_cListerTagged in sync (status bar reads it, only scan used to set it)
+    if (bOn) g_cListerTagged++;
+    else if (g_cListerTagged > 0) g_cListerTagged--;
     if (g_iListerSel + 1 < g_cLister)
         g_iListerSel++;
     if (g_hLv != nullptr && IsWindowVisible(g_hLv))
@@ -27781,7 +27931,7 @@ static void ListerTagMatching(void)
         MessageBeep(MB_ICONWARNING);
         return;
     }
-    int n = 0;
+    int nNew = 0;
     for (int i = 0; i < g_cLister; i++)
     {
         if (g_pLister[i].isUp) continue;
@@ -27789,18 +27939,25 @@ static void ListerTagMatching(void)
         {
             if (std::regex_search(LName(g_pLister[i]), re))
             {
-                g_pLister[i].tagged = true;
-                n++;
+                if (!g_pLister[i].tagged)
+                {
+                    g_pLister[i].tagged = true;
+                    nNew++;
+                }
             }
         }
         catch (...)
         {
         }
     }
+    // 12.18: recount total tagged (pattern adds to existing tags)
+    g_cListerTagged = 0;
+    for (int i = 0; i < g_cLister; i++)
+        if (g_pLister[i].tagged) g_cListerTagged++;
     ListerRefreshView();
     UpdateStatusBar(true);                 // 12.11: the footer counts tagged rows
     WCHAR flash[320];               // 9.10: 160 could overflow — the pattern is up to 127 chars and n up to 5 digits
-    wnsprintfW(flash, (int)_countof(flash), L"Lister: tagged %d matching \"%s\".", n, g_szListerTagPat);
+    wnsprintfW(flash, (int)_countof(flash), L"Lister: tagged %d matching \"%s\" (%d total).", nNew, g_szListerTagPat, g_cListerTagged);
     StatusFlash(flash);
 }
 
@@ -28193,13 +28350,17 @@ static unsigned __stdcall ListerScanThread(void* pv)
     ListerScanJob* job = (ListerScanJob*)pv;
     if (job == nullptr) return 0;
     try {
-        job->pool.reserve(16384);
-        job->ents.reserve(1024);
+        // 12.18: larger initial reserves cut geometric reallocs on medium/large folders
+        // (pool ~24 WCHAR avg name+NUL; ents grow toward the hard cap).
+        job->pool.reserve(65536);
+        job->ents.reserve(4096);
         const FILETIME ftNone = {};
         auto add = [&](const WCHAR* name, bool isDir, bool isUp, ULONGLONG sz, FILETIME ft, DWORD attr) -> bool {
             if ((int)job->ents.size() >= (int)kListerMax) return false;
-            const size_t off = job->pool.size();
             const size_t n = (size_t)lstrlenW(name) + 1;
+            if (job->pool.size() + n > job->pool.capacity())
+                job->pool.reserve(job->pool.size() + n + 16384);
+            const size_t off = job->pool.size();
             job->pool.insert(job->pool.end(), name, name + n);
             ListerEntry e = {};
             e.nameOff = (DWORD)off;
@@ -29772,16 +29933,41 @@ void LoadSettings(void)
         fr.Flags |= FR_WHOLEWORD;               // the Find dialog starts checked (it reports its own flags at Find Next)
     }
     GetPrivateProfileStringW(L"Session", L"LastFile", L"", g_szLastSession, MAX_PATH, g_szIniPath);
-    // 11.01: the saved tab set (real files only; see SaveSettings)
+    // 11.01 / 12.16: the saved tab set (real files only; see SaveSettings).
+    // ONE GetPrivateProfileSectionW for the whole [Session] block — Count,
+    // Active and the numbered entries — instead of Count + N strings + Active
+    // (each per-key API re-opens and re-parses the INI). Same semantics.
     g_cSession = 0;
     g_iSessionActive = 0;
     {
-        const int cS = (int)GetPrivateProfileIntW(L"Session", L"Count", 0, g_szIniPath);
-        for (int i = 0; i < cS && i < SESSION_MAX; i++)
+        WCHAR szSessSec[SESSION_MAX * (MAX_PATH + 24) + 128];
+        szSessSec[0] = L'\0';
+        GetPrivateProfileSectionW(L"Session", szSessSec, (int)_countof(szSessSec), g_szIniPath);
+        IniLine aSess[SESSION_MAX + 8];
+        const int cSess = IniSplitSection(szSessSec, aSess, (int)_countof(aSess));
+        int cS = 0;
         {
-            WCHAR szKey[8], szVal[MAX_PATH + 24];
+            const WCHAR* vCnt = nullptr;
+            if (IniFind(aSess, cSess, L"Count", &vCnt) && vCnt != nullptr)
+            {
+                for (const WCHAR* d = vCnt; *d >= L'0' && *d <= L'9'; d++)
+                {
+                    if (cS < 100000000) cS = cS * 10 + (*d - L'0');
+                }
+            }
+        }
+        if (cS > SESSION_MAX) cS = SESSION_MAX;
+        for (int i = 0; i < cS; i++)
+        {
+            WCHAR szKey[8];
             wsprintfW(szKey, L"%d", i);
-            GetPrivateProfileStringW(L"Session", szKey, L"", szVal, (int)_countof(szVal), g_szIniPath);
+            const WCHAR* v = nullptr;
+            if (!IniFind(aSess, cSess, szKey, &v) || v == nullptr || v[0] == L'\0')
+                continue;
+            // Value is "path|line". Copy into a mutable buffer for the split
+            // (IniFind points into the section buffer; we must not write through it).
+            WCHAR szVal[MAX_PATH + 24];
+            lstrcpynW(szVal, v, (int)_countof(szVal));
             WCHAR* pBar = szVal;
             while (*pBar != L'\0' && *pBar != L'|') pBar++;
             if (*pBar != L'|' || szVal[0] == L'\0') continue;
@@ -29795,7 +29981,18 @@ void LoadSettings(void)
             g_kSession[g_cSession].iLine = (iL > 0) ? iL : 1;
             g_cSession++;
         }
-        g_iSessionActive = (int)GetPrivateProfileIntW(L"Session", L"Active", 0, g_szIniPath);
+        {
+            const WCHAR* vAct = nullptr;
+            if (IniFind(aSess, cSess, L"Active", &vAct) && vAct != nullptr)
+            {
+                int iA = 0;
+                for (const WCHAR* d = vAct; *d >= L'0' && *d <= L'9'; d++)
+                {
+                    if (iA < 100000000) iA = iA * 10 + (*d - L'0');
+                }
+                g_iSessionActive = iA;
+            }
+        }
     }
     // Colors: 0xFFFFFFFF = default; absent or out of range = default.
     // 7.03: unsigned strings — see ProfileColor (the signed read lost every
@@ -30113,10 +30310,14 @@ void RebuildRecentMenu(void)
 // lstrcmpiW each — MAX_PATH-bounded work that never grows with the file.
 void AddRecentEntry(LPCWSTR pszEntry)
 {
-    if (pszEntry == nullptr || pszEntry[0] == L'\0' || g_hRecentMenu == nullptr)
+    if (pszEntry == nullptr || pszEntry[0] == L'\0')
     {
-        return;                         // nothing to remember (or nowhere to show it)
+        return;                         // nothing to remember
     }
+    // 12.16: the MRU list is updated even when the Recent popup does not
+    // exist yet (EnsureRecentMenu now runs after the first paint). A
+    // stdin/clipboard entry that used to hit "menu null → return" and drop
+    // the promotion is kept; RebuildRecentMenu runs when the popup appears.
     // Promote in place when the entry is already somewhere in the list.
     int iHit = -1;
     for (int i = 0; i < g_cRecent; i++)
@@ -30144,7 +30345,8 @@ void AddRecentEntry(LPCWSTR pszEntry)
         (void)lstrcpynW(g_szRecent[i], g_szRecent[i - 1], MAX_PATH);
     }
     (void)lstrcpynW(g_szRecent[0], pszEntry, MAX_PATH);
-    RebuildRecentMenu();
+    if (g_hRecentMenu != nullptr)
+        RebuildRecentMenu();
     // 6.22: the taskbar's Jump List mirrors the MRU: SHAddToRecentDocs feeds
     // the shell's "Recent" category for this executable (the synthetic
     // "(clipboard)" / "(stdin)" entries and bare names are not paths and stay out).

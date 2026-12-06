@@ -8,6 +8,10 @@
 //        dates come from the central directory again (MINIZ_NO_TIME had left the
 //        Lister's Date/Time columns blank for every ZIP row); TAR: GNU ././@LongLink
 //        and pax path headers name the next entry instead of listing as files.
+// 12.13: empty-gzip shrink must not realloc(..., 0) (frees the buffer and leaves
+//        a dangling pointer on most CRTs); ZipClose only tests INVALID_HANDLE_VALUE.
+// 12.14: empty-gzip now frees the large working buffer and allocates 1 byte
+//        instead of retaining the 64 KB+ inflate scratch; minor path cleanups.
 #include "miniz_config.h"
 #include "miniz.h"
 
@@ -249,7 +253,20 @@ static BYTE* GzInflate(const BYTE* src, size_t srcLen, size_t* pOutLen, const ch
         free(out);
         return NULL;
     }
-    if (cap - outPos > (cap >> 3))
+    // Shrink. realloc(p, 0) is allowed to free p and return NULL — that left
+    // a dangling pointer for empty gzips (12.13). For empty, replace the
+    // large working buffer with a 1-byte allocation so we do not hold 64 KB+.
+    if (outPos == 0)
+    {
+        free(out);
+        out = (BYTE*)malloc(1);
+        if (out == NULL)
+        {
+            if (pErr) *pErr = "out of memory";
+            return NULL;
+        }
+    }
+    else if (cap - outPos > (cap >> 3))
     {
         BYTE* shrunk = (BYTE*)realloc(out, outPos);
         if (shrunk != NULL)
@@ -329,7 +346,7 @@ static int TarParse(ZipArc* z, const char** pErr)
     TarEnt* ent = NULL;
     unsigned n = 0, cap = 0;
     size_t off = 0;
-    char longName[sizeof(ent->name)];   // GNU ././@LongLink / pax "path=": names the NEXT header
+    char longName[256];                 // GNU ././@LongLink / pax "path=": names the NEXT header
     bool bLong = false;
     while (off + 512 <= z->cbMem)
     {
@@ -758,7 +775,8 @@ void ZipClose(ZipArc* z)
     if (z == NULL) return;
     if (z->kind == ZIP_KIND_ZIP)
         mz_zip_reader_end(&z->za);
-    if (z->hFile != NULL && z->hFile != INVALID_HANDLE_VALUE)
+    // hFile is always INVALID_HANDLE_VALUE or a real handle (never NULL).
+    if (z->hFile != INVALID_HANDLE_VALUE)
         CloseHandle(z->hFile);
     MemFree(z->pMem, z->memOwn);
     free(z->pEnt);

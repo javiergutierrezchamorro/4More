@@ -1,6 +1,6 @@
 # 4More
 
-**The lightweight, high-speed, read-only file viewer for Windows.** (v12.27)
+**The lightweight, high-speed, read-only file viewer for Windows.** (v13.03)
 
 Open any file — from a 100-byte note to a multi-hundred-gigabyte log — instantly, with almost no memory, zero freezes, and zero dependencies.  
 4More is a pure Win32 viewer: one small executable, no MFC, no .NET, no runtime redistributables. It shows text in every common encoding and classic hexadecimal dumps, keeps memory strictly bounded, and never blocks the UI while reading.
@@ -22,12 +22,38 @@ dir | 4More               view a command’s output (stdin)
 
 ---
 
-## What's new in 12.27
+## What's new in 13.03
 
-- **COM apartment lifetime.** Find-in-Files Browse no longer calls `CoUninitialize` after a nested `CoInitializeEx`. Since 12.26 the process already holds an APARTMENTTHREADED apartment for its whole life; a second init returns `S_FALSE`, `SUCCEEDED(S_FALSE)` is true, and the matching uninit tore COM down — which could blank shell icons and break later `SH*` calls for the rest of the session. Browse now uses the startup apartment only.
-- **Nested ZIP free.** Deferred `ZipFree` (extract still in flight) only closed `g_pZip` and left nested `g_zipStack` entries open. `ZipCloseAllArcs` now closes the open archive and the whole stack; both `ZipApplyExtractResult` and the extract-worker fallback use it.
-- **Archive extension helpers.** `ExtIsTarGz` uses `PathFindExtension` plus a short `.tar.gz` suffix check; `ExtIsTar` / `ExtIsGzFamily` share the same early-out pattern.
-- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 12.27.
+- **FIX: image pan.** Drag-pan no longer dies when the TextView has no text state (`ReleaseViewContent` clears `pState`; `WM_MOUSEMOVE` used to return before the image branch).
+- **Dead code.** Removed the second Image status-bar branch (the early return already owns part 0/1).
+- **Simplify / PERF.** `ImageSetActive` frees a leftover DIB; paint uses the cached source DC only (no per-paint temp DC); shared `ImageScaledSize`; present buffer may shrink after a large downsize.
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 13.03.
+
+## What's new in 13.02
+
+- **Hand cursor while panning.** Open-hand over the image; size-all while dragging. Drag is owned by the TextView (the frame-side capture was stealing tab clicks).
+- **Quality stretch.** `COLORONCOLOR` during interactive zoom/pan; `HALFTONE` after the gesture settles (mouse-up or a short idle timer).
+- **Image context menu.** Fit to Window (`Home`), Actual Size 100% (`*`), Zoom In/Out — plus Copy path / Show in Explorer.
+- **Present buffer.** Leaving Image always frees the off-screen present bitmap so a large monitor does not keep a grow-only buffer after a mode switch.
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 13.02.
+
+## What's new in 13.01
+
+- **Image UI: full client.** Image mode no longer shows the top ruler or the left line-number gutter — the bitmap fills the client under the tab strip.
+- **ImagePresent layout.** `LayoutEdit` runs before fit-to-window so zoom uses the full client.
+- **Status bar.** Part 0 reports `W × H | zoom% | bpp` instead of text Line/Column.
+
+## What's new in 13.00
+
+- **View > Mode > Image.** Native image viewing via WIC (Vista+): BMP, JPEG, PNG, GIF (frame 0), TIFF (page 0), ICO, JPEG XR / HD Photo. Magic-byte detection (extension fallback); decoded to a 32bpp BGRA DIB; `StretchBlt` paint; mouse-wheel zoom around the cursor; drag to pan.
+- **Status bar.** Image mode shows dimensions, source bpp, zoom percentage and file size.
+- **Auto mode.** Opening a recognised image selects Image mode ( `/hex` still forces hexadecimal). CLI: `/image`.
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 13.00.
+- **Build fix.** `ImageApply` forward-declares `ReleaseViewContent`
+- **Image load path.** Drop / Space / Open now call `ImageApply` (worker skips text decode for `VIEW_IMAGE`). `+/-` zoom, arrows pan, Home fits. Extension fallback uses the file path.
+- **Image worker decode.** WIC runs on the load worker into a BGRA buffer; the UI only builds the DIB.
+- **Archives.** ZIP/TAR/GZ members detected as images use the same Image path via `ShowViewSafely`.
+- **WebP / HEIF.** Enabled only when WIC reports a registered decoder (typically Windows 10+). (MSVC C3861: used before the later prototype).
 
 ## What's new in 12.26
 

@@ -12,8 +12,6 @@
 //        a dangling pointer on most CRTs); ZipClose only tests INVALID_HANDLE_VALUE.
 // 12.14: empty-gzip now frees the large working buffer and allocates 1 byte
 //        instead of retaining the 64 KB+ inflate scratch; minor path cleanups.
-// 12.27: ExtIsTarGz simplified (PathFindExtension + short suffix); shared
-//        early-outs on ExtIsTar / ExtIsGzFamily; no behaviour change.
 #include "miniz_config.h"
 #include "miniz.h"
 
@@ -106,17 +104,15 @@ static int ExtInTable(LPCWSTR psz, const WCHAR* const* kExts)
 
 static int ExtIsTarGz(LPCWSTR psz)
 {
-    // ".tar.gz" → PathFindExtension returns ".gz"; need the preceding ".tar".
     if (psz == NULL || psz[0] == L'\0') return 0;
-    const WCHAR* dot = PathFindExtensionW(psz);
-    if (dot == NULL || lstrcmpiW(dot, L".gz") != 0) return 0;
-    if (dot - psz < 4) return 0;
-    return (lstrcmpiW(dot - 4, L".tar.gz") == 0) ? 1 : 0;
+    size_t n = 0;
+    while (psz[n]) n++;
+    if (n < 7) return 0;
+    return lstrcmpiW(psz + n - 7, L".tar.gz") == 0 ? 1 : 0;
 }
 
 static int ExtIsTar(LPCWSTR psz)
 {
-    if (psz == NULL || psz[0] == L'\0') return 0;
     const WCHAR* dot = PathFindExtensionW(psz);
     return (dot != NULL && lstrcmpiW(dot, L".tar") == 0) ? 1 : 0;
 }
@@ -124,9 +120,8 @@ static int ExtIsTar(LPCWSTR psz)
 static int ExtIsGzFamily(LPCWSTR psz)
 {
     // .tar.gz is covered: PathFindExtension returns ".gz".
-    if (psz == NULL || psz[0] == L'\0') return 0;
     const WCHAR* dot = PathFindExtensionW(psz);
-    if (dot == NULL || *dot == 0) return 0;
+    if (dot == NULL) return 0;
     return (lstrcmpiW(dot, L".gz") == 0 || lstrcmpiW(dot, L".tgz") == 0 ||
             lstrcmpiW(dot, L".svgz") == 0) ? 1 : 0;
 }

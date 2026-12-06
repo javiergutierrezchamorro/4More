@@ -1,23 +1,65 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
-   Build 12.27 (COM apartment + nested ZIP free + archive helpers):
-   - FIX: Find-in-Files Browse no longer CoUninitialize's the process-lifetime
-     apartment set up in wWinMain (12.26). SUCCEEDED(S_FALSE) was true after a
-     second CoInitializeEx, so the browse path tore COM down and could blank
-     shell icons / break later SH* calls for the rest of the session. Browse
-     now relies on the startup apartment alone.
-   - FIX: deferred ZipFree (extract in flight) only closed g_pZip and left
-     nested g_zipStack entries open — handle leak on ZIP-in-ZIP when the user
-     left the archive mid-extract. ZipCloseAllArcs closes the open arc and
-     the whole stack; ZipApplyExtractResult and the worker fallback use it.
-   - SIMP: ZipFree / deferred-free paths share ZipCloseAllArcs (one close path).
-   - SIMP (4MoreZip): ExtIsTarGz uses PathFindExtension + a short suffix check
-     instead of a full manual strlen walk; ExtIsTar / ExtIsGzFamily share the
-     same early-out pattern.
-   - AUDIT: focused pass over the 12.x surface (Lister async scan, ZIP
-     snapshot, deferred first-paint, COM). No further dead globals after the
-     12.12/12.18/12.26 sweeps.
-   - Version identity: APP_VERSION / manifest / README → 12.27.
+   Build 13.03 (Image audit: pan bug, dead status, simplify/PERF):
+   - FIX: Image pan was dead when pState was null (ReleaseViewContent leaves
+     an empty TextView) — WM_MOUSEMOVE returned before the drag branch.
+   - DEAD: second Image status-bar branch (early return already handled it).
+   - SIMP: ImageSetActive frees a previous DIB; ImagePaint drops the rare
+     temp-DC path when the cached source DC is bound; shared scaled-size
+     helper; present buffer may shrink when the client is much smaller.
+   - PERF: fewer float ops per paint; no CreateCompatibleDC on the hot path
+     when ImageBindSrcDc succeeded (x86/x64/ARM).
+   - Version identity: APP_VERSION / manifest / README → 13.03.
+
+   Build 13.02 (Image: hand cursor, HQ stretch, Fit/100% menu, present-buf):
+   - UI: hand cursor while panning; size-all while dragging. Drag lives on
+     the TextView (frame SetCapture stole tab clicks).
+   - PERF/QUALITY: COLORONCOLOR during interactive zoom/pan; HALFTONE after
+     the gesture settles (LBUTTONUP or short idle timer).
+   - UI: Image context menu — Fit to Window (Home), Actual Size 100% (*),
+     Zoom In/Out.
+   - MEM: leaving Image frees the grow-only present buffer.
+   - Also 13.01: no ruler / no line gutter in Image; ImagePresent calls
+     LayoutEdit before fit; status bar shows WxH / zoom / bpp.
+   - Version identity: APP_VERSION / manifest / README → 13.02.
+
+   Build 13.00 (View > Mode > Image — WIC native image viewer):
+   - ADD: Image mode for BMP/JPEG/PNG/GIF/TIFF/ICO/JPEG-XR (Vista+ WIC).
+     Detection by magic bytes (and extension fallback); frame 0 decoded to
+     a 32bpp BGRA DIB section; paint via StretchBlt; mouse-wheel zoom and
+     drag pan; status bar shows dimensions, bpp and file size.
+   - Menu: View > Mode > Image. Auto-selected on open when the payload is
+     a recognised image (forced /hex still wins).
+   - FIX: ImageApply forward-declares ReleaseViewContent (was used before
+     its prototype — MSVC C3861 at the ImageApply call site).
+   - Image refactor: one WIC open path (ImageOpenConverter), shared bpp
+     probe, ImageSetActive/ImagePresent; dropped dead pBits; cached
+     present-buffer HDC (no CreateCompatibleDC per paint).
+   - FIX: NULL_BITMAP is not a GDI stock object (C2065) — keep the
+     HGDIOBJ returned by SelectObject and restore it in ImageFree.
+   - Image blit: no custom SSE/NEON stretch — GDI BitBlt/StretchBlt already
+     hit DWM/GPU or highly tuned gdi32 paths; 4More SIMD stays on scan loops.
+   - Image RAM: UI decode writes WIC straight into the DIB (no temp BGRA);
+     present buffer freed in ImageFree; GDI DC deselects DIB before destroy.
+   - PERF (image): double-buffered paint (no FillRect/StretchBlt flicker),
+     cached source HDC, COLORONCOLOR instead of HALFTONE on interactive
+     redraws, BitBlt at 100% zoom, ImageRedraw coalesces invalidate.
+   - Image MT: WIC decode runs on the load worker into a BGRA heap;
+     the UI only CreateDIBSection+memcpy (keeps the GUI responsive).
+   - Image in ZIP/TAR/GZ: member extract already uses ShowViewSafely →
+     ApplyView → ImageApply when DetectDefaultView returns VIEW_IMAGE.
+   - WebP / HEIF/HEIC: optional, gated on WIC CreateDecoder probe at
+     startup (Win10+ codecs); magic + extension only when present.
+   - FIX: C2196 duplicate case 0xBB/0xBD (VK_OEM_PLUS/MINUS); image keys
+     wrongly nested inside WndProc ESC handler — removed; TextViewProc owns them.
+   - FIX: ZipExtractJob has szDisplay, not szPath (C2039).
+   - Image detect: CUR, JFIF/JIF, DIB/RLE aliases; JPEG-XR magic 0x00/0x01.
+   - FIX: load path skipped ImageApply — menu showed Image but the client
+     kept a text/hex dump. Worker no longer BuildViewText(VIEW_IMAGE);
+     ApplyLoadResult calls ImageApply. DetectDefaultView takes the path
+     for extension fallback; g_iForcedView accepts VIEW_IMAGE; Space
+     sibling opens images correctly. +/- zoom, arrows pan, Home=fit.
+   - Version identity: APP_VERSION / manifest / README → 13.00.
 
    Build 12.26 (Lister icons regression fix + shell readiness):
    - FIX: Lister / ZIP ListView icons could stay blank for the whole session
@@ -1784,6 +1826,7 @@
 
 #include "4More.h"
 #include "4MoreZip.h"
+#include <wincodec.h>          // 13.00: WIC image decode
 
 // 6.10: x64 builds scan with SSE2 (part of the x64 baseline: no CPU check, no dispatch). Every use has a
 // plain C++ twin in the #else branch, so x86 / ARM64 builds are unchanged. Measured on 64 M characters /
@@ -1843,6 +1886,7 @@
 #pragma comment(lib, "shlwapi.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")                    // 6.24: CoTaskMemFree (Find in Files browse)
+#pragma comment(lib, "windowscodecs.lib")            // 13.00: WIC image decode
 #pragma comment(lib, "advapi32.lib")                  // 6.18: RegGetValueW (the Windows dark-mode setting)
 #pragma comment(lib, "bcrypt.lib")                    // 6.22: BCrypt* (SHA-256)
 #endif
@@ -2171,7 +2215,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"12.27"
+#define APP_VERSION L"13.03"
 
 // Posted by the load worker when the job is done; lParam = LoadJob* that the
 // UI thread adopts (and frees). WM_APP keeps it clear of system messages.
@@ -2740,7 +2784,7 @@ volatile ULONGLONG g_qwSearchResult = (ULONGLONG)-1;   // found offset, -1 = not
 // View modes for the View menu. The order must match the ID_VIEW_* values in
 // resource.h (they are consecutive there): ID_VIEW_ANSI + iView is the
 // command ID of each view.
-enum { VIEW_ANSI = 0, VIEW_UTF8 = 1, VIEW_UTF16 = 2, VIEW_UTF16BE = 4, VIEW_EBCDIC = 5, VIEW_HEX = 3, VIEW_UTF32 = 6, VIEW_UTF32BE = 7 };   // 6.18: the UTF-32 views have their own menu IDs (ID_VIEW_ANSI + iView only spans 0..5)
+enum { VIEW_ANSI = 0, VIEW_UTF8 = 1, VIEW_UTF16 = 2, VIEW_UTF16BE = 4, VIEW_EBCDIC = 5, VIEW_HEX = 3, VIEW_UTF32 = 6, VIEW_UTF32BE = 7, VIEW_IMAGE = 8 };   // 6.18 UTF-32 own IDs; 13.00 VIEW_IMAGE
 int g_iLastTextView = VIEW_ANSI;                // 6.16: the TEXT encoding of the file (detected / last chosen): hex -> text and CSV return to it
 static void TV_SyncState(void);
 
@@ -3110,6 +3154,12 @@ struct LoadJob
     // up to the whole page of address space for the process lifetime.
     TVMappedView mvPending = {};
 
+    // 13.00: worker-side WIC decode for VIEW_IMAGE (BGRA heap → UI creates the DIB).
+    BYTE*  pImgBGRA = nullptr;
+    int    imgCx = 0;
+    int    imgCy = 0;
+    int    imgBpp = 0;
+
     // The single exit door for every failure path: a cancelled load, a job
     // freed without ApplyLoadResult ever running, an exception during the
     // read. Whatever was not adopted by the UI is released here.
@@ -3119,6 +3169,7 @@ struct LoadJob
         delete[] pBytes;
         FreeViewText(pText);             // the worker's text is HGLOBAL-backed since 2.98
         delete[] pLineStarts;            // 5.6: worker-built line index, if never adopted
+        delete[] pImgBGRA;               // 13.00: predecoded image, if never adopted
     }
 };
 
@@ -3170,6 +3221,7 @@ void RunLoadJob(LoadJob* pJob);                 // open+read+detect+decode; no U
 void ApplyLoadResult(LoadJob* pJob);            // UI thread: adopt results, update controls, free
 void RunJobSynchronously(LoadJob* pJob);        // no-threads fallback, SEH-jacketed
 void ResetViewer(void);
+void ReleaseViewContent(void);              // 13.00: needed by ImageApply (def later)
 BOOL ShowViewSafely(void);                      // ApplyView wrapped in SEH
 void RecoverEditAfterViewFailure(void);
 void UpdateStatusBar(bool bForce = false);      // bForce rewrites even unchanged parts
@@ -3246,7 +3298,605 @@ void UpdateMenuEnable(void);                    // 7.03: grays what does not app
 void SetView(int iNewView);
 void ApplyView(void);
 static bool BuildViewText(int iView, const BYTE* pBytes, DWORD cb, ULONGLONG cbAll, ULONGLONG qwBase, WCHAR** ppText, DWORD* pcch, DWORD* pdwSrcOff = nullptr, DWORD* pdwSrcLen = nullptr, bool* pbNormalized = nullptr);   // 3.02: pdwSrcOff/pdwSrcLen responden la ventana de BYTES que se decodificó (7.01: pProgJob eliminado, no hacía nada)
-static int DetectDefaultView(const BYTE* pBytes, DWORD cb);
+/* -------------------------------------------------------------------------------------------- */
+// 13.00: Image mode — WIC → 32bpp BGRA DIB, double-buffered BitBlt/StretchBlt,
+// wheel/key zoom, drag/arrow pan. Soft pixel cap avoids multi-gigapixel OOM.
+
+enum { kImgMaxPixels = 64 * 1024 * 1024 };   // 64 Mpx ≈ 256 MB @ 32bpp
+
+struct ImageState
+{
+    HBITMAP hbm;        // top-down 32bpp DIB section
+    int     cx, cy;
+    int     bppSrc;     // source frame depth (status bar)
+    double  zoom;       // 1.0 = 100 %
+    int     panX, panY; // image origin in client pixels
+    bool    bDrag;
+    int     dragX, dragY, pan0X, pan0Y;
+    bool    active;
+};
+
+static ImageState g_img = {};
+static HDC     g_imgHdcSrc = nullptr;     // DIB selected for the paint path
+static HGDIOBJ g_imgHdcSrcOld = nullptr;
+static HBITMAP s_hbmImgBuf = nullptr;     // off-screen present buffer
+static int     s_cxImgBuf = 0, s_cyImgBuf = 0;
+static HDC     s_hdcImgBuf = nullptr;     // mem DC kept with s_hbmImgBuf
+static HGDIOBJ s_hbmImgBufOld = nullptr;
+// 13.02: COLORONCOLOR while the user zooms/pans; HALFTONE once settled.
+static bool    g_imgInteractive = false;
+enum { IDT_IMG_HQ = 97 };               // short idle timer → high-quality stretch
+
+static bool g_imgHaveWebP = false;
+static bool g_imgHaveHeif = false;
+static bool g_imgCodecsProbed = false;
+
+static void ImageFree(void)
+{
+    if (g_imgHdcSrc != nullptr)
+    {
+        if (g_imgHdcSrcOld != nullptr)
+            SelectObject(g_imgHdcSrc, g_imgHdcSrcOld);
+        g_imgHdcSrcOld = nullptr;
+        DeleteDC(g_imgHdcSrc);
+        g_imgHdcSrc = nullptr;
+    }
+    if (g_img.hbm != nullptr)
+    {
+        DeleteObject(g_img.hbm);
+        g_img.hbm = nullptr;
+    }
+    if (s_hdcImgBuf != nullptr)
+    {
+        if (s_hbmImgBufOld != nullptr)
+            SelectObject(s_hdcImgBuf, s_hbmImgBufOld);
+        s_hbmImgBufOld = nullptr;
+        DeleteDC(s_hdcImgBuf);
+        s_hdcImgBuf = nullptr;
+    }
+    if (s_hbmImgBuf != nullptr)
+    {
+        DeleteObject(s_hbmImgBuf);
+        s_hbmImgBuf = nullptr;
+        s_cxImgBuf = s_cyImgBuf = 0;
+    }
+    g_img.cx = g_img.cy = 0;
+    g_img.bppSrc = 0;
+    g_img.zoom = 1.0;
+    g_img.panX = g_img.panY = 0;
+    g_img.bDrag = false;
+    g_img.dragX = g_img.dragY = g_img.pan0X = g_img.pan0Y = 0;
+    g_img.active = false;
+    g_imgInteractive = false;
+    if (hEdit != nullptr)
+        KillTimer(hEdit, IDT_IMG_HQ);
+    // present buffer already dropped above — leaving Image frees the
+    // grow-only off-screen bitmap so a large monitor does not keep it.
+}
+
+static bool ImageFactoryCreate(IWICImagingFactory** pp)
+{
+    *pp = nullptr;
+    return SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+        CLSCTX_INPROC_SERVER, IID_PPV_ARGS(pp))) && *pp != nullptr;
+}
+
+static void ImageProbeOptionalCodecs(void)
+{
+    if (g_imgCodecsProbed)
+        return;
+    g_imgCodecsProbed = true;
+    IWICImagingFactory* f = nullptr;
+    if (!ImageFactoryCreate(&f))
+        return;
+    // GUID_ContainerFormatWebp / Heif (Win10+; probe fails cleanly if absent)
+    static const GUID kWebP =
+    { 0xE094166E, 0x6B4D, 0x4EF8, { 0x8A, 0x81, 0xA7, 0x66, 0xAE, 0xB1, 0xAC, 0xC7 } };
+    static const GUID kHeif =
+    { 0xE1E62521, 0x6787, 0x405B, { 0xA3, 0x39, 0x50, 0x07, 0x15, 0xB5, 0x77, 0x3E } };
+    IWICBitmapDecoder* d = nullptr;
+    if (SUCCEEDED(f->CreateDecoder(kWebP, nullptr, &d)) && d)
+    { g_imgHaveWebP = true; d->Release(); d = nullptr; }
+    if (SUCCEEDED(f->CreateDecoder(kHeif, nullptr, &d)) && d)
+    { g_imgHaveHeif = true; d->Release(); }
+    f->Release();
+}
+
+static bool ImageLooksLikeImage(const BYTE* p, DWORD cb, LPCWSTR pszPath)
+{
+    if (p != nullptr && cb >= 4)
+    {
+        if (p[0] == 0x89 && p[1] == 0x50 && p[2] == 0x4E && p[3] == 0x47) return true;
+        if (p[0] == 0xFF && p[1] == 0xD8 && p[2] == 0xFF) return true;
+        if (cb >= 6 && p[0] == 'G' && p[1] == 'I' && p[2] == 'F'
+            && p[3] == '8' && (p[4] == '7' || p[4] == '9') && p[5] == 'a') return true;
+        if (p[0] == 'B' && p[1] == 'M') return true;
+        if ((p[0] == 'I' && p[1] == 'I' && p[2] == 0x2A && p[3] == 0x00)
+            || (p[0] == 'M' && p[1] == 'M' && p[2] == 0x00 && p[3] == 0x2A)) return true;
+        if (p[0] == 0x00 && p[1] == 0x00 && (p[2] == 0x01 || p[2] == 0x02) && p[3] == 0x00) return true;
+        if (p[0] == 0x49 && p[1] == 0x49 && p[2] == 0xBC && (p[3] == 0x00 || p[3] == 0x01)) return true;
+        if (g_imgHaveWebP && cb >= 12
+            && p[0] == 'R' && p[1] == 'I' && p[2] == 'F' && p[3] == 'F'
+            && p[8] == 'W' && p[9] == 'E' && p[10] == 'B' && p[11] == 'P') return true;
+        if (g_imgHaveHeif && cb >= 12
+            && p[4] == 'f' && p[5] == 't' && p[6] == 'y' && p[7] == 'p')
+        {
+            const DWORD brand = ((DWORD)p[8] << 24) | ((DWORD)p[9] << 16)
+                | ((DWORD)p[10] << 8) | (DWORD)p[11];
+            if (brand == 0x68656963 || brand == 0x68656966
+                || brand == 0x6D696631 || brand == 0x6D736631
+                || brand == 0x68657663 || brand == 0x61766369) return true;
+        }
+    }
+    if (pszPath != nullptr && pszPath[0] != L'\0')
+    {
+        const WCHAR* ext = PathFindExtensionW(pszPath);
+        if (ext != nullptr && ext[0] == L'.')
+        {
+            static const WCHAR* const kExts[] = {
+                L".png", L".jpg", L".jpeg", L".jpe", L".jfif", L".jif",
+                L".gif", L".bmp", L".dib", L".rle",
+                L".tif", L".tiff", L".ico", L".cur",
+                L".jxr", L".wdp", L".hdp", nullptr
+            };
+            for (int i = 0; kExts[i]; i++)
+                if (lstrcmpiW(ext, kExts[i]) == 0) return true;
+            if (g_imgHaveWebP && lstrcmpiW(ext, L".webp") == 0) return true;
+            if (g_imgHaveHeif && (lstrcmpiW(ext, L".heic") == 0
+                || lstrcmpiW(ext, L".heif") == 0 || lstrcmpiW(ext, L".hif") == 0))
+                return true;
+        }
+    }
+    return false;
+}
+
+static int ImageBppFromFormat(const WICPixelFormatGUID& fmt)
+{
+    if (IsEqualGUID(fmt, GUID_WICPixelFormat1bppIndexed)) return 1;
+    if (IsEqualGUID(fmt, GUID_WICPixelFormat8bppIndexed)
+     || IsEqualGUID(fmt, GUID_WICPixelFormat8bppGray)) return 8;
+    if (IsEqualGUID(fmt, GUID_WICPixelFormat16bppBGR555)
+     || IsEqualGUID(fmt, GUID_WICPixelFormat16bppBGR565)
+     || IsEqualGUID(fmt, GUID_WICPixelFormat16bppGray)) return 16;
+    if (IsEqualGUID(fmt, GUID_WICPixelFormat24bppBGR)
+     || IsEqualGUID(fmt, GUID_WICPixelFormat24bppRGB)) return 24;
+    if (IsEqualGUID(fmt, GUID_WICPixelFormat48bppRGB)
+     || IsEqualGUID(fmt, GUID_WICPixelFormat48bppBGR)) return 48;
+    if (IsEqualGUID(fmt, GUID_WICPixelFormat64bppRGBA)
+     || IsEqualGUID(fmt, GUID_WICPixelFormat64bppBGRA)) return 64;
+    return 32;
+}
+
+// Shared WIC open → format converter to 32bpp BGRA. Caller releases all outs.
+static bool ImageOpenConverter(const BYTE* p, DWORD cb,
+    IWICImagingFactory** ppFactory, IWICStream** ppStream,
+    IWICBitmapDecoder** ppDecoder, IWICBitmapFrameDecode** ppFrame,
+    IWICFormatConverter** ppConv, UINT* pW, UINT* pH, int* pBpp)
+{
+    *ppFactory = nullptr; *ppStream = nullptr; *ppDecoder = nullptr;
+    *ppFrame = nullptr; *ppConv = nullptr;
+    *pW = *pH = 0;
+    if (pBpp) *pBpp = 32;
+    if (p == nullptr || cb == 0) return false;
+    if (!ImageFactoryCreate(ppFactory)) return false;
+
+    HRESULT hr = (*ppFactory)->CreateStream(ppStream);
+    if (FAILED(hr) || !*ppStream) return false;
+    hr = (*ppStream)->InitializeFromMemory(const_cast<BYTE*>(p), cb);
+    if (FAILED(hr)) return false;
+    hr = (*ppFactory)->CreateDecoderFromStream(*ppStream, nullptr,
+        WICDecodeMetadataCacheOnDemand, ppDecoder);
+    if (FAILED(hr) || !*ppDecoder) return false;
+    hr = (*ppDecoder)->GetFrame(0, ppFrame);
+    if (FAILED(hr) || !*ppFrame) return false;
+    hr = (*ppFrame)->GetSize(pW, pH);
+    if (FAILED(hr) || *pW == 0 || *pH == 0) return false;
+    if ((ULONGLONG)*pW * (ULONGLONG)*pH > (ULONGLONG)kImgMaxPixels) return false;
+
+    if (pBpp)
+    {
+        WICPixelFormatGUID fmt = {};
+        if (SUCCEEDED((*ppFrame)->GetPixelFormat(&fmt)))
+            *pBpp = ImageBppFromFormat(fmt);
+    }
+    hr = (*ppFactory)->CreateFormatConverter(ppConv);
+    if (FAILED(hr) || !*ppConv) return false;
+    hr = (*ppConv)->Initialize(*ppFrame, GUID_WICPixelFormat32bppBGRA,
+        WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom);
+    return SUCCEEDED(hr);
+}
+
+static void ImageReleaseWic(IWICFormatConverter* c, IWICBitmapFrameDecode* f,
+    IWICBitmapDecoder* d, IWICStream* s, IWICImagingFactory* fac)
+{
+    if (c) c->Release();
+    if (f) f->Release();
+    if (d) d->Release();
+    if (s) s->Release();
+    if (fac) fac->Release();
+}
+
+// Bind g_img.hbm into the cached source DC (call after hbm is set).
+static void ImageBindSrcDc(void)
+{
+    if (g_imgHdcSrc != nullptr)
+    {
+        if (g_imgHdcSrcOld != nullptr)
+            SelectObject(g_imgHdcSrc, g_imgHdcSrcOld);
+        g_imgHdcSrcOld = nullptr;
+        DeleteDC(g_imgHdcSrc);
+        g_imgHdcSrc = nullptr;
+    }
+    g_imgHdcSrc = CreateCompatibleDC(nullptr);
+    g_imgHdcSrcOld = nullptr;
+    if (g_imgHdcSrc != nullptr && g_img.hbm != nullptr)
+        g_imgHdcSrcOld = SelectObject(g_imgHdcSrc, g_img.hbm);
+}
+
+// Activate a ready DIB as the current image (does not Fit/present — callers do).
+static void ImageSetActive(HBITMAP hbm, int cx, int cy, int bppSrc)
+{
+    // Safe if callers skipped ImageFree: drop any previous DIB first.
+    if (g_img.hbm != nullptr && g_img.hbm != hbm)
+    {
+        if (g_imgHdcSrc != nullptr && g_imgHdcSrcOld != nullptr)
+        {
+            SelectObject(g_imgHdcSrc, g_imgHdcSrcOld);
+            g_imgHdcSrcOld = nullptr;
+        }
+        DeleteObject(g_img.hbm);
+        g_img.hbm = nullptr;
+    }
+    g_img.hbm = hbm;
+    g_img.cx = cx;
+    g_img.cy = cy;
+    g_img.bppSrc = (bppSrc > 0) ? bppSrc : 32;
+    g_img.zoom = 1.0;
+    g_img.panX = g_img.panY = 0;
+    g_img.bDrag = false;
+    g_img.active = true;
+    ImageBindSrcDc();
+}
+
+static void ImageFitToWindow(void);   // defined below; used by ImagePresent
+
+// UI present: drop text, fit, hide scrollbars, arrow cursor, invalidate.
+static void ImagePresent(void)
+{
+    ReleaseViewContent();
+    // 13.01/13.02: drop text/hex gutter+ruler reservation before measuring client
+    LayoutEdit();
+    ImageFitToWindow();
+    if (hEdit != nullptr)
+    {
+        ShowScrollBar(hEdit, SB_BOTH, FALSE);
+        static HCURSOR s_hcurHand = LoadCursor(nullptr, IDC_HAND);
+        SetClassLongPtrW(hEdit, GCLP_HCURSOR, (LONG_PTR)s_hcurHand);
+        InvalidateRect(hEdit, nullptr, FALSE);
+    }
+}
+
+// Worker-safe: WIC → BGRA heap. Caller delete[] *ppBGRA.
+static bool ImageDecodeBGRA(const BYTE* p, DWORD cb,
+    BYTE** ppBGRA, int* pCx, int* pCy, int* pBpp)
+{
+    *ppBGRA = nullptr;
+    *pCx = *pCy = 0;
+    if (pBpp) *pBpp = 0;
+
+    IWICImagingFactory* fac = nullptr;
+    IWICStream* stream = nullptr;
+    IWICBitmapDecoder* dec = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICFormatConverter* conv = nullptr;
+    UINT w = 0, h = 0;
+    int bpp = 32;
+    if (!ImageOpenConverter(p, cb, &fac, &stream, &dec, &frame, &conv, &w, &h, &bpp))
+    {
+        ImageReleaseWic(conv, frame, dec, stream, fac);
+        return false;
+    }
+    const UINT stride = w * 4;
+    const UINT cbImg = stride * h;
+    BYTE* out = new (std::nothrow) BYTE[cbImg];
+    bool ok = false;
+    if (out != nullptr && SUCCEEDED(conv->CopyPixels(nullptr, stride, cbImg, out)))
+    {
+        *ppBGRA = out;
+        *pCx = (int)w;
+        *pCy = (int)h;
+        if (pBpp) *pBpp = bpp;
+        ok = true;
+    }
+    else
+    {
+        delete[] out;
+    }
+    ImageReleaseWic(conv, frame, dec, stream, fac);
+    return ok;
+}
+
+// UI: adopt worker BGRA into a DIB. Always consumes pBGRA (delete[]).
+static bool ImageAdoptBGRA(BYTE* pBGRA, int cx, int cy, int bppSrc)
+{
+    ImageFree();
+    if (pBGRA == nullptr || cx <= 0 || cy <= 0)
+    {
+        delete[] pBGRA;
+        return false;
+    }
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = cx;
+    bmi.bmiHeader.biHeight = -cy;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP hbm = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (hbm == nullptr || bits == nullptr)
+    {
+        if (hbm) DeleteObject(hbm);
+        delete[] pBGRA;
+        return false;
+    }
+    memcpy(bits, pBGRA, (size_t)cx * (size_t)cy * 4u);
+    delete[] pBGRA;
+    ImageSetActive(hbm, cx, cy, bppSrc);
+    return true;
+}
+
+// UI: WIC → DIB directly (no intermediate BGRA heap).
+static bool ImageLoadFromMemory(const BYTE* p, DWORD cb)
+{
+    ImageFree();
+    IWICImagingFactory* fac = nullptr;
+    IWICStream* stream = nullptr;
+    IWICBitmapDecoder* dec = nullptr;
+    IWICBitmapFrameDecode* frame = nullptr;
+    IWICFormatConverter* conv = nullptr;
+    UINT w = 0, h = 0;
+    int bpp = 32;
+    if (!ImageOpenConverter(p, cb, &fac, &stream, &dec, &frame, &conv, &w, &h, &bpp))
+    {
+        ImageReleaseWic(conv, frame, dec, stream, fac);
+        return false;
+    }
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = (LONG)w;
+    bmi.bmiHeader.biHeight = -(LONG)h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP hbm = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    bool ok = false;
+    if (hbm != nullptr && bits != nullptr)
+    {
+        const UINT stride = w * 4;
+        if (SUCCEEDED(conv->CopyPixels(nullptr, stride, stride * h, (BYTE*)bits)))
+        {
+            ImageSetActive(hbm, (int)w, (int)h, bpp);
+            ok = true;
+        }
+        else
+        {
+            DeleteObject(hbm);
+        }
+    }
+    else if (hbm)
+    {
+        DeleteObject(hbm);
+    }
+    ImageReleaseWic(conv, frame, dec, stream, fac);
+    return ok;
+}
+
+// Scaled on-screen size of the DIB at the current zoom (rounded).
+static void ImageScaledSize(int* pDw, int* pDh)
+{
+    const int dw = (int)((double)g_img.cx * g_img.zoom + 0.5);
+    const int dh = (int)((double)g_img.cy * g_img.zoom + 0.5);
+    if (pDw) *pDw = dw;
+    if (pDh) *pDh = dh;
+}
+
+static void ImageFitToWindow(void)
+{
+    if (!g_img.active || g_img.cx <= 0 || g_img.cy <= 0 || hEdit == nullptr)
+        return;
+    RECT rc = {};
+    GetClientRect(hEdit, &rc);
+    const int cw = rc.right - rc.left;
+    const int ch = rc.bottom - rc.top;
+    if (cw <= 0 || ch <= 0)
+        return;
+    double z = (double)cw / (double)g_img.cx;
+    const double zy = (double)ch / (double)g_img.cy;
+    if (zy < z) z = zy;
+    if (z > 1.0) z = 1.0;
+    if (z < 0.01) z = 0.01;
+    g_img.zoom = z;
+    int dw = 0, dh = 0;
+    ImageScaledSize(&dw, &dh);
+    g_img.panX = (cw - dw) / 2;
+    g_img.panY = (ch - dh) / 2;
+}
+
+static void ImageClampPan(void)
+{
+    if (!g_img.active || hEdit == nullptr) return;
+    RECT rc = {};
+    GetClientRect(hEdit, &rc);
+    const int cw = rc.right - rc.left;
+    const int ch = rc.bottom - rc.top;
+    int dw = 0, dh = 0;
+    ImageScaledSize(&dw, &dh);
+    if (dw <= cw)
+        g_img.panX = (cw - dw) / 2;
+    else
+    {
+        if (g_img.panX > 0) g_img.panX = 0;
+        if (g_img.panX + dw < cw) g_img.panX = cw - dw;
+    }
+    if (dh <= ch)
+        g_img.panY = (ch - dh) / 2;
+    else
+    {
+        if (g_img.panY > 0) g_img.panY = 0;
+        if (g_img.panY + dh < ch) g_img.panY = ch - dh;
+    }
+}
+
+static void ImageZoomAt(int cx, int cy, double factor)
+{
+    if (!g_img.active) return;
+    double z = g_img.zoom * factor;
+    if (z < 0.05) z = 0.05;
+    if (z > 32.0) z = 32.0;
+    const double ix = ((double)cx - (double)g_img.panX) / g_img.zoom;
+    const double iy = ((double)cy - (double)g_img.panY) / g_img.zoom;
+    g_img.zoom = z;
+    g_img.panX = (int)((double)cx - ix * z + 0.5);
+    g_img.panY = (int)((double)cy - iy * z + 0.5);
+    ImageClampPan();
+}
+
+// Double-buffered present. COLORONCOLOR while interactive; HALFTONE when still;
+// BitBlt at 1:1. Present buffer grows with the client and may shrink when the
+// window is much smaller (avoids holding a 4K buffer after a downsize).
+static void ImagePaint(HWND hWnd, HDC hdc, const RECT* prcPaint)
+{
+    RECT rc;
+    GetClientRect(hWnd, &rc);
+    if (rc.right <= 0 || rc.bottom <= 0)
+        return;
+
+    const bool bNeedGrow = (s_hbmImgBuf == nullptr || s_cxImgBuf < rc.right || s_cyImgBuf < rc.bottom);
+    const bool bNeedShrink = (s_hbmImgBuf != nullptr && !g_imgInteractive && !g_img.bDrag
+        && s_cxImgBuf > rc.right * 2 && s_cyImgBuf > rc.bottom * 2);
+    if (bNeedGrow || bNeedShrink)
+    {
+        if (s_hdcImgBuf != nullptr)
+        {
+            if (s_hbmImgBufOld != nullptr)
+                SelectObject(s_hdcImgBuf, s_hbmImgBufOld);
+            s_hbmImgBufOld = nullptr;
+            DeleteDC(s_hdcImgBuf);
+            s_hdcImgBuf = nullptr;
+        }
+        if (s_hbmImgBuf != nullptr)
+            DeleteObject(s_hbmImgBuf);
+        s_cxImgBuf = rc.right;
+        s_cyImgBuf = rc.bottom;
+        s_hbmImgBuf = CreateCompatibleBitmap(hdc, s_cxImgBuf, s_cyImgBuf);
+        if (s_hbmImgBuf == nullptr)
+        {
+            s_cxImgBuf = s_cyImgBuf = 0;
+        }
+        else
+        {
+            s_hdcImgBuf = CreateCompatibleDC(hdc);
+            if (s_hdcImgBuf != nullptr)
+                s_hbmImgBufOld = SelectObject(s_hdcImgBuf, s_hbmImgBuf);
+        }
+    }
+
+    HDC hdcDraw = (s_hdcImgBuf != nullptr) ? s_hdcImgBuf : hdc;
+    RECT rcFill = (prcPaint != nullptr) ? *prcPaint : rc;
+    FillRect(hdcDraw, &rcFill, ThBrushWindow());
+
+    if (g_img.active && g_img.hbm != nullptr && g_imgHdcSrc != nullptr)
+    {
+        int dw = 0, dh = 0;
+        ImageScaledSize(&dw, &dh);
+        if (dw > 0 && dh > 0)
+        {
+            if (dw == g_img.cx && dh == g_img.cy)
+            {
+                BitBlt(hdcDraw, g_img.panX, g_img.panY, dw, dh,
+                       g_imgHdcSrc, 0, 0, SRCCOPY);
+            }
+            else
+            {
+                // COLORONCOLOR while dragging/zooming; HALFTONE when still.
+                const int mode = (g_imgInteractive || g_img.bDrag) ? COLORONCOLOR : HALFTONE;
+                const int prev = SetStretchBltMode(hdcDraw, mode);
+                if (mode == HALFTONE)
+                    SetBrushOrgEx(hdcDraw, 0, 0, nullptr);
+                StretchBlt(hdcDraw, g_img.panX, g_img.panY, dw, dh,
+                           g_imgHdcSrc, 0, 0, g_img.cx, g_img.cy, SRCCOPY);
+                SetStretchBltMode(hdcDraw, prev);
+            }
+        }
+    }
+
+    if (hdcDraw == s_hdcImgBuf)
+    {
+        const RECT& rcBlt = (prcPaint != nullptr) ? *prcPaint : rc;
+        const int w = rcBlt.right - rcBlt.left;
+        const int h = rcBlt.bottom - rcBlt.top;
+        if (w > 0 && h > 0)
+            BitBlt(hdc, rcBlt.left, rcBlt.top, w, h,
+                   s_hdcImgBuf, rcBlt.left, rcBlt.top, SRCCOPY);
+    }
+}
+
+static void ImageRedraw(HWND hWnd, bool bStatus)
+{
+    if (hWnd != nullptr)
+        InvalidateRect(hWnd, nullptr, FALSE);
+    if (bStatus)
+        UpdateStatusBar();
+}
+
+// 13.02: mark the next paints as interactive (fast stretch) and arm a short
+// idle timer; when it fires we switch to HALFTONE for a crisp still frame.
+static void ImageMarkInteractive(HWND hWnd)
+{
+    g_imgInteractive = true;
+    if (hWnd != nullptr)
+    {
+        KillTimer(hWnd, IDT_IMG_HQ);
+        SetTimer(hWnd, IDT_IMG_HQ, 120, nullptr);
+    }
+}
+
+static void ImageSettleHQ(HWND hWnd)
+{
+    if (!g_imgInteractive)
+        return;
+    g_imgInteractive = false;
+    if (hWnd != nullptr)
+    {
+        KillTimer(hWnd, IDT_IMG_HQ);
+        InvalidateRect(hWnd, nullptr, FALSE);
+    }
+}
+
+static bool ImageApply(void)
+{
+    if (pFileBytes == nullptr || cbFile == 0)
+    {
+        ImageFree();
+        return false;
+    }
+    HCURSOR hcurOld = SetCursor(LoadCursor(nullptr, IDC_WAIT));
+    const bool ok = ImageLoadFromMemory(pFileBytes, cbFile);
+    SetCursor(hcurOld);
+    if (!ok)
+    {
+        ImageFree();
+        return false;
+    }
+    ImagePresent();
+    return true;
+}
+
+
+
+static int DetectDefaultView(const BYTE* pBytes, DWORD cb, const WCHAR* pszPath = nullptr);
 void DeliverTextToEdit(WCHAR* pText, int cch, bool bPreNormalized, int cExpandKnown = -1, int* pLineStarts = nullptr, int cLines = 0, int iMaxLineChars = -1, int iTabScan = 0, int iMaxVisCols = 0); // deliver + own/free the buffer
 BOOL DeliverTextSafely(WCHAR* pText, int cch, bool bPreNormalized, int cExpandKnown = -1, int* pLineStarts = nullptr, int cLines = 0, int iMaxLineChars = -1, int iTabScan = 0, int iMaxVisCols = 0); // DeliverTextToEdit wrapped in SEH
 static WCHAR* BuildHexText(const BYTE* RESTRICT pBytes, DWORD cb, ULONGLONG cbAll, ULONGLONG qwBase, DWORD* pcch);
@@ -3403,10 +4053,7 @@ INT_PTR CALLBACK FindInFilesDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPAR
             bi.hwndOwner = hDlg;
             bi.lpszTitle = L"Folder to search";
             bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-            // 12.27: COM is already APARTMENTTHREADED for the process (wWinMain).
-            // Do NOT CoInitializeEx/CoUninitialize here — a second init returns
-            // S_FALSE, SUCCEEDED(S_FALSE) is true, and CoUninitialize would tear
-            // down the process apartment and blank shell icons for the session.
+            // COM already APARTMENTTHREADED for the process (wWinMain / 13.00 WIC).
             LPITEMIDLIST pidl = SHBrowseForFolderW(&bi);
             if (pidl != nullptr)
             {
@@ -4808,6 +5455,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
     // return a null HIMAGELIST without an apartment). Process lifetime; no
     // matching CoUninitialize required.
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    ImageProbeOptionalCodecs();   // 13.00: WebP/HEIF if a decoder is registered
 
     // Common controls (status bar)
     INITCOMMONCONTROLSEX icc;
@@ -5644,16 +6292,22 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             WrapWidthDialog(hWnd);
             break;
         case ID_VIEW_MODE_TEXT:
-            // Mode > Text: leave CSV / hex; at most one rebuild from raw bytes.
+            // Mode > Text: leave CSV / hex / image; at most one rebuild from raw bytes.
             {
                 const bool bWasCsv = g_bCsvMode;
+                const bool bWasImg = (iView == VIEW_IMAGE);
                 g_bCsvMode = false;
-                if (iView == VIEW_HEX)
+                if (iView == VIEW_HEX || bWasImg)
                     SetView(g_iLastTextView);       // 6.16: the file's encoding, not always ANSI
                 else if (bWasCsv && pFileBytes != nullptr && cbFile > 0)
                     ShowViewSafely();               // 6.16: only when a CSV table is on screen (it rebuilt the whole page every time)
                 UpdateViewMenu();
             }
+            break;
+        case ID_VIEW_IMAGE:                       // 13.00
+            g_bCsvMode = false;
+            if (g_bFilter) FilterClear(false);
+            SetView(VIEW_IMAGE);
             break;
         case ID_VIEW_ANSI:
         case ID_VIEW_UTF8:
@@ -5728,6 +6382,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 if (pszArg[0] == L'/' || pszArg[0] == L'-')
                 {
                     if (!lstrcmpiW(pszArg + 1, L"hex")) { g_iForcedView = VIEW_HEX; }
+                    else if (!lstrcmpiW(pszArg + 1, L"image")) { g_iForcedView = VIEW_IMAGE; }
                     else if (!lstrcmpiW(pszArg + 1, L"utf8")) { g_iForcedView = VIEW_UTF8; }
                     else if (!lstrcmpiW(pszArg + 1, L"unicode") || !lstrcmpiW(pszArg + 1, L"utf16")) { g_iForcedView = VIEW_UTF16; }
                     else if (!lstrcmpiW(pszArg + 1, L"utf16be")) { g_iForcedView = VIEW_UTF16BE; }
@@ -6609,7 +7264,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         // strip (PaintHexRuler); the corner square is common to both.
         // 11.00: the strip's height offsets the whole ruler row down.
         const int iStripH = TabStripHeight();
-        if (g_bRuler && iHexLineH > 0 && hEdit != nullptr && !g_bListerMode && !(g_bZipMode && !g_bZipReturn))
+        // 13.01: Image mode has no text/hex ruler strip
+        if (g_bRuler && iHexLineH > 0 && hEdit != nullptr && iView != VIEW_IMAGE
+            && !g_bListerMode && !(g_bZipMode && !g_bZipReturn))
         {
             int iGutter = GutterWidth();
             RECT rcRuler = { iGutter, iStripH, rcClientAll.right, iStripH + iHexLineH };
@@ -6640,6 +7297,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
     case WM_LBUTTONDOWN:
         // 11.00: a click on the tab strip selects that tab (it is the
         // parent's area — the control starts below the strip).
+        // 13.02: image pan lives on the TextView (hEdit) — the frame-side
+        // SetCapture stole tab clicks and never received WM_MOUSEMOVE.
         {
             const int iTab = TabHitTest(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
             if (iTab >= 0)
@@ -6656,6 +7315,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             const int y = GET_Y_LPARAM(lParam);
             const int iStripH = TabStripHeight();
             if (g_bRuler && iHexLineH > 0 && hEdit != nullptr && iHexCharW > 0
+                && iView != VIEW_IMAGE
                 && !g_bListerMode && !(g_bZipMode && !g_bZipReturn) &&
                 y >= iStripH && y < iStripH + iHexLineH && x >= GutterWidth())
             {
@@ -6726,6 +7386,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
     }
     case WM_SIZE:
     {
+        if (iView == VIEW_IMAGE && g_img.active)
+        {
+            ImageClampPan();
+            ImageRedraw(hWnd, false);
+        }
+
         if (wParam == SIZE_MINIMIZED)
         {
             break;                      // 6.03: nothing to lay out (the restore sends its own WM_SIZE)
@@ -9084,7 +9750,7 @@ static TV_CRC32_TARGET DWORD Crc32Update(DWORD crc, const BYTE* RESTRICT p, DWOR
 #endif
 }
 
-static DWORD Crc32Of(const BYTE* RESTRICT p, DWORD cb)
+static DWORD Crc32Of(const BYTE* p, DWORD cb)
 {
     return Crc32Update(0xFFFFFFFFu, p, cb) ^ 0xFFFFFFFFu;
 }
@@ -10576,6 +11242,7 @@ WCHAR* NormalizeNewlines(WCHAR* pacText, int cch, int* pcchOut, int cExpandKnown
 // while the status bar reports a different file.
 void ResetViewer(void)
 {
+    ImageFree();                 // 13.00
     SaveFilePosition();          // 6.17: the file about to be replaced: remember where it was left
     FilterClear(false);          // 6.22: the subset dies with the page too
     if (g_bListerMode) { g_bListerMode = false; ListerFree(); }  // 8.13
@@ -12978,14 +13645,14 @@ void RunLoadJob(LoadJob* pJob)
         }
         else
         {
-            iDetected = DetectDefaultView(pJob->pBytes, cbTotal);
+            iDetected = DetectDefaultView(pJob->pBytes, cbTotal, pJob->szPath);
             // 3.19: a CLI-forced view (/hex /utf8...) overrides the detected
             // one BEFORE the cap is chosen and the decode runs. Without this
             // the worker decoded the detected view, ApplyLoadResult saw the
             // mismatch and re-decoded the forced view on the UI thread — a
             // double decode (~100 ms for 32 MB). The forced view is consumed
             // here once; ApplyLoadResult's /hex re-decode path becomes a no-op.
-            if (g_iForcedView >= VIEW_ANSI && g_iForcedView <= VIEW_UTF32BE)
+            if (g_iForcedView >= VIEW_ANSI && (g_iForcedView <= VIEW_UTF32BE || g_iForcedView == VIEW_IMAGE))
             {
                 iDetected = g_iForcedView;
                 pJob->iDetected = g_iForcedView;   // carry it through to ApplyLoadResult
@@ -13303,6 +13970,32 @@ void RunLoadJob(LoadJob* pJob)
     // thread no longer scans tens of millions of characters, it delivers.
     try
     {
+        // 13.00: Image mode — WIC decode on the worker (BGRA heap); UI only wraps a DIB.
+        if (pJob->iDetected == VIEW_IMAGE)
+        {
+            pJob->pText = nullptr;
+            pJob->cchText = 0;
+            // COM for WIC on this worker (UI already inited apartment for the process).
+            const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            BYTE* bgra = nullptr;
+            int cx = 0, cy = 0, bpp = 0;
+            if (ImageDecodeBGRA(pJob->pBytes, pJob->cbFile, &bgra, &cx, &cy, &bpp))
+            {
+                pJob->pImgBGRA = bgra;
+                pJob->imgCx = cx;
+                pJob->imgCy = cy;
+                pJob->imgBpp = bpp;
+            }
+            else
+            {
+                // Leave pImgBGRA null — UI falls back to hex.
+                pJob->iDetected = VIEW_HEX;
+            }
+            if (hrCo == S_OK)
+                CoUninitialize();
+        }
+        else
+        {
         WCHAR* pText = nullptr;
         DWORD cch = 0;
         DWORD dwSrcOff = 0, dwSrcLen = 0;       // 3.02: raw window the decode covered (O2)
@@ -13374,6 +14067,7 @@ void RunLoadJob(LoadJob* pJob)
             // viewer without an explanation is the worse outcome.
             pJob->bOOM = true;
         }
+        } // end non-image decode branch
     }
     catch (const std::bad_alloc&)
     {
@@ -13409,7 +14103,7 @@ void ApplyLoadResult(LoadJob* pJob)
     if (!pJob->bKeepView)
     {
         // 6.16: the file's TEXT encoding, even when it opened as hex (Mode > Text must not fall back to ANSI)
-        if (iView != VIEW_HEX)
+        if (iView != VIEW_HEX && iView != VIEW_IMAGE)
         {
             g_iLastTextView = iView;
         }
@@ -13426,6 +14120,7 @@ void ApplyLoadResult(LoadJob* pJob)
         {
             const int kind = CsvExtKind(pJob->szPath);
             if (!pJob->bStdin && !pJob->bOpenFailed && kind != 0
+                && iView != VIEW_IMAGE
                 && (iView != VIEW_HEX || kind == 6))
             {
                 g_bCsvMode = true;
@@ -13522,7 +14217,50 @@ void ApplyLoadResult(LoadJob* pJob)
     // is remembered and reported together with the load errors below:
     // an empty window without an explanation is the one outcome worse
     // than the message.
-    BOOL bDelivered = DeliverTextSafely(pText, (int)pJob->cchText, TRUE, -1, pLineIdx, cLinesIdx, iMaxLineIdx, iTabScanJob, iMaxVisColsJob);
+    BOOL bDelivered = TRUE;
+    if (iView == VIEW_IMAGE)
+    {
+        // 13.00: worker BGRA if present; else UI WIC decode.
+        bool ok = false;
+        if (pJob->pImgBGRA != nullptr)
+        {
+            BYTE* adopt = pJob->pImgBGRA;
+            pJob->pImgBGRA = nullptr;
+            ok = ImageAdoptBGRA(adopt, pJob->imgCx, pJob->imgCy, pJob->imgBpp);
+            if (ok)
+                ImagePresent();
+        }
+        else
+        {
+            ok = ImageApply();   // decode + ImagePresent
+        }
+        if (ok)
+        {
+            LayoutEdit();
+            bDelivered = TRUE;
+        }
+        else
+        {
+            iView = VIEW_HEX;
+            UpdateViewMenu();
+            WCHAR* pHex = nullptr;
+            DWORD cchHex = 0;
+            if (BuildViewText(VIEW_HEX, pFileBytes, cbFile, g_cbFileTotal, g_qwBase, &pHex, &cchHex, nullptr, nullptr, nullptr))
+                bDelivered = DeliverTextSafely(pHex, (int)cchHex, TRUE);
+            else
+                bDelivered = FALSE;
+        }
+    }
+    else
+    {
+        if (g_img.active)
+        {
+            ImageFree();
+            if (hEdit != nullptr)
+                SetClassLongPtrW(hEdit, GCLP_HCURSOR, (LONG_PTR)LoadCursor(nullptr, IDC_IBEAM));
+        }
+        bDelivered = DeliverTextSafely(pText, (int)pJob->cchText, TRUE, -1, pLineIdx, cLinesIdx, iMaxLineIdx, iTabScanJob, iMaxVisColsJob);
+    }
     // 3.09: the bar retires AFTER the delivery (was: before, in the
     // LOADDONE handler — the user watched "Loading..." with no bar during
     // the swap). During the delivery the marquee may freeze for a moment
@@ -14189,8 +14927,11 @@ static int DetectTextView(const BYTE* pBytes, DWORD cb, bool* pbSure)
     return(LooksLikeUTF8Text(pBytes, cbWin) ? VIEW_UTF8 : VIEW_ANSI);     // UTF-8 sin BOM (2.99) / ANSI (active code page)
 }
 
-static int DetectDefaultView(const BYTE* pBytes, DWORD cb)
+static int DetectDefaultView(const BYTE* pBytes, DWORD cb, const WCHAR* pszPath)
 {
+    // 13.00: recognised image payloads open in Image mode (forced /hex wins upstream).
+    if (ImageLooksLikeImage(pBytes, cb, pszPath))
+        return VIEW_IMAGE;
     bool bSure = false;
     const int iText = DetectTextView(pBytes, cb, &bSure);
     if (!bSure && IsBinaryData(pBytes, (cb < DETECT_WINDOW_BYTES) ? cb : DETECT_WINDOW_BYTES))
@@ -14696,6 +15437,12 @@ static bool BuildViewText(int iViewBuild, const BYTE* pBytes, DWORD cb, ULONGLON
     if (qwBase > cbAll)
     {
         qwBase = cbAll;                         // never cite a page past the end of the file
+    }
+
+    if (iViewBuild == VIEW_IMAGE)
+    {
+        // 13.00: image is painted from the DIB, not from a text buffer.
+        return true;
     }
 
     if (iViewBuild == VIEW_HEX)
@@ -18912,6 +19659,7 @@ static const WCHAR* ViewLabel(int iV)
     case VIEW_UTF32BE: return L"UTF-32 BE";
     case VIEW_EBCDIC:  return L"EBCDIC";
     case VIEW_HEX:     return L"Hex";
+    case VIEW_IMAGE:   return L"Image";
     }
     return L"";
 }
@@ -19388,10 +20136,58 @@ static void TV_ShowContextMenu(HWND hWnd, int x, int y)
     {
         return;
     }
+    const bool bFile = (g_szCurrentFile[0] != L'\0' && GetFileAttributesW(g_szCurrentFile) != INVALID_FILE_ATTRIBUTES);
+    // 13.02: Image mode — Fit / 100% / zoom, then file helpers.
+    if (iView == VIEW_IMAGE && g_img.active)
+    {
+        AppendMenuW(hMenu, MF_STRING, ID_IMG_FIT, L"&Fit to Window\tHome");
+        AppendMenuW(hMenu, MF_STRING, ID_IMG_100, L"&Actual Size (100%)\t*");
+        AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(hMenu, MF_STRING, ID_VIEW_FONTPLUS, L"Zoom &In\t+");
+        AppendMenuW(hMenu, MF_STRING, ID_VIEW_FONTMINUS, L"Zoom &Out\t-");
+        AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_COPYPATH, L"Copy file pat&h");
+        AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_EXPLORER, L"Show in &Explorer");
+        const int iCmd = (int)TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, hWnd, nullptr);
+        DestroyMenu(hMenu);
+        if (iCmd == ID_IMG_FIT)
+        {
+            ImageFitToWindow();
+            ImageSettleHQ(hWnd);
+            ImageRedraw(hWnd, true);
+        }
+        else if (iCmd == ID_IMG_100)
+        {
+            RECT rc; GetClientRect(hWnd, &rc);
+            if (g_img.zoom > 0.0)
+                ImageZoomAt(rc.right / 2, rc.bottom / 2, 1.0 / g_img.zoom);
+            ImageSettleHQ(hWnd);
+            ImageRedraw(hWnd, true);
+        }
+        else if (iCmd == ID_VIEW_FONTPLUS || iCmd == ID_VIEW_FONTMINUS)
+        {
+            // Zoom only — do NOT change the editor font while viewing an image.
+            RECT rc; GetClientRect(hWnd, &rc);
+            const double f = (iCmd == ID_VIEW_FONTPLUS) ? 1.10 : (1.0 / 1.10);
+            ImageZoomAt(rc.right / 2, rc.bottom / 2, f);
+            ImageMarkInteractive(hWnd);
+            ImageRedraw(hWnd, true);
+        }
+        else if (iCmd == CTX_COPYPATH)
+        {
+            ClipboardSetText(hWndMain, g_szCurrentFile, lstrlenW(g_szCurrentFile), false);
+        }
+        else if (iCmd == CTX_EXPLORER)
+        {
+            WCHAR szArg[MAX_PATH + 16];
+            wnsprintfW(szArg, (int)_countof(szArg), L"/select,\"%s\"", g_szCurrentFile);
+            ShellExecuteW(hWndMain, L"open", L"explorer.exe", szArg, nullptr, SW_SHOWNORMAL);
+        }
+        return;
+    }
     const bool bContent = (g_tv.pText != nullptr && g_tv.cch > 0);
     const bool bSel = (bContent && g_tv.iSelStart != g_tv.iSelEnd);
     const bool bHex = (iView == VIEW_HEX);
-    const bool bFile = (g_szCurrentFile[0] != L'\0' && GetFileAttributesW(g_szCurrentFile) != INVALID_FILE_ATTRIBUTES);
     AppendMenuW(hMenu, MF_STRING | (bSel ? 0 : MF_GRAYED), ID_COPY, L"&Copy\tCtrl+C");
     if (bHex)
     {
@@ -19574,6 +20370,16 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         return 1;
     case WM_PAINT:
     {
+        // 13.00: image mode paints its own DIB; no text metrics required.
+        if (iView == VIEW_IMAGE && g_img.active)
+        {
+            PAINTSTRUCT ps;
+            HDC hdc = BeginPaint(hWnd, &ps);
+            if (hdc != nullptr)
+                ImagePaint(hWnd, hdc, &ps.rcPaint);
+            EndPaint(hWnd, &ps);
+            return 0;
+        }
         if (pState == nullptr || pState->pText == nullptr || iHexLineH <= 0 || iHexCharW <= 0)
         {
             // 5.3: an empty view (no text delivered yet) must still paint
@@ -20000,6 +20806,21 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
     }
     case WM_CHAR:
     {
+        // 13.00: '+' / '-' characters also zoom the image (keyboard layouts
+        // that do not produce VK_ADD / VK_SUBTRACT for the main keys).
+        if (iView == VIEW_IMAGE && g_img.active && !((GetKeyState(VK_CONTROL) & 0x8000)))
+        {
+            const WCHAR ch = (WCHAR)wParam;
+            if (ch == L'+' || ch == L'=' || ch == L'-' || ch == L'_')
+            {
+                RECT rc; GetClientRect(hWnd, &rc);
+                const double f = (ch == L'+' || ch == L'=') ? 1.10 : (1.0 / 1.10);
+                ImageZoomAt(rc.right / 2, rc.bottom / 2, f);
+                ImageRedraw(hWnd, true);
+                return 0;
+            }
+        }
+
         // 9.00: Lister — '*' refresh, '/' tag-by-regex, T toggle, U clear tags.
         if (g_bListerMode && pState != nullptr)
         {
@@ -20036,6 +20857,69 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
     }
     case WM_KEYDOWN:
     {
+        // 13.00: image mode keys — +/- zoom, arrows pan (no text caret).
+        if (iView == VIEW_IMAGE && g_img.active)
+        {
+            const bool bCtrlK = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            const bool bShiftK = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            switch (wParam)
+            {
+            case VK_ADD:
+            case VK_OEM_PLUS:
+                if (!bCtrlK)
+                {
+                    RECT rc; GetClientRect(hWnd, &rc);
+                    ImageZoomAt(rc.right / 2, rc.bottom / 2, 1.10);
+                    ImageMarkInteractive(hWnd);
+                    ImageRedraw(hWnd, true);
+                    return 0;
+                }
+                break;
+            case VK_SUBTRACT:
+            case VK_OEM_MINUS:
+                if (!bCtrlK)
+                {
+                    RECT rc; GetClientRect(hWnd, &rc);
+                    ImageZoomAt(rc.right / 2, rc.bottom / 2, 1.0 / 1.10);
+                    ImageMarkInteractive(hWnd);
+                    ImageRedraw(hWnd, true);
+                    return 0;
+                }
+                break;
+            case VK_LEFT:
+            case VK_RIGHT:
+            case VK_UP:
+            case VK_DOWN:
+            {
+                RECT rc; GetClientRect(hWnd, &rc);
+                const int step = bShiftK ? 80 : (bCtrlK ? (rc.right / 2) : 40);
+                if (wParam == VK_LEFT)  g_img.panX += step;
+                if (wParam == VK_RIGHT) g_img.panX -= step;
+                if (wParam == VK_UP)    g_img.panY += step;
+                if (wParam == VK_DOWN)  g_img.panY -= step;
+                ImageClampPan();
+                ImageMarkInteractive(hWnd);
+                ImageRedraw(hWnd, false);
+                return 0;
+            }
+            case VK_HOME:
+                ImageFitToWindow();
+                ImageSettleHQ(hWnd);          // fit is a discrete action → HQ
+                ImageRedraw(hWnd, true);
+                return 0;
+            case VK_MULTIPLY:
+            {
+                RECT rc; GetClientRect(hWnd, &rc);
+                if (g_img.zoom > 0.0)
+                    ImageZoomAt(rc.right / 2, rc.bottom / 2, 1.0 / g_img.zoom);
+                ImageSettleHQ(hWnd);          // 100% is discrete → HQ
+                ImageRedraw(hWnd, true);
+                return 0;
+            }
+            default:
+                break;
+            }
+        }
         if (pState == nullptr) return 0;
         bool bShift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         bool bCtrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
@@ -20357,6 +21241,27 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
     }
     case WM_MOUSEWHEEL:
     {
+        // 13.00: image mode — wheel zooms around the cursor.
+        if (iView == VIEW_IMAGE && g_img.active)
+        {
+            static int s_iImgWheelAcc = 0;
+            s_iImgWheelAcc += GET_WHEEL_DELTA_WPARAM(wParam);
+            const int cNotch = s_iImgWheelAcc / WHEEL_DELTA;
+            s_iImgWheelAcc -= cNotch * WHEEL_DELTA;
+            if (cNotch != 0)
+            {
+                POINT pt;
+                GetCursorPos(&pt);
+                ScreenToClient(hWnd, &pt);
+                const double factor = (cNotch > 0) ? 1.10 : (1.0 / 1.10);
+                const int n = (cNotch > 0) ? cNotch : -cNotch;
+                for (int i = 0; i < n; i++)
+                    ImageZoomAt(pt.x, pt.y, factor);
+                ImageMarkInteractive(hWnd);
+                ImageRedraw(hWnd, true);
+            }
+            return 0;
+        }
         if (pState == nullptr) return 0;
         // 5.9.14: the remainder accumulates: precision wheels and touchpads send deltas below
         // WHEEL_DELTA (30, 15...) and the plain division gave 0 notches: they never scrolled.
@@ -20431,6 +21336,21 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
     }
     case WM_LBUTTONDOWN:
     {
+        // 13.02: image pan starts on the control that paints the DIB.
+        if (iView == VIEW_IMAGE && g_img.active)
+        {
+            SetCapture(hWnd);
+            g_img.bDrag = true;
+            g_imgInteractive = true;
+            g_img.dragX = GET_X_LPARAM(lParam);
+            g_img.dragY = GET_Y_LPARAM(lParam);
+            g_img.pan0X = g_img.panX;
+            g_img.pan0Y = g_img.panY;
+            static HCURSOR s_hcurSizeAll = LoadCursor(nullptr, IDC_SIZEALL);
+            SetCursor(s_hcurSizeAll);
+            SetFocus(hWnd);
+            return 0;
+        }
         if (pState == nullptr) return 0;
         // 5.7: one wrap-aware hit test (was a 15-line inline block that
         // mis-mapped visual rows to logical lines in wrap mode).
@@ -20487,10 +21407,36 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         return 0;
     }
     case WM_LBUTTONUP:
+        if (g_img.bDrag)
+        {
+            g_img.bDrag = false;
+            ReleaseCapture();
+            ImageSettleHQ(hWnd);            // 13.02: HALFTONE after pan
+            if (iView == VIEW_IMAGE && g_img.active)
+            {
+                static HCURSOR s_hcurHand = LoadCursor(nullptr, IDC_HAND);
+                SetCursor(s_hcurHand);
+            }
+            UpdateStatusBar();
+            return 0;
+        }
         ReleaseCapture();   // V5: end drag-select
         UpdateStatusBar();
         return 0;
     case WM_MOUSEMOVE:
+        // 13.03: image pan must run even when pState is null (ImagePresent
+        // calls ReleaseViewContent, so the TextView has no text state).
+        if (iView == VIEW_IMAGE && g_img.active && g_img.bDrag
+            && (wParam & MK_LBUTTON) && GetCapture() == hWnd)
+        {
+            const int x = GET_X_LPARAM(lParam);
+            const int y = GET_Y_LPARAM(lParam);
+            g_img.panX = g_img.pan0X + (x - g_img.dragX);
+            g_img.panY = g_img.pan0Y + (y - g_img.dragY);
+            ImageClampPan();
+            ImageRedraw(hWnd, false);
+            return 0;
+        }
         if (pState == nullptr) return 0;    // 5.2: same guard as WM_LBUTTONDOWN
         if ((wParam & MK_LBUTTON) && GetCapture() == hWnd)      // 6.04: only a drag that started in the view
         {
@@ -20505,7 +21451,27 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             UpdateStatusBar();
         }
         return 0;
-    case WM_SETFOCUS: CreateCaret(hWnd, nullptr, 2, iHexLineH); ShowCaret(hWnd); TV_PositionCaret(); return 0;
+    case WM_SETCURSOR:
+        // 13.02: open-hand over an image; size-all while dragging.
+        if (iView == VIEW_IMAGE && g_img.active && LOWORD(lParam) == HTCLIENT)
+        {
+            static HCURSOR s_hcurHand = LoadCursor(nullptr, IDC_HAND);
+            static HCURSOR s_hcurSizeAll = LoadCursor(nullptr, IDC_SIZEALL);
+            SetCursor(g_img.bDrag ? s_hcurSizeAll : s_hcurHand);
+            return TRUE;
+        }
+        break;
+    case WM_TIMER:
+        if (wParam == IDT_IMG_HQ)
+        {
+            ImageSettleHQ(hWnd);
+            return 0;
+        }
+        break;
+    case WM_SETFOCUS:
+        if (iView == VIEW_IMAGE && g_img.active)
+            return 0;   // 13.00: no text caret over an image
+        CreateCaret(hWnd, nullptr, 2, iHexLineH); ShowCaret(hWnd); TV_PositionCaret(); return 0;
     case WM_KILLFOCUS: HideCaret(hWnd); DestroyCaret(); return 0;
     case WM_GETDLGCODE: return DLGC_WANTALLKEYS;
     case WM_SIZE:
@@ -20729,14 +21695,17 @@ void UpdateViewMenu(void)
     HMENU hBar = GetMenu(hWndMain);
     if (hBar != nullptr)
     {
-        // Mode: Text / Hex / CSV (mutually exclusive marks)
+        // Mode: Text / Hex / Image / CSV (mutually exclusive marks)
         UINT idMode = ID_VIEW_MODE_TEXT;
         if (g_bCsvMode)
             idMode = ID_VIEW_CSV;
         else if (iView == VIEW_HEX)
             idMode = ID_VIEW_HEX;
+        else if (iView == VIEW_IMAGE)
+            idMode = ID_VIEW_IMAGE;
         CheckMenuItem(hBar, ID_VIEW_MODE_TEXT, MF_BYCOMMAND | (idMode == ID_VIEW_MODE_TEXT ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(hBar, ID_VIEW_HEX, MF_BYCOMMAND | (idMode == ID_VIEW_HEX ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(hBar, ID_VIEW_IMAGE, MF_BYCOMMAND | (idMode == ID_VIEW_IMAGE ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(hBar, ID_VIEW_CSV, MF_BYCOMMAND | (idMode == ID_VIEW_CSV ? MF_CHECKED : MF_UNCHECKED));
 
         // Options (commands live on the Options popup; MF_BYCOMMAND walks the bar)
@@ -20929,7 +21898,7 @@ void UpdateMenuEnable(void)
 // Switches the active view, updates the menu mark and rebuilds the content.
 void SetView(int iNewView)
 {
-    if (iNewView < VIEW_ANSI || iNewView > VIEW_UTF32BE)
+    if (iNewView < VIEW_ANSI || (iNewView > VIEW_UTF32BE && iNewView != VIEW_IMAGE))
     {
         return;                                 // never trust an out-of-range command ID
     }
@@ -20937,17 +21906,21 @@ void SetView(int iNewView)
     {
         return;
     }
-    if (iNewView == VIEW_HEX)
+    if (iNewView == VIEW_HEX || iNewView == VIEW_IMAGE)
     {
-        g_bCsvMode = false;                     // 6.16: hex is never a CSV table
+        g_bCsvMode = false;                     // 6.16: hex/image are never a CSV table
         if (g_bFilter)
         {
-            FilterClear(false);                 // 6.22: the filter is a text-view aid (the rebuild below shows the full dump)
+            FilterClear(false);                 // 6.22: the filter is a text-view aid
         }
+        // Keep g_iLastTextView so Mode > Text returns to the file encoding.
     }
     else
     {
+        ImageFree();                            // 13.00: leaving image releases the DIB
         g_iLastTextView = iNewView;             // 6.16: where hex -> text comes back to
+        if (hEdit != nullptr)
+            SetClassLongPtrW(hEdit, GCLP_HCURSOR, (LONG_PTR)LoadCursor(nullptr, IDC_IBEAM));
     }
     // 5.4: ONE control for every view — a view switch never recreates it
     // (the old custom<->EDIT recreate branch died with the EDIT).
@@ -21037,10 +22010,30 @@ void ApplyView(void)
         // offset column — LayoutEdit puts the control back at x = 0).
         // 5.4: one path — the custom control clears through
         // ReleaseViewContent, which frees the buffer instead of parking it.
+        ImageFree();
         ReleaseViewContent();
         LayoutEdit();
         UpdateStatusBar();
         return;
+    }
+    // 13.00: Image mode — WIC decode, no text buffer.
+    if (iView == VIEW_IMAGE)
+    {
+        if (ImageApply())
+        {
+            LayoutEdit();
+            UpdateStatusBar();
+            return;
+        }
+        // Decode failed: fall back to hex so the bytes stay visible.
+        iView = VIEW_HEX;
+        UpdateViewMenu();
+    }
+    else
+    {
+        ImageFree();
+        if (hEdit != nullptr)
+            SetClassLongPtrW(hEdit, GCLP_HCURSOR, (LONG_PTR)LoadCursor(nullptr, IDC_IBEAM));
     }
     HCURSOR hcurOld = SetCursor(LoadCursor(nullptr, IDC_WAIT));
     try
@@ -21466,7 +22459,8 @@ void LayoutEdit(void)
     {
         iHeight -= rc.bottom;                   // leave the status bar visible
     }
-    int x = GutterWidth();                  // hex offsets, line numbers, or nothing
+    // 13.01: Image mode fills the client — no line gutter, no text/hex ruler.
+    int x = (iView == VIEW_IMAGE) ? 0 : GutterWidth();  // hex offsets, line numbers, or nothing
     // V4: reserve space at the top for the ruler. The ruler is painted by
     // the parent's WM_PAINT, so the EDIT must start below it.
     // 5.9.6: the hex view reserves the same strip: its ruler is the
@@ -21475,8 +22469,9 @@ void LayoutEdit(void)
     // ruler and is painted by the parent too.
     const int iStripH = TabStripHeight();
     // 12.08: ruler is for the text/hex viewer only — not Lister or ZIP list
+    // 13.01: nor Image mode
     const bool bListUI = (g_bListerMode || (g_bZipMode && !g_bZipReturn));
-    const bool bShowRuler = (g_bRuler && iHexLineH > 0 && !bListUI);
+    const bool bShowRuler = (g_bRuler && iHexLineH > 0 && !bListUI && iView != VIEW_IMAGE);
     int iRulerH = (bShowRuler ? iHexLineH : 0) + iStripH;
     int yEdit = iRulerH;
     // 12.04: native CSV header (Windows list-header style) above the data view
@@ -21677,6 +22672,20 @@ void UpdateStatusBar(bool bForce)
         SendMessage(hStatusBar, SB_SETTEXT, 1, (LPARAM)szSize);
         return;
     }
+    // 13.01: Image mode — no caret/line; part 0 shows dimensions + zoom.
+    if (iView == VIEW_IMAGE && g_img.active)
+    {
+        WCHAR szPos[160], szDim[64], szZoom[24];
+        wsprintfW(szDim, L"%d × %d", g_img.cx, g_img.cy);
+        wsprintfW(szZoom, L"%d%%", (int)(g_img.zoom * 100.0 + 0.5));
+        wsprintfW(szPos, L"%s  |  %s  |  %d bpp", szDim, szZoom, g_img.bppSrc);
+        SendMessage(hStatusBar, SB_SETTEXT, 0, (LPARAM)szPos);
+        WCHAR szNum[40], szSize[120];
+        FormatU64Locale(szNum, _countof(szNum), g_cbFileTotal);
+        wsprintfW(szSize, L"Image  |  %s%s", szNum, (g_cbFileTotal == 1) ? L" byte" : L" bytes");
+        SendMessage(hStatusBar, SB_SETTEXT, 1, (LPARAM)szSize);
+        return;
+    }
     int iLine = TV_LineFromChar((int)dwSelEnd);   // V5: works for custom control and EDIT
     DWORD dwLineStart = (DWORD)TV_LineIndex(iLine);
     if (dwLineStart == (DWORD)-1)                  // defensive: -1 when the line does not exist
@@ -21765,6 +22774,7 @@ void UpdateStatusBar(bool bForce)
 
     WCHAR szNum[40], szSize[120];
     FormatU64Locale(szNum, _countof(szNum), g_cbFileTotal); // REAL size on disk (64-bit: any file opens now)
+    // Image mode already returned above (13.01/13.03) — text/hex/CSV only here.
     wsprintfW(szSize, L"%s%s%s  |  %s%s", ViewLabel(iView), g_bCsvMode ? L" (CSV)" : L"", g_bFilter ? L" (filtered)" : L"", szNum, (g_cbFileTotal == 1) ? L" byte" : L" bytes");   // 6.17: the encoding too (6.22: the filter)
     SendMessage(hStatusBar, SB_SETTEXT, 1, (LPARAM)szSize);
 }
@@ -26441,6 +27451,10 @@ int GutterWidth(void)
     {
         return(0);
     }
+    if (iView == VIEW_IMAGE)
+    {
+        return(0);                              // 13.01: image fills the client — no line gutter
+    }
     if (g_bListerMode)
     {
         return(0);                              // 9.01: the Lister never has a line-number / offset column
@@ -27070,27 +28084,6 @@ void ToggleContextMenu(void)
 // 9.00: ZIP archive browser (miniz) — list entries, extract one member to RAM
 /* -------------------------------------------------------------------------------------------- */
 
-// Close g_pZip and every pushed nested archive. Safe from UI or from the
-// extract-worker fallback when PostMessage(ZIPDONE) failed. Does not touch
-// the snapshot vectors or the in-flight job pointer.
-static void ZipCloseAllArcs(void)
-{
-    if (g_pZip != nullptr)
-    {
-        ZipClose(g_pZip);
-        g_pZip = nullptr;
-    }
-    while (g_zipDepth > 0)
-    {
-        --g_zipDepth;
-        if (g_zipStack[g_zipDepth].z != nullptr)
-            ZipClose(g_zipStack[g_zipDepth].z);
-        g_zipStack[g_zipDepth].z = nullptr;
-        g_zipStack[g_zipDepth].path[0] = L'\0';
-        g_zipStack[g_zipDepth].sel = 0;
-    }
-}
-
 static void ZipFree(void)
 {
     // Worker may be inside mz_zip_reader_extract_to_mem on g_pZip — never
@@ -27112,9 +28105,18 @@ static void ZipFree(void)
         g_bZipReturn = false;
         return;
     }
-    // 12.27: one path closes the open archive AND the nested stack
-    // (deferred free used to leak g_zipStack entries).
-    ZipCloseAllArcs();
+    if (g_pZip != nullptr)
+    {
+        ZipClose(g_pZip);
+        g_pZip = nullptr;
+    }
+    while (g_zipDepth > 0)
+    {
+        --g_zipDepth;
+        if (g_zipStack[g_zipDepth].z != nullptr)
+            ZipClose(g_zipStack[g_zipDepth].z);
+        g_zipStack[g_zipDepth].z = nullptr;
+    }
     g_szZipPath[0] = L'\0';
     g_iZipSel = 0;
     g_bZipMode = false;
@@ -27348,7 +28350,7 @@ static unsigned __stdcall ZipExtractThreadProc(void* p)
             // Skip the view detection when a cancel is already in: the UI
             // discards the job either way.
             if (InterlockedCompareExchange(&g_bZipExtractCancel, 0, 0) == 0)
-                pJob->iDetected = DetectDefaultView(pJob->pBytes, pJob->cb);
+                pJob->iDetected = DetectDefaultView(pJob->pBytes, pJob->cb, pJob->szDisplay);
         }
     }
 
@@ -27366,10 +28368,12 @@ static unsigned __stdcall ZipExtractThreadProc(void* p)
     InterlockedExchange(&g_bZipExtractCancel, 0);
     if (InterlockedCompareExchange(&g_bZipFreePending, 0, 0) != 0)
     {
-        // Window gone / post failed: finish the deferred ZipFree on this
-        // thread (handles only — no UI). 12.27: also close the nested stack.
         InterlockedExchange(&g_bZipFreePending, 0);
-        ZipCloseAllArcs();
+        if (g_pZip != nullptr)
+        {
+            ZipClose(g_pZip);
+            g_pZip = nullptr;
+        }
         g_szZipPath[0] = L'\0';
         g_iZipSel = 0;
         g_bZipMode = false;
@@ -27508,10 +28512,17 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
     if (bFreePending)
     {
         // Someone asked to tear down the archive while we extracted.
-        // g_pZipJob is already cleared above, so ZipFree finishes the full
-        // close (open arc + nested stack; snap emptied when free was requested).
+        g_bZipOpenAsFile = false;
         delete pJob;
-        ZipFree();
+        if (g_pZip != nullptr)
+        {
+            ZipClose(g_pZip);
+            g_pZip = nullptr;
+        }
+        g_szZipPath[0] = L'\0';
+        g_iZipSel = 0;
+        g_bZipMode = false;
+        g_bZipReturn = false;
         return;
     }
 
@@ -27634,7 +28645,7 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
         }
     }
 
-    if (iView != VIEW_HEX)
+    if (iView != VIEW_HEX && iView != VIEW_IMAGE)
         g_iLastTextView = iView;
     else if (pFileBytes != nullptr && cbFile > 0)
         g_iLastTextView = DetectTextView(pFileBytes, cbFile);
@@ -27643,7 +28654,8 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
 
     // 10.07: .csv / .dbf / … inside ZIP or .csv.gz → table mode by member name.
     // 10.10: F3 skips auto-table — shows the member as plain text or hex by type.
-    if (!bOpenAsFile)
+    // 13.00: images never become a CSV table.
+    if (!bOpenAsFile && iView != VIEW_IMAGE)
     {
         const int kind = CsvExtKindAny(g_szCurrentFile);
         if (kind != 0)

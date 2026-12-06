@@ -465,6 +465,7 @@ BEGIN
         BEGIN
             MENUITEM "&Text",                               ID_VIEW_MODE_TEXT
             MENUITEM "&Hexadecimal",                        ID_VIEW_HEX
+            MENUITEM "&Image",                              ID_VIEW_IMAGE
             MENUITEM "&CSV / TSV Table",                     ID_VIEW_CSV
         END
         POPUP "CS&V Columns"

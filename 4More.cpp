@@ -1,5 +1,48 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
+   Build 13.09 (Image: reuse src DC, simplify SetActive):
+   - PERF: ImageBindSrcDc reuses the source HDC across image loads (no
+     DeleteDC/CreateCompatibleDC per file on x86/x64/ARM).
+   - PERF: ImageFreeDib deselects the DIB but keeps the source DC; ImageFree
+     still tears everything down when leaving Image mode.
+   - SIMP: ImageSetActive no longer duplicates free-of-previous-DIB (callers
+     always ImageFreeDib first).
+   - Version identity: APP_VERSION / manifest / README → 13.09.
+
+   Build 13.08 (General load / first-paint):
+   - PERF: TV_SetText clears without a scroll-range pass; TV_SyncState does
+     the single range update (was twice per delivery).
+   - PERF: ApplyLoadResult defers title bar, tab strip and MRU until AFTER
+     the first content paint — frame appears sooner.
+   - SIMP: duplicate ReleaseViewContent forward removed.
+   - Keeps 13.07 image first-paint path + ID_IMG_* in resource.h.
+   - Version identity: APP_VERSION / manifest / README → 13.08.
+
+   Build 13.07 (Image: faster first pixels):
+   - PERF: first interactive paint draws straight to the window DC (no
+     present-buffer alloc) — COLORONCOLOR StretchBlt only; buffer is built
+     on the HALFTONE settle pass.
+   - PERF: ImagePresent skips ReleaseViewContent when the view is already empty
+     (re-open / image-to-image does not tear down nothing).
+   - Version identity: APP_VERSION / manifest / README → 13.07.
+
+   Build 13.05 (Image load / first-paint speed):
+   - PERF: process-lifetime WIC factory cache (skip CoCreate per open).
+   - PERF: ImagePresent marks interactive + UpdateWindow so the first frame
+     uses COLORONCOLOR and paints before the message loop idles.
+   - PERF: ImageAdoptBGRA frees only the previous DIB (keeps present buffer)
+     so a second image in the same window skips buffer reallocation.
+   - SIMP: no second LayoutEdit after ImagePresent in ApplyLoadResult.
+   - Version identity: APP_VERSION / manifest / README → 13.05.
+
+   Build 13.04 (Image status bar: format / size / decoded bytes):
+   - UI: Image mode status shows Format | W×H | bpp | zoom on part 0, and
+     decoded (uncompressed) size + file size on part 1 — no Line/Column/%.
+   - ADD: container format from WIC (PNG/JPEG/GIF/BMP/TIFF/ICO/WebP/HEIF/JXR)
+     with magic-byte fallback; stored on ImageState.
+   - FIX: status cache tracks zoom so wheel/key zoom refreshes the bar.
+   - Version identity: APP_VERSION / manifest / README → 13.04.
+
    Build 13.03 (Image audit: pan bug, dead status, simplify/PERF):
    - FIX: Image pan was dead when pState was null (ReleaseViewContent leaves
      an empty TextView) — WM_MOUSEMOVE returned before the drag branch.
@@ -2215,7 +2258,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"13.03"
+#define APP_VERSION L"13.09"
 
 // Posted by the load worker when the job is done; lParam = LoadJob* that the
 // UI thread adopts (and frees). WM_APP keeps it clear of system messages.
@@ -3159,6 +3202,7 @@ struct LoadJob
     int    imgCx = 0;
     int    imgCy = 0;
     int    imgBpp = 0;
+    WCHAR  imgFmt[12] = {};
 
     // The single exit door for every failure path: a cancelled load, a job
     // freed without ApplyLoadResult ever running, an exception during the
@@ -3306,9 +3350,10 @@ enum { kImgMaxPixels = 64 * 1024 * 1024 };   // 64 Mpx ≈ 256 MB @ 32bpp
 
 struct ImageState
 {
-    HBITMAP hbm;        // top-down 32bpp DIB section
+    HBITMAP hbm;        // top-down 32bpp BGRA DIB section
     int     cx, cy;
     int     bppSrc;     // source frame depth (status bar)
+    WCHAR   szFmt[12];  // container format label (PNG, JPEG, ...)
     double  zoom;       // 1.0 = 100 %
     int     panX, panY; // image origin in client pixels
     bool    bDrag;
@@ -3331,20 +3376,42 @@ static bool g_imgHaveWebP = false;
 static bool g_imgHaveHeif = false;
 static bool g_imgCodecsProbed = false;
 
-static void ImageFree(void)
+// Drop the source DIB. Keeps the source DC (reselected on next bind) and the
+// present buffer so the next image avoids CreateCompatibleDC / full-screen alloc.
+static void ImageFreeDib(void)
 {
-    if (g_imgHdcSrc != nullptr)
+    if (g_imgHdcSrc != nullptr && g_imgHdcSrcOld != nullptr)
     {
-        if (g_imgHdcSrcOld != nullptr)
-            SelectObject(g_imgHdcSrc, g_imgHdcSrcOld);
+        SelectObject(g_imgHdcSrc, g_imgHdcSrcOld);
         g_imgHdcSrcOld = nullptr;
-        DeleteDC(g_imgHdcSrc);
-        g_imgHdcSrc = nullptr;
     }
     if (g_img.hbm != nullptr)
     {
         DeleteObject(g_img.hbm);
         g_img.hbm = nullptr;
+    }
+    g_img.cx = g_img.cy = 0;
+    g_img.bppSrc = 0;
+    g_img.szFmt[0] = 0;
+    g_img.zoom = 1.0;
+    g_img.panX = g_img.panY = 0;
+    g_img.bDrag = false;
+    g_img.dragX = g_img.dragY = g_img.pan0X = g_img.pan0Y = 0;
+    g_img.active = false;
+    g_imgInteractive = false;
+    if (hEdit != nullptr)
+        KillTimer(hEdit, IDT_IMG_HQ);
+}
+
+// Full teardown when leaving Image (DIB + source DC + present buffer).
+static void ImageFree(void)
+{
+    ImageFreeDib();
+    if (g_imgHdcSrc != nullptr)
+    {
+        DeleteDC(g_imgHdcSrc);
+        g_imgHdcSrc = nullptr;
+        g_imgHdcSrcOld = nullptr;
     }
     if (s_hdcImgBuf != nullptr)
     {
@@ -3360,25 +3427,26 @@ static void ImageFree(void)
         s_hbmImgBuf = nullptr;
         s_cxImgBuf = s_cyImgBuf = 0;
     }
-    g_img.cx = g_img.cy = 0;
-    g_img.bppSrc = 0;
-    g_img.zoom = 1.0;
-    g_img.panX = g_img.panY = 0;
-    g_img.bDrag = false;
-    g_img.dragX = g_img.dragY = g_img.pan0X = g_img.pan0Y = 0;
-    g_img.active = false;
-    g_imgInteractive = false;
-    if (hEdit != nullptr)
-        KillTimer(hEdit, IDT_IMG_HQ);
-    // present buffer already dropped above — leaving Image frees the
-    // grow-only off-screen bitmap so a large monitor does not keep it.
 }
+
+// Process-lifetime WIC factory (CoCreate once). AddRef on every hand-out so
+// existing ImageReleaseWic(fac) call sites stay correct.
+static IWICImagingFactory* g_imgFactory = nullptr;
 
 static bool ImageFactoryCreate(IWICImagingFactory** pp)
 {
     *pp = nullptr;
-    return SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
-        CLSCTX_INPROC_SERVER, IID_PPV_ARGS(pp))) && *pp != nullptr;
+    if (g_imgFactory == nullptr)
+    {
+        IWICImagingFactory* f = nullptr;
+        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+                CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f))) || f == nullptr)
+            return false;
+        g_imgFactory = f;   // keeps the one permanent ref
+    }
+    g_imgFactory->AddRef();
+    *pp = g_imgFactory;
+    return true;
 }
 
 static void ImageProbeOptionalCodecs(void)
@@ -3467,16 +3535,58 @@ static int ImageBppFromFormat(const WICPixelFormatGUID& fmt)
     return 32;
 }
 
+// Magic-byte format guess (no COM). Returns a stable short label.
+static const WCHAR* ImageGuessFormat(const BYTE* p, DWORD cb)
+{
+    if (p == nullptr || cb < 4) return L"Image";
+    if (p[0] == 0x89 && p[1] == 0x50 && p[2] == 0x4E && p[3] == 0x47) return L"PNG";
+    if (p[0] == 0xFF && p[1] == 0xD8 && p[2] == 0xFF) return L"JPEG";
+    if (cb >= 6 && p[0] == 'G' && p[1] == 'I' && p[2] == 'F') return L"GIF";
+    if (p[0] == 'B' && p[1] == 'M') return L"BMP";
+    if ((p[0] == 'I' && p[1] == 'I' && p[2] == 0x2A && p[3] == 0x00)
+     || (p[0] == 'M' && p[1] == 'M' && p[2] == 0x00 && p[3] == 0x2A)) return L"TIFF";
+    if (p[0] == 0x00 && p[1] == 0x00 && (p[2] == 0x01 || p[2] == 0x02) && p[3] == 0x00)
+        return (p[2] == 0x01) ? L"ICO" : L"CUR";
+    if (p[0] == 0x49 && p[1] == 0x49 && p[2] == 0xBC) return L"JXR";
+    if (cb >= 12 && p[0] == 'R' && p[1] == 'I' && p[2] == 'F' && p[3] == 'F'
+        && p[8] == 'W' && p[9] == 'E' && p[10] == 'B' && p[11] == 'P') return L"WebP";
+    if (cb >= 12 && p[4] == 'f' && p[5] == 't' && p[6] == 'y' && p[7] == 'p') return L"HEIF";
+    return L"Image";
+}
+
+// Map a WIC container GUID to the same short labels used by ImageGuessFormat.
+static const WCHAR* ImageFormatFromGuid(const GUID& g)
+{
+    if (IsEqualGUID(g, GUID_ContainerFormatPng))  return L"PNG";
+    if (IsEqualGUID(g, GUID_ContainerFormatJpeg)) return L"JPEG";
+    if (IsEqualGUID(g, GUID_ContainerFormatGif))  return L"GIF";
+    if (IsEqualGUID(g, GUID_ContainerFormatBmp))  return L"BMP";
+    if (IsEqualGUID(g, GUID_ContainerFormatTiff)) return L"TIFF";
+    if (IsEqualGUID(g, GUID_ContainerFormatIco))  return L"ICO";
+    if (IsEqualGUID(g, GUID_ContainerFormatWmp))  return L"JXR";
+    static const GUID kWebP =
+    { 0xE094166E, 0x6B4D, 0x4EF8, { 0x8A, 0x81, 0xA7, 0x66, 0xAE, 0xB1, 0xAC, 0xC7 } };
+    static const GUID kHeif =
+    { 0xE1E62521, 0x6787, 0x405B, { 0xA3, 0x39, 0x50, 0x07, 0x15, 0xB5, 0x77, 0x3E } };
+    if (IsEqualGUID(g, kWebP)) return L"WebP";
+    if (IsEqualGUID(g, kHeif)) return L"HEIF";
+    return nullptr;
+}
+
 // Shared WIC open → format converter to 32bpp BGRA. Caller releases all outs.
+// Optional pszFmt/cchFmt receives a short container label (magic, refined by WIC).
 static bool ImageOpenConverter(const BYTE* p, DWORD cb,
     IWICImagingFactory** ppFactory, IWICStream** ppStream,
     IWICBitmapDecoder** ppDecoder, IWICBitmapFrameDecode** ppFrame,
-    IWICFormatConverter** ppConv, UINT* pW, UINT* pH, int* pBpp)
+    IWICFormatConverter** ppConv, UINT* pW, UINT* pH, int* pBpp,
+    WCHAR* pszFmt = nullptr, int cchFmt = 0)
 {
     *ppFactory = nullptr; *ppStream = nullptr; *ppDecoder = nullptr;
     *ppFrame = nullptr; *ppConv = nullptr;
     *pW = *pH = 0;
     if (pBpp) *pBpp = 32;
+    if (pszFmt && cchFmt > 0)
+        lstrcpynW(pszFmt, ImageGuessFormat(p, cb), cchFmt);
     if (p == nullptr || cb == 0) return false;
     if (!ImageFactoryCreate(ppFactory)) return false;
 
@@ -3487,6 +3597,16 @@ static bool ImageOpenConverter(const BYTE* p, DWORD cb,
     hr = (*ppFactory)->CreateDecoderFromStream(*ppStream, nullptr,
         WICDecodeMetadataCacheOnDemand, ppDecoder);
     if (FAILED(hr) || !*ppDecoder) return false;
+    if (pszFmt && cchFmt > 0)
+    {
+        GUID cg = {};
+        if (SUCCEEDED((*ppDecoder)->GetContainerFormat(&cg)))
+        {
+            const WCHAR* label = ImageFormatFromGuid(cg);
+            if (label != nullptr)
+                lstrcpynW(pszFmt, label, cchFmt);
+        }
+    }
     hr = (*ppDecoder)->GetFrame(0, ppFrame);
     if (FAILED(hr) || !*ppFrame) return false;
     hr = (*ppFrame)->GetSize(pW, pH);
@@ -3517,36 +3637,31 @@ static void ImageReleaseWic(IWICFormatConverter* c, IWICBitmapFrameDecode* f,
 }
 
 // Bind g_img.hbm into the cached source DC (call after hbm is set).
+// Reuses the DC across loads — only creates it once until ImageFree.
 static void ImageBindSrcDc(void)
 {
-    if (g_imgHdcSrc != nullptr)
+    if (g_img.hbm == nullptr)
+        return;
+    if (g_imgHdcSrc == nullptr)
     {
-        if (g_imgHdcSrcOld != nullptr)
-            SelectObject(g_imgHdcSrc, g_imgHdcSrcOld);
+        g_imgHdcSrc = CreateCompatibleDC(nullptr);
         g_imgHdcSrcOld = nullptr;
-        DeleteDC(g_imgHdcSrc);
-        g_imgHdcSrc = nullptr;
-    }
-    g_imgHdcSrc = CreateCompatibleDC(nullptr);
-    g_imgHdcSrcOld = nullptr;
-    if (g_imgHdcSrc != nullptr && g_img.hbm != nullptr)
+        if (g_imgHdcSrc == nullptr)
+            return;
         g_imgHdcSrcOld = SelectObject(g_imgHdcSrc, g_img.hbm);
+        return;
+    }
+    // DC lives on: just select the new DIB (deselect was done in ImageFreeDib).
+    if (g_imgHdcSrcOld == nullptr)
+        g_imgHdcSrcOld = SelectObject(g_imgHdcSrc, g_img.hbm);
+    else
+        SelectObject(g_imgHdcSrc, g_img.hbm);
 }
 
 // Activate a ready DIB as the current image (does not Fit/present — callers do).
+// Caller must have ImageFreeDib()'d any previous image.
 static void ImageSetActive(HBITMAP hbm, int cx, int cy, int bppSrc)
 {
-    // Safe if callers skipped ImageFree: drop any previous DIB first.
-    if (g_img.hbm != nullptr && g_img.hbm != hbm)
-    {
-        if (g_imgHdcSrc != nullptr && g_imgHdcSrcOld != nullptr)
-        {
-            SelectObject(g_imgHdcSrc, g_imgHdcSrcOld);
-            g_imgHdcSrcOld = nullptr;
-        }
-        DeleteObject(g_img.hbm);
-        g_img.hbm = nullptr;
-    }
     g_img.hbm = hbm;
     g_img.cx = cx;
     g_img.cy = cy;
@@ -3559,12 +3674,15 @@ static void ImageSetActive(HBITMAP hbm, int cx, int cy, int bppSrc)
 }
 
 static void ImageFitToWindow(void);   // defined below; used by ImagePresent
+static void ImageMarkInteractive(HWND hWnd);  // defined below; first-paint COLORONCOLOR
 
-// UI present: drop text, fit, hide scrollbars, arrow cursor, invalidate.
+// UI present: drop text, fit, hide scrollbars, hand cursor, first paint now.
 static void ImagePresent(void)
 {
-    ReleaseViewContent();
-    // 13.01/13.02: drop text/hex gutter+ruler reservation before measuring client
+    // Re-open / image-to-image: nothing to free — skip the text teardown.
+    if (g_tv.cch > 0 || g_pViewText != nullptr)
+        ReleaseViewContent();
+    // Drop text/hex gutter+ruler reservation before measuring client.
     LayoutEdit();
     ImageFitToWindow();
     if (hEdit != nullptr)
@@ -3572,13 +3690,19 @@ static void ImagePresent(void)
         ShowScrollBar(hEdit, SB_BOTH, FALSE);
         static HCURSOR s_hcurHand = LoadCursor(nullptr, IDC_HAND);
         SetClassLongPtrW(hEdit, GCLP_HCURSOR, (LONG_PTR)s_hcurHand);
+        // First frame uses COLORONCOLOR (fast); timer settles to HALFTONE.
+        ImageMarkInteractive(hEdit);
         InvalidateRect(hEdit, nullptr, FALSE);
+        // Paint before the message loop idles — perceived load latency drops.
+        UpdateWindow(hEdit);
     }
 }
 
 // Worker-safe: WIC → BGRA heap. Caller delete[] *ppBGRA.
+// Optional pszFmt/cchFmt: short container label for the status bar.
 static bool ImageDecodeBGRA(const BYTE* p, DWORD cb,
-    BYTE** ppBGRA, int* pCx, int* pCy, int* pBpp)
+    BYTE** ppBGRA, int* pCx, int* pCy, int* pBpp,
+    WCHAR* pszFmt = nullptr, int cchFmt = 0)
 {
     *ppBGRA = nullptr;
     *pCx = *pCy = 0;
@@ -3591,7 +3715,7 @@ static bool ImageDecodeBGRA(const BYTE* p, DWORD cb,
     IWICFormatConverter* conv = nullptr;
     UINT w = 0, h = 0;
     int bpp = 32;
-    if (!ImageOpenConverter(p, cb, &fac, &stream, &dec, &frame, &conv, &w, &h, &bpp))
+    if (!ImageOpenConverter(p, cb, &fac, &stream, &dec, &frame, &conv, &w, &h, &bpp, pszFmt, cchFmt))
     {
         ImageReleaseWic(conv, frame, dec, stream, fac);
         return false;
@@ -3617,9 +3741,10 @@ static bool ImageDecodeBGRA(const BYTE* p, DWORD cb,
 }
 
 // UI: adopt worker BGRA into a DIB. Always consumes pBGRA (delete[]).
-static bool ImageAdoptBGRA(BYTE* pBGRA, int cx, int cy, int bppSrc)
+static bool ImageAdoptBGRA(BYTE* pBGRA, int cx, int cy, int bppSrc, const WCHAR* pszFmt = nullptr)
 {
-    ImageFree();
+    // Keep the present buffer: same window size → first paint skips realloc.
+    ImageFreeDib();
     if (pBGRA == nullptr || cx <= 0 || cy <= 0)
     {
         delete[] pBGRA;
@@ -3643,13 +3768,14 @@ static bool ImageAdoptBGRA(BYTE* pBGRA, int cx, int cy, int bppSrc)
     memcpy(bits, pBGRA, (size_t)cx * (size_t)cy * 4u);
     delete[] pBGRA;
     ImageSetActive(hbm, cx, cy, bppSrc);
+    lstrcpynW(g_img.szFmt, (pszFmt && pszFmt[0]) ? pszFmt : L"Image", (int)_countof(g_img.szFmt));
     return true;
 }
 
 // UI: WIC → DIB directly (no intermediate BGRA heap).
 static bool ImageLoadFromMemory(const BYTE* p, DWORD cb)
 {
-    ImageFree();
+    ImageFreeDib();
     IWICImagingFactory* fac = nullptr;
     IWICStream* stream = nullptr;
     IWICBitmapDecoder* dec = nullptr;
@@ -3657,7 +3783,8 @@ static bool ImageLoadFromMemory(const BYTE* p, DWORD cb)
     IWICFormatConverter* conv = nullptr;
     UINT w = 0, h = 0;
     int bpp = 32;
-    if (!ImageOpenConverter(p, cb, &fac, &stream, &dec, &frame, &conv, &w, &h, &bpp))
+    WCHAR szFmt[12] = {};
+    if (!ImageOpenConverter(p, cb, &fac, &stream, &dec, &frame, &conv, &w, &h, &bpp, szFmt, (int)_countof(szFmt)))
     {
         ImageReleaseWic(conv, frame, dec, stream, fac);
         return false;
@@ -3678,6 +3805,7 @@ static bool ImageLoadFromMemory(const BYTE* p, DWORD cb)
         if (SUCCEEDED(conv->CopyPixels(nullptr, stride, stride * h, (BYTE*)bits)))
         {
             ImageSetActive(hbm, (int)w, (int)h, bpp);
+            lstrcpynW(g_img.szFmt, szFmt[0] ? szFmt : L"Image", (int)_countof(g_img.szFmt));
             ok = true;
         }
         else
@@ -3764,8 +3892,9 @@ static void ImageZoomAt(int cx, int cy, double factor)
 }
 
 // Double-buffered present. COLORONCOLOR while interactive; HALFTONE when still;
-// BitBlt at 1:1. Present buffer grows with the client and may shrink when the
-// window is much smaller (avoids holding a 4K buffer after a downsize).
+// BitBlt at 1:1. The FIRST interactive frame paints straight to the window DC
+// (no present-buffer alloc) so pixels appear sooner; the buffer is created on
+// the settle pass / later paints. Buffer may shrink after a large downsize.
 static void ImagePaint(HWND hWnd, HDC hdc, const RECT* prcPaint)
 {
     RECT rc;
@@ -3773,7 +3902,10 @@ static void ImagePaint(HWND hWnd, HDC hdc, const RECT* prcPaint)
     if (rc.right <= 0 || rc.bottom <= 0)
         return;
 
-    const bool bNeedGrow = (s_hbmImgBuf == nullptr || s_cxImgBuf < rc.right || s_cyImgBuf < rc.bottom);
+    // Defer present-buffer creation while the first interactive frame runs.
+    const bool bDirectFirst = (g_imgInteractive && s_hbmImgBuf == nullptr);
+    const bool bNeedGrow = (!bDirectFirst &&
+        (s_hbmImgBuf == nullptr || s_cxImgBuf < rc.right || s_cyImgBuf < rc.bottom));
     const bool bNeedShrink = (s_hbmImgBuf != nullptr && !g_imgInteractive && !g_img.bDrag
         && s_cxImgBuf > rc.right * 2 && s_cyImgBuf > rc.bottom * 2);
     if (bNeedGrow || bNeedShrink)
@@ -5259,7 +5391,6 @@ void PaintRuler(HDC hdc, RECT rcRuler);   // V4: column ruler (starts at rcRuler
 void PaintHexRuler(HDC hdc, RECT rcRuler, int xOrigin);   // 5.9.6: byte-position header over the hex dump
 void EnsureEditControlType(void);               // 5.2: creates the view control when it does not exist yet (7.03: absorbs RecreateEditControl)
 void ReapSearchThread(void);                    // 5.2: close a finished Find Bytes worker and re-open the gate
-void ReleaseViewContent(void);                  // 5.2: TV_ClearText + free g_pViewText (one helper, four call sites)
 // 9.09: the tail timer (WM_TIMER inside WndProc) re-bases the watcher after an
 // in-place TailAppend; the definition sits below with the rest of the watcher.
 static void WatchResetBaseline(void);
@@ -5274,7 +5405,7 @@ static bool TV_BuildLineIndex(const WCHAR* RESTRICT pText, int cch, int** RESTRI
 static int  TV_ScanTabsCore(const WCHAR* RESTRICT pText, int cch, const int* RESTRICT pLineStarts, int cLines, int iMaxLineChars, int* RESTRICT piMaxVisCols);
 static void TV_UpdateScrollRanges(void);        // 5.7: the SB_VERT/SB_HORZ ranges of the control (one place)
 static int  TV_HitTest(TextViewState* pState, int x, int y);   // 5.7: char under a point (wrap-aware)
-static void TV_ClearText(void);                 // free line index
+static void TV_ClearText(bool bUpdateScroll = true); // free line index; scroll optional
 static void WrapRowsMemoReset(void);            // 10.39: the wrap-row cache dies with the text
 static void TvVisMemoReset(void);               // 11.00: the VisCol memo slots die with the text (tab address reuse)
 static void TV_SyncState(void);                 // copy g_bWrap/g_bGreenbar etc into g_tv
@@ -13979,7 +14110,8 @@ void RunLoadJob(LoadJob* pJob)
             const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             BYTE* bgra = nullptr;
             int cx = 0, cy = 0, bpp = 0;
-            if (ImageDecodeBGRA(pJob->pBytes, pJob->cbFile, &bgra, &cx, &cy, &bpp))
+            if (ImageDecodeBGRA(pJob->pBytes, pJob->cbFile, &bgra, &cx, &cy, &bpp,
+                                pJob->imgFmt, (int)_countof(pJob->imgFmt)))
             {
                 pJob->pImgBGRA = bgra;
                 pJob->imgCx = cx;
@@ -14142,10 +14274,9 @@ void ApplyLoadResult(LoadJob* pJob)
     // 5.2: the /hex /utf8... switch is consumed in RunLoadJob now, so iView
     // always arrives in pJob->iDetected — the old re-decode branch here (and
     // the second handling of g_iForcedView) are gone.
-    if (!pJob->bStdin && !pJob->bOpenFailed && !pJob->bKeepView && pJob->szPath[0] != L'\0')
-    {
-        AddRecentEntry(pJob->szPath);      // 6.05: a mistyped / unreadable path no longer enters the MRU list
-    }
+    // 13.08: MRU / title / tab strip deferred until AFTER first paint below.
+    const bool bDeferChrome = (!pJob->bStdin && !pJob->bOpenFailed && !pJob->bKeepView && pJob->szPath[0] != L'\0');
+    const bool bDeferTitle = (hWndMain != nullptr && !pJob->bOpenFailed && (!pJob->bStdin || pJob->cbFile > 0));
     ClearBookmarks();                        // page-relative line bookmarks die with the old page
     if (!pJob->bKeepView)
     {
@@ -14155,19 +14286,7 @@ void ApplyLoadResult(LoadJob* pJob)
         FilterClear(false);
     }
     EnsureEditControlType();                 // 5.4: only creates the control if it does not exist yet
-    UpdateViewMenu();
-
-    // Title bar: "4More - <full path>" (or "... - STDIN" for a pipe) while
-    // this content is on screen. A failed open shows nothing, so the title
-    // stays plain; a pipe that delivered nothing (no redirection at
-    // startup) is not an open file either.
-    if (hWndMain != nullptr && !pJob->bOpenFailed && (!pJob->bStdin || pJob->cbFile > 0))
-    {
-        WCHAR szFull[MAX_LOADSTRING + MAX_PATH + 8];
-        wnsprintfW(szFull, (int)_countof(szFull), L"%s - %s", szTitle, pJob->bStdin ? L"STDIN" : pJob->szPath);
-        SetWindowTextW(hWndMain, szFull);
-    }
-    TabStripInvalidate();           // 11.00: the active tab's label follows the document
+    UpdateViewMenu();                        // must match iView before user input / fallback paths
 
     WCHAR* pText = pJob->pText;
     pJob->pText = nullptr;
@@ -14226,9 +14345,9 @@ void ApplyLoadResult(LoadJob* pJob)
         {
             BYTE* adopt = pJob->pImgBGRA;
             pJob->pImgBGRA = nullptr;
-            ok = ImageAdoptBGRA(adopt, pJob->imgCx, pJob->imgCy, pJob->imgBpp);
+            ok = ImageAdoptBGRA(adopt, pJob->imgCx, pJob->imgCy, pJob->imgBpp, pJob->imgFmt);
             if (ok)
-                ImagePresent();
+                ImagePresent();   // LayoutEdit + Fit + first paint
         }
         else
         {
@@ -14236,7 +14355,7 @@ void ApplyLoadResult(LoadJob* pJob)
         }
         if (ok)
         {
-            LayoutEdit();
+            // ImagePresent already ran LayoutEdit — no second pass.
             bDelivered = TRUE;
         }
         else
@@ -14266,6 +14385,16 @@ void ApplyLoadResult(LoadJob* pJob)
     // the swap). During the delivery the marquee may freeze for a moment
     // with the UI thread busy; it stays VISIBLE, which is the honest
     // signal while the page is not on screen yet.
+    // 13.08: chrome that does not affect the first frame — after the paint.
+    if (bDeferChrome)
+        AddRecentEntry(pJob->szPath);
+    if (bDeferTitle)
+    {
+        WCHAR szFull[MAX_LOADSTRING + MAX_PATH + 8];
+        wnsprintfW(szFull, (int)_countof(szFull), L"%s - %s", szTitle, pJob->bStdin ? L"STDIN" : pJob->szPath);
+        SetWindowTextW(hWndMain, szFull);
+    }
+    TabStripInvalidate();           // 11.00: the active tab's label follows the document
     HideLoadProgress();
     KillTimer(hWndMain, IDT_LOADPROG);      // 3.14: the poll dies with the bar (it also self-retires between fires)
 
@@ -15828,7 +15957,7 @@ HWND CreateTextView(HWND hWndParent)
     return hWnd;
 }
 
-static void TV_ClearText(void)
+static void TV_ClearText(bool bUpdateScroll)
 {
     if (g_tv.pLineStarts != nullptr) { delete[] g_tv.pLineStarts; g_tv.pLineStarts = nullptr; }
     g_tv.pText = nullptr;   // V5: null to avoid dangling pointer (buffer owned by g_pViewText)
@@ -15846,14 +15975,9 @@ static void TV_ClearText(void)
                            // allocator can hand the same address to another tab's document)
     g_tv.iMaxLineChars = 0;   // 5.2: horizontal range dies with the text
     g_tv.bTabs = false; g_tv.iMaxVisCols = 0;   // 6.08
-    // 5.9.8: the SCROLLBAR RANGES die with the text too. TV_ClearText used
-    // to leave the previous file's SB_VERT/SB_HORZ ranges in place until the
-    // next delivery with content: after ResetViewer (a failed open) or an
-    // empty file the bars kept the OLD file's range and the thumb dragged
-    // through a view that has nothing to show (TV_ScrollRows clamped every
-    // step back to 0, so it was harmless but the bar lied). One guarded
-    // call (it early-outs with no window) and both bars answer 0 again.
-    TV_UpdateScrollRanges();
+    // 13.08: skip when TV_SetText will TV_SyncState (one range update, not two).
+    if (bUpdateScroll)
+        TV_UpdateScrollRanges();
 }
 
 // 5.6: index builder split out of TV_SetText so the load WORKER can run it
@@ -16473,7 +16597,7 @@ static void TV_SetText(WCHAR* pText, int cch, int* pLineStarts, int cLines, int 
         FreeViewText(g_pViewText);
     }
     g_pViewText = pText;
-    TV_ClearText();
+    TV_ClearText(false);           // 13.08: ranges refreshed once in TV_SyncState below
     g_tv.pText = pText;
     g_tv.cch = cch;
     if (pText == nullptr || cch <= 0) { delete[] pLineStarts; return; }   // adopt-or-free
@@ -22597,6 +22721,7 @@ void UpdateStatusBar(bool bForce)
     static UINT s_uAnsiCPShown = 0;                  // 9.09: the ANSI/OEM label text also depends on the chosen code page
     static ULONGLONG s_qwBaseShown = (ULONGLONG)-1;  // 9.09 (2nd pass): part 1 renders the percent + the hex offset,
     static DWORD s_cbShownPage = (DWORD)-1;          //       both keyed on the PAGE window, not just the file size
+    static int s_iImgZoomShown = -1;                // 13.04: Image status includes zoom %
     if (hStatusBar == nullptr || hEdit == nullptr)
     {
         return;
@@ -22604,9 +22729,11 @@ void UpdateStatusBar(bool bForce)
     bool bLoading = (g_pJob != nullptr);
     DWORD dwSelStart = 0, dwSelEnd = 0;
     EditGetSel(dwSelStart, dwSelEnd);   // V5: works for custom control and EDIT
+    const int iImgZoom = (iView == VIEW_IMAGE && g_img.active)
+        ? (int)(g_img.zoom * 100.0 + 0.5) : -1;
     if (!bForce && !s_bFlash && dwSelEnd == s_dwCaret && dwSelStart == s_dwSelStartShown && g_cbFileTotal == s_cbTotal &&
         bLoading == s_bLoading && iView == s_iViewShown && g_bCsvMode == s_bCsvShown && g_uAnsiCP == s_uAnsiCPShown &&
-        g_qwBase == s_qwBaseShown && cbFile == s_cbShownPage)
+        g_qwBase == s_qwBaseShown && cbFile == s_cbShownPage && iImgZoom == s_iImgZoomShown)
     {
         return;                                 // nothing that feeds the bar has changed
     }
@@ -22619,6 +22746,7 @@ void UpdateStatusBar(bool bForce)
     s_uAnsiCPShown = g_uAnsiCP;
     s_qwBaseShown = g_qwBase;
     s_cbShownPage = cbFile;
+    s_iImgZoomShown = iImgZoom;
     s_bFlash = false;                               // whatever we write now replaces the flash note
 
     if (bLoading)
@@ -22672,17 +22800,23 @@ void UpdateStatusBar(bool bForce)
         SendMessage(hStatusBar, SB_SETTEXT, 1, (LPARAM)szSize);
         return;
     }
-    // 13.01: Image mode — no caret/line; part 0 shows dimensions + zoom.
+    // 13.04: Image mode — format, geometry, bpp, zoom, decoded size, file size.
+    // No Line/Column/percent: those belong to text/hex views only.
     if (iView == VIEW_IMAGE && g_img.active)
     {
-        WCHAR szPos[160], szDim[64], szZoom[24];
-        wsprintfW(szDim, L"%d × %d", g_img.cx, g_img.cy);
+        WCHAR szPos[200], szZoom[24];
+        const WCHAR* pszFmt = (g_img.szFmt[0] != 0) ? g_img.szFmt : L"Image";
         wsprintfW(szZoom, L"%d%%", (int)(g_img.zoom * 100.0 + 0.5));
-        wsprintfW(szPos, L"%s  |  %s  |  %d bpp", szDim, szZoom, g_img.bppSrc);
+        // Part 0: PNG | 1920 × 1080 | 24 bpp | 75%
+        wsprintfW(szPos, L"%s  |  %d × %d  |  %d bpp  |  %s",
+            pszFmt, g_img.cx, g_img.cy, g_img.bppSrc, szZoom);
         SendMessage(hStatusBar, SB_SETTEXT, 0, (LPARAM)szPos);
-        WCHAR szNum[40], szSize[120];
-        FormatU64Locale(szNum, _countof(szNum), g_cbFileTotal);
-        wsprintfW(szSize, L"Image  |  %s%s", szNum, (g_cbFileTotal == 1) ? L" byte" : L" bytes");
+        // Part 1: decoded (BGRA DIB) size + on-disk file size
+        const ULONGLONG cbDecoded = (ULONGLONG)g_img.cx * (ULONGLONG)g_img.cy * 4ull;
+        WCHAR szDec[48], szFile[48], szSize[140];
+        FmtBytesHuman(szDec, (int)_countof(szDec), cbDecoded);
+        FmtBytesHuman(szFile, (int)_countof(szFile), g_cbFileTotal);
+        wsprintfW(szSize, L"Decoded %s  |  File %s", szDec, szFile);
         SendMessage(hStatusBar, SB_SETTEXT, 1, (LPARAM)szSize);
         return;
     }

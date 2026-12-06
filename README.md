@@ -1,6 +1,6 @@
 # 4More
 
-**The lightweight, high-speed, read-only file viewer for Windows.** (v13.03)
+**The lightweight, high-speed, read-only file viewer for Windows.** (v13.09)
 
 Open any file — from a 100-byte note to a multi-hundred-gigabyte log — instantly, with almost no memory, zero freezes, and zero dependencies.  
 4More is a pure Win32 viewer: one small executable, no MFC, no .NET, no runtime redistributables. It shows text in every common encoding and classic hexadecimal dumps, keeps memory strictly bounded, and never blocks the UI while reading.
@@ -21,6 +21,39 @@ dir | 4More               view a command’s output (stdin)
 ```
 
 ---
+
+## What's new in 13.09
+
+- **Image source DC reuse.** `ImageBindSrcDc` keeps the GDI source DC across image loads; `ImageFreeDib` only deselects the old DIB. Full teardown still happens in `ImageFree` when leaving Image mode.
+- **Simpler SetActive.** No duplicate free-of-previous-DIB (callers already `ImageFreeDib`).
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 13.09.
+
+## What's new in 13.08
+
+- **Faster general first paint.** `TV_SetText` skips scroll-range update during clear; `TV_SyncState` does it once.
+- **Chrome after content.** Title bar, tab strip and MRU update run after the first content paint.
+- **Cleanup.** Duplicate `ReleaseViewContent` forward removed. `resource.h` includes `ID_IMG_FIT` / `ID_IMG_100`.
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 13.08.
+
+## What's new in 13.07
+
+- **Faster first image pixels.** The first interactive paint draws straight to the window (no full-screen present-buffer allocation); the buffer is built on the HALFTONE settle pass.
+- **Cheaper re-present.** `ImagePresent` skips `ReleaseViewContent` when the view is already empty (image-to-image / re-open).
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 13.07.
+
+## What's new in 13.05
+
+- **Faster image open / first paint.** Process-lifetime WIC factory (no `CoCreate` per file). First frame uses `COLORONCOLOR` and `UpdateWindow` so the image appears before the UI goes idle; a short timer then switches to `HALFTONE`.
+- **Cheaper re-open.** Adopting a new image keeps the present buffer when the window size is unchanged (no full-screen bitmap realloc on every file).
+- **Less layout work.** `ApplyLoadResult` no longer runs a second `LayoutEdit` after `ImagePresent`.
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 13.05.
+
+## What's new in 13.04
+
+- **Image status bar.** Part 0: `Format | W × H | bpp | zoom%` (e.g. `PNG | 1920 × 1080 | 24 bpp | 75%`). Part 1: decoded (uncompressed BGRA) size + file size. No Line/Column/percent in Image mode.
+- **Format detection.** WIC container GUID (PNG/JPEG/GIF/BMP/TIFF/ICO/WebP/HEIF/JXR) with magic-byte fallback; stored on `ImageState` and shown in the bar.
+- **Zoom refresh.** Status cache tracks zoom so wheel/key zoom updates the bar without a forced rewrite of unrelated parts.
+- **Version identity.** `APP_VERSION`, the embedded manifest and the README all report 13.04.
 
 ## What's new in 13.03
 

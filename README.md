@@ -1,6 +1,6 @@
 # 4More
 
-**The lightweight, high-speed, read-only file viewer for Windows.** (v13.21)
+**The lightweight, high-speed, read-only file viewer for Windows.** (v13.22)
 
 Open any file — from a 100-byte note to a multi-hundred-gigabyte log — instantly, with almost no memory, zero freezes, and zero dependencies.  
 4More is a pure Win32 viewer: one small executable, no MFC, no .NET, no runtime redistributables. It shows text in every common encoding and classic hexadecimal dumps, keeps memory strictly bounded, and never blocks the UI while reading.
@@ -21,6 +21,12 @@ dir | 4More               view a command’s output (stdin)
 ```
 
 ---
+
+## What's new in 13.22
+
+- **Archives:** long member names are cut on a clean UTF-8 boundary (the cut used to drop one byte too many and could leave invalid UTF-8); an empty last TAR member or an empty `.gz` is extracted instead of reporting "entry data missing"; ZIP reads use a single positioned `ReadFile`; a mislabelled large file is probed with one 512-byte header before it is loaded as TAR.
+- **Image mode:** transparent PNG / GIF / ICO are composited over the theme background (and again when the theme changes) instead of showing their raw RGB; a text file that merely starts with "BM" or "GIF" is no longer mistaken for an image and sent to the hex view (BMP, GIF, ICO, JXR and HEIF signatures are checked in full).
+- **Copy file URI** (view and Lister) now yields a real `file:///` URI: spaces and non-ASCII characters are escaped and UNC paths become `file://server/share/...`.
 
 ## What's new in 13.00
 

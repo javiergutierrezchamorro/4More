@@ -1,9 +1,8 @@
 @ECHO OFF
-COPY /Y Release\4More.exe 4More32.exe
-COPY /Y x64\Release\4More.exe 4More64.exe
-COPY /Y ARM64\Release\4More.exe 4MoreA64.exe
-D:\FICHEROS\UTIL\UPX --ultra-brute --no-lzma --overlay=strip 4More32.exe
-D:\FICHEROS\UTIL\UPX --ultra-brute --no-lzma --overlay=strip 4More64.exe
-D:\FICHEROS\UTIL\UPX --ultra-brute --no-lzma --overlay=strip 4MoreA64.exe
-DEL 4More.zip
-D:\FICHEROS\UTIL\KZIP 4More.zip 4More32.exe 4More64.exe 4MoreA64.exe
+SET U=D:\FICHEROS\UTIL
+COPY /Y Release\4More.exe 4More32.exe >NUL
+COPY /Y x64\Release\4More.exe 4More64.exe >NUL
+COPY /Y ARM64\Release\4More.exe 4MoreA64.exe >NUL
+FOR %%F IN (4More32 4More64 4MoreA64) DO %U%\UPX --ultra-brute --no-lzma --overlay=strip %%F.exe
+IF EXIST 4More.zip DEL 4More.zip
+%U%\KZIP 4More.zip 4More32.exe 4More64.exe 4MoreA64.exe

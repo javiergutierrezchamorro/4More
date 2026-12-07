@@ -1,5 +1,27 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
+   Build 13.22 (audit: archive names, file:// URIs, duplicated context-menu tail):
+   - FIX: 4MoreZip ZipCopyName cut long member names one byte too short (invalid
+     UTF-8 when a multi-byte char preceded the cut); empty last TAR member / empty
+     .gz payload no longer fail with "entry data missing".
+   - FIX: Copy file URI / Lister Copy URI built file:///C:/a b/x with raw spaces,
+     non-ASCII and (UNC) four slashes; UrlCreateFromPathW now produces the real URI.
+   - PERF: ZIP file reads use an OVERLAPPED offset (1 syscall, no seek cache); a
+     mislabelled large file is probed with one 512-byte header before TAR loading.
+   - SIMP: Copy path/name/URI, Show in Explorer and Next/Prev file were built and
+     dispatched twice (image menu + text menu): one TV_AppendFileItems/TV_RunFileCmd.
+   - FIX: Image mode took any text that starts with "BM" or "GIF" (a note like
+     "BM25 ...") for a BMP/GIF; the decode failed and the file fell to the hex
+     view. The magic test now checks GIF87a/89a, the BMP reserved words + DIB
+     header size, the ICO image count, JXR's 4th byte and HEIF's ftyp brand.
+   - FIX: transparent PNG / GIF / ICO were painted by BitBlt, which ignores the
+     alpha channel (transparent areas showed their raw, usually black, RGB).
+     The pixels are now composited over the theme window colour when the image
+     is adopted, and again (zoom / pan kept) when the theme changes.
+   - FIX: Preferences > View: a wrap width above 4096 silently reset it to 0 (window width); it now keeps the current value.
+   - Hardening: the CSV status text buffer (filter + sort + sum, worst case ~300 chars) 300 -> 400.
+   - Version identity: APP_VERSION / manifest / README -> 13.22.
+
    Build 13.21 (restore Help > Shortcuts in .rc lost in 13.20 package):
    - FIX: 4More.rc Help menu again lists Shortcuts... (ID_HELP_SHORTCUTS).
    - VERIFY: 13.19 features still in .cpp (ShowShortcutsHelp, Lister RCLICK,
@@ -2340,7 +2362,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"13.21"
+#define APP_VERSION L"13.22"
 
 // Context-menu command IDs (view + Lister). Defined early: WndProc RCLICK uses them.
 #define CTX_COPYPATH   50004
@@ -3111,6 +3133,7 @@ static void ResolveThemeApis(void)
     }
 }
 
+static void ImageReflatten(void);               // defined with the image code
 static void ThemeApply(void)
 {
     // Effective mode: Borland is its own palette; Dark covers forced dark and Auto+Windows-dark.
@@ -3164,6 +3187,7 @@ static void ThemeApply(void)
     if (hEdit != nullptr)
     {
         TV_SyncState();
+        ImageReflatten();
         g_tv.bGutterDirty = true;
         // 10.36: the STARTUP pass (from InitInstance, before ShowWindow)
         // invalidated a HIDDEN control — pure scheduling waste, the first
@@ -3453,6 +3477,7 @@ struct ImageState
     bool    bDrag;
     int     dragX, dragY, pan0X, pan0Y;
     bool    active;
+    bool    bAlpha;     // some pixel was not opaque: flattened over the theme colour (redone on a theme change)
 };
 
 static ImageState g_img = {};
@@ -3498,6 +3523,7 @@ static void ImageFreeDib(void)
     g_img.bDrag = false;
     g_img.dragX = g_img.dragY = g_img.pan0X = g_img.pan0Y = 0;
     g_img.active = false;
+    g_img.bAlpha = false;
     g_imgInteractive = false;
     if (hEdit != nullptr)
         KillTimer(hEdit, IDT_IMG_HQ);
@@ -3626,16 +3652,27 @@ static const WCHAR* ImageGuessFormat(const BYTE* p, DWORD cb)
     if (p == nullptr || cb < 4) return L"Image";
     if (p[0] == 0x89 && p[1] == 0x50 && p[2] == 0x4E && p[3] == 0x47) return L"PNG";
     if (p[0] == 0xFF && p[1] == 0xD8 && p[2] == 0xFF) return L"JPEG";
-    if (cb >= 6 && p[0] == 'G' && p[1] == 'I' && p[2] == 'F') return L"GIF";
-    if (p[0] == 'B' && p[1] == 'M') return L"BMP";
+    // A text that merely starts with "GIF" or "BM" ("BM25 notes") is not an image: GIF needs its
+    // version, BMP its zero reserved words and a known DIB header size (12/40/52/56/64/108/124).
+    if (cb >= 6 && memcmp(p, "GIF8", 4) == 0 && (p[4] == '7' || p[4] == '9') && p[5] == 'a') return L"GIF";
+    if (cb >= 18 && p[0] == 'B' && p[1] == 'M' && p[6] == 0 && p[7] == 0 && p[8] == 0 && p[9] == 0
+        && p[15] == 0 && p[16] == 0 && p[17] == 0
+        && (p[14] == 12 || p[14] == 40 || p[14] == 52 || p[14] == 56 || p[14] == 64 || p[14] == 108 || p[14] == 124))
+        return L"BMP";
     if ((p[0] == 'I' && p[1] == 'I' && p[2] == 0x2A && p[3] == 0x00)
      || (p[0] == 'M' && p[1] == 'M' && p[2] == 0x00 && p[3] == 0x2A)) return L"TIFF";
-    if (p[0] == 0x00 && p[1] == 0x00 && (p[2] == 0x01 || p[2] == 0x02) && p[3] == 0x00)
+    if (cb >= 6 && p[0] == 0x00 && p[1] == 0x00 && (p[2] == 0x01 || p[2] == 0x02) && p[3] == 0x00 && (p[4] | p[5]) != 0)
         return (p[2] == 0x01) ? L"ICO" : L"CUR";
-    if (p[0] == 0x49 && p[1] == 0x49 && p[2] == 0xBC) return L"JXR";
+    if (p[0] == 0x49 && p[1] == 0x49 && p[2] == 0xBC && p[3] == 0x01) return L"JXR";
     if (cb >= 12 && p[0] == 'R' && p[1] == 'I' && p[2] == 'F' && p[3] == 'F'
         && p[8] == 'W' && p[9] == 'E' && p[10] == 'B' && p[11] == 'P') return L"WebP";
-    if (cb >= 12 && p[4] == 'f' && p[5] == 't' && p[6] == 'y' && p[7] == 'p') return L"HEIF";
+    if (cb >= 12 && memcmp(p + 4, "ftyp", 4) == 0)
+    {
+        // HEIF/HEIC brands only: an MP4 / MOV / AVIF also carries "ftyp" and no WIC decoder opens it as a picture
+        static const char kBrands[][5] = { "heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs", "mif1", "msf1" };
+        for (int i = 0; i < (int)_countof(kBrands); i++)
+            if (memcmp(p + 8, kBrands[i], 4) == 0) return L"HEIF";
+    }
     return L"Image";
 }
 
@@ -3739,10 +3776,39 @@ static void ImageBindSrcDc(void)
         SelectObject(g_imgHdcSrc, g_img.hbm);
 }
 
-// Activate a ready DIB as the current image (does not Fit/present — callers do).
-// Caller must have ImageFreeDib()'d any previous image.
-static void ImageSetActive(HBITMAP hbm, int cx, int cy, int bppSrc)
+// WIC gives straight-alpha BGRA but BitBlt/StretchBlt ignore the alpha channel: a transparent PNG / GIF /
+// ICO showed the raw RGB of its transparent areas (usually black). Composite over the theme window colour
+// in place; pixels that are already opaque cost one compare. Returns true when any pixel was not opaque.
+static bool ImageFlattenAlpha(void* pBits, size_t cPx)
 {
+    const COLORREF bg = ThWindow();
+    const DWORD r = GetRValue(bg), g = GetGValue(bg), b = GetBValue(bg);
+    DWORD* d = (DWORD*)pBits;
+    bool bAny = false;
+    for (size_t i = 0; i < cPx; i++)
+    {
+        const DWORD v = d[i];
+        const DWORD a = v >> 24;
+        if (a == 255)
+            continue;
+        bAny = true;
+        const DWORD ia = 255 - a;
+        DWORD t = (v & 255) * a + b * ia + 128;
+        const DWORD B = (t + (t >> 8)) >> 8;                    // exact x/255 rounding
+        t = ((v >> 8) & 255) * a + g * ia + 128;
+        const DWORD G = (t + (t >> 8)) >> 8;
+        t = ((v >> 16) & 255) * a + r * ia + 128;
+        const DWORD R = (t + (t >> 8)) >> 8;
+        d[i] = 0xFF000000u | (R << 16) | (G << 8) | B;
+    }
+    return bAny;
+}
+
+// Activate a ready DIB as the current image (does not Fit/present — callers do).
+// Caller must have ImageFreeDib()'d any previous image. pBits = the DIB section's pixels.
+static void ImageSetActive(HBITMAP hbm, void* pBits, int cx, int cy, int bppSrc)
+{
+    g_img.bAlpha = ImageFlattenAlpha(pBits, (size_t)cx * (size_t)cy);
     g_img.hbm = hbm;
     g_img.cx = cx;
     g_img.cy = cy;
@@ -3868,7 +3934,7 @@ static bool ImageAdoptBGRA(BYTE* pBGRA, int cx, int cy, int bppSrc, const WCHAR*
     }
     memcpy(bits, pBGRA, (size_t)cx * (size_t)cy * 4u);
     delete[] pBGRA;
-    ImageSetActive(hbm, cx, cy, bppSrc);
+    ImageSetActive(hbm, bits, cx, cy, bppSrc);
     lstrcpynW(g_img.szFmt, (pszFmt && pszFmt[0]) ? pszFmt : L"Image", (int)_countof(g_img.szFmt));
     return true;
 }
@@ -3898,7 +3964,7 @@ static bool ImageLoadFromMemory(const BYTE* p, DWORD cb)
         const UINT stride = w * 4;
         if (SUCCEEDED(conv->CopyPixels(nullptr, stride, stride * h, (BYTE*)bits)))
         {
-            ImageSetActive(hbm, (int)w, (int)h, bpp);
+            ImageSetActive(hbm, bits, (int)w, (int)h, bpp);
             lstrcpynW(g_img.szFmt, szFmt[0] ? szFmt : L"Image", (int)_countof(g_img.szFmt));
             ok = true;
         }
@@ -4117,6 +4183,23 @@ static bool ImageApply(void)
     }
     ImagePresent();
     return true;
+}
+
+// The theme changed: the colour a transparent image was flattened over is stale. Decode again (the bytes are
+// still in memory) and keep the zoom and the pan.
+static void ImageReflatten(void)
+{
+    if (!g_img.active || !g_img.bAlpha || pFileBytes == nullptr || cbFile == 0)
+        return;
+    const double zoom = g_img.zoom;
+    const int panX = g_img.panX, panY = g_img.panY;
+    if (!ImageLoadFromMemory(pFileBytes, cbFile))
+        return;                                     // OOM on the second decode: the image is gone, the caller repaints blank
+    g_img.zoom = zoom;
+    g_img.panX = panX;
+    g_img.panY = panY;
+    ImageClampPan();
+    ImageRedraw(hEdit, false);
 }
 
 
@@ -12441,7 +12524,7 @@ static INT_PTR CALLBACK PrefViewProc(HWND hDlg, UINT message, WPARAM wParam, LPA
         g_bHiliteAll = (IsDlgButtonChecked(hDlg, ID_OPTIONS_HILITEALL) == BST_CHECKED);
         g_bWrap = (IsDlgButtonChecked(hDlg, ID_VIEW_WRAP) == BST_CHECKED);
         const int iWW = GetDlgItemInt(hDlg, ID_VIEW_WRAPWIDTH, nullptr, FALSE);
-        g_iWrapWidth = (iWW > 0 && iWW <= 4096) ? iWW : 0;
+        if (iWW >= 0 && iWW <= 4096) g_iWrapWidth = iWW;     // 13.22: out of range keeps the current value, like Tab width / Freeze columns
         // 12.10: an out-of-range entry keeps the current value (it used to jump to 8 / 0 silently)
         const int iTW = (int)GetDlgItemInt(hDlg, IDC_PREF_TABW, nullptr, FALSE);
         if (iTW >= 1 && iTW <= 16) g_iTabWidth = iTW;
@@ -20426,6 +20509,17 @@ static void SaveFilePosition(void)
 }
 
 // ---- right-click menu of the view -----------------------------------------------------------------------------
+// file:///C:/a%20b/x.txt (UNC: file://server/share/x): UrlCreateFromPathW escapes spaces and non-ASCII characters.
+static void PathToFileUri(LPCWSTR pszPath, WCHAR* buf, DWORD cch)
+{
+    WCHAR full[MAX_PATH];
+    if (GetFullPathNameW(pszPath, MAX_PATH, full, nullptr) == 0)
+        lstrcpynW(full, pszPath, MAX_PATH);
+    DWORD cchOut = cch;
+    if (FAILED(UrlCreateFromPathW(full, buf, &cchOut, 0)))
+        lstrcpynW(buf, full, (int)cch);
+}
+
 static void CopyPathVariants(HWND hOwner, LPCWSTR pszPath, int iWhich)
 {
     if (pszPath == nullptr || pszPath[0] == L'\0')
@@ -20438,12 +20532,8 @@ static void CopyPathVariants(HWND hOwner, LPCWSTR pszPath, int iWhich)
     }
     if (iWhich == CTX_COPYURI)
     {
-        WCHAR full[MAX_PATH], buf[MAX_PATH * 2 + 16];
-        if (GetFullPathNameW(pszPath, MAX_PATH, full, nullptr) == 0)
-            lstrcpynW(full, pszPath, MAX_PATH);
-        for (WCHAR* p = full; *p; ++p)
-            if (*p == L'\\') *p = L'/';
-        wnsprintfW(buf, (int)_countof(buf), L"file:///%s", full);
+        WCHAR buf[MAX_PATH * 3 + 16];
+        PathToFileUri(pszPath, buf, (DWORD)_countof(buf));
         ClipboardSetText(hOwner, buf, lstrlenW(buf), false);
         return;
     }
@@ -20474,11 +20564,8 @@ static void ListerCopySelectedPaths(int iWhich)
             out += LName(g_pLister[i]);
         else if (iWhich == CTX_COPYURI)
         {
-            WCHAR norm[MAX_PATH], uri[MAX_PATH * 2 + 16];
-            lstrcpynW(norm, full, MAX_PATH);
-            for (WCHAR* p = norm; *p; ++p)
-                if (*p == L'\\') *p = L'/';
-            wnsprintfW(uri, (int)_countof(uri), L"file:///%s", norm);
+            WCHAR uri[MAX_PATH * 3 + 16];
+            PathToFileUri(full, uri, (DWORD)_countof(uri));
             out += uri;
         }
         else
@@ -20495,6 +20582,46 @@ static void ListerCopySelectedPaths(int iWhich)
     }
     if (n > 0)
         ClipboardSetText(hWndMain, out.c_str(), (int)out.size(), false);
+}
+
+// The file helpers that end both the image menu and the text menu.
+static void TV_AppendFileItems(HMENU hMenu, bool bFile)
+{
+    const UINT uf = MF_STRING | (bFile ? 0 : MF_GRAYED);
+    AppendMenuW(hMenu, uf, CTX_COPYPATH, L"Copy file &path");
+    AppendMenuW(hMenu, uf, CTX_COPYNAME, L"Copy file &name");
+    AppendMenuW(hMenu, uf, CTX_COPYURI,  L"Copy file &URI");
+    AppendMenuW(hMenu, uf, CTX_EXPLORER, L"Show in &Explorer");
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(hMenu, uf, CTX_NEXTFILE, L"&Next file\tSpace");
+    AppendMenuW(hMenu, uf, CTX_PREVFILE, L"&Previous file\tBackspace");
+}
+
+// Runs one of those commands; false when iCmd is something else.
+static bool TV_RunFileCmd(int iCmd)
+{
+    switch (iCmd)
+    {
+    case CTX_COPYPATH:
+    case CTX_COPYNAME:
+    case CTX_COPYURI:
+        CopyPathVariants(hWndMain, g_szCurrentFile, iCmd);
+        return true;
+    case CTX_NEXTFILE:
+        ViewSiblingFile(+1);
+        return true;
+    case CTX_PREVFILE:
+        ViewSiblingFile(-1);
+        return true;
+    case CTX_EXPLORER:
+    {
+        WCHAR szArg[MAX_PATH + 16];
+        wnsprintfW(szArg, (int)_countof(szArg), L"/select,\"%s\"", g_szCurrentFile);
+        ShellExecuteW(hWndMain, L"open", L"explorer.exe", szArg, nullptr, SW_SHOWNORMAL);
+        return true;
+    }
+    }
+    return false;
 }
 
 // 7.04: the commands that do not apply right now are grayed, like in the menu bar (no content: nothing to find or
@@ -20516,15 +20643,11 @@ static void TV_ShowContextMenu(HWND hWnd, int x, int y)
         AppendMenuW(hMenu, MF_STRING, ID_VIEW_FONTPLUS, L"Zoom &In\t+");
         AppendMenuW(hMenu, MF_STRING, ID_VIEW_FONTMINUS, L"Zoom &Out\t-");
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_COPYPATH, L"Copy file &path");
-        AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_COPYNAME, L"Copy file &name");
-        AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_COPYURI,  L"Copy file &URI");
-        AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_EXPLORER, L"Show in &Explorer");
-        AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_NEXTFILE, L"&Next file	Space");
-        AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_PREVFILE, L"&Previous file	Backspace");
+        TV_AppendFileItems(hMenu, bFile);
         const int iCmd = (int)TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, hWnd, nullptr);
         DestroyMenu(hMenu);
+        if (TV_RunFileCmd(iCmd))
+            return;
         if (iCmd == ID_IMG_FIT)
         {
             ImageFitToWindow();
@@ -20547,20 +20670,6 @@ static void TV_ShowContextMenu(HWND hWnd, int x, int y)
             ImageZoomAt(rc.right / 2, rc.bottom / 2, f);
             ImageMarkInteractive(hWnd);
             ImageRedraw(hWnd, true);
-        }
-        else if (iCmd == CTX_COPYPATH || iCmd == CTX_COPYNAME || iCmd == CTX_COPYURI)
-        {
-            CopyPathVariants(hWndMain, g_szCurrentFile, iCmd);
-        }
-        else if (iCmd == CTX_NEXTFILE)
-            ViewSiblingFile(+1);
-        else if (iCmd == CTX_PREVFILE)
-            ViewSiblingFile(-1);
-        else if (iCmd == CTX_EXPLORER)
-        {
-            WCHAR szArg[MAX_PATH + 16];
-            wnsprintfW(szArg, (int)_countof(szArg), L"/select,\"%s\"", g_szCurrentFile);
-            ShellExecuteW(hWndMain, L"open", L"explorer.exe", szArg, nullptr, SW_SHOWNORMAL);
         }
         return;
     }
@@ -20631,34 +20740,10 @@ static void TV_ShowContextMenu(HWND hWnd, int x, int y)
     AppendMenuW(hMenu, MF_STRING | (g_bLineNums ? MF_CHECKED : 0), ID_VIEW_LINENUMS, L"&Line Numbers");
     AppendMenuW(hMenu, MF_STRING | (bHex ? MF_GRAYED : 0) | (g_bShowWS ? MF_CHECKED : 0), ID_VIEW_WHITESPACE, L"Show White&space");      // 6.18
     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_COPYPATH, L"Copy file &path");
-    AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_COPYNAME, L"Copy file &name");
-    AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_COPYURI,  L"Copy file &URI");
-    AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_EXPLORER, L"Show in &Explorer");
-    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_NEXTFILE, L"&Next file	Space");
-    AppendMenuW(hMenu, MF_STRING | (bFile ? 0 : MF_GRAYED), CTX_PREVFILE, L"&Previous file	Backspace");
+    TV_AppendFileItems(hMenu, bFile);
     const int iCmd = (int)TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, hWnd, nullptr);
     DestroyMenu(hMenu);
-    if (iCmd == CTX_COPYPATH || iCmd == CTX_COPYNAME || iCmd == CTX_COPYURI)
-    {
-        CopyPathVariants(hWndMain, g_szCurrentFile, iCmd);
-    }
-    else if (iCmd == CTX_NEXTFILE)
-    {
-        ViewSiblingFile(+1);
-    }
-    else if (iCmd == CTX_PREVFILE)
-    {
-        ViewSiblingFile(-1);
-    }
-    else if (iCmd == CTX_EXPLORER)
-    {
-        WCHAR szArg[MAX_PATH + 16];
-        wnsprintfW(szArg, (int)_countof(szArg), L"/select,\"%s\"", g_szCurrentFile);
-        ShellExecuteW(hWndMain, L"open", L"explorer.exe", szArg, nullptr, SW_SHOWNORMAL);
-    }
-    else if (iCmd != 0)
+    if (iCmd != 0 && !TV_RunFileCmd(iCmd))
     {
         SendMessage(hWndMain, WM_COMMAND, MAKEWPARAM(iCmd, 0), 0);
     }
@@ -25243,7 +25328,7 @@ static void CsvRender(int iKeepLine, int iKeepCol)
     g_csvSumCol = bSum ? iSumCol : -1;
     g_csvSumValid = bSum;
 
-    WCHAR msg[300];
+    WCHAR msg[400];
     const bool bDelim = (g_csvDelim == L'\t');
     int k = wsprintfW(msg, L"%s table: %d", bDelim ? L"TSV" : L"CSV", (int)ord.size());
     if (bFilter || (int)ord.size() != (int)(g_csvRows.size() - d0))

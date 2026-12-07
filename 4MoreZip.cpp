@@ -12,6 +12,15 @@
 //        a dangling pointer on most CRTs); ZipClose only tests INVALID_HANDLE_VALUE.
 // 12.14: empty-gzip now frees the large working buffer and allocates 1 byte
 //        instead of retaining the 64 KB+ inflate scratch; minor path cleanups.
+// 13.22: FIX ZipCopyName dropped one extra byte when cutting a long name (a clean
+//        cut at a lead byte, or after a multi-byte char, left invalid UTF-8);
+//        FIX an empty member at the very end of a TAR / an empty .gz payload
+//        answered "entry data missing"; a mislabelled big file no longer loads
+//        up to 256 MB just to probe for TAR (512-byte header probe first).
+//        PERF ZipIoRead = one ReadFile with an explicit OVERLAPPED offset (no
+//        SetFilePointerEx, no position cache). SIMP: kind/llPos/INVALID_HANDLE
+//        bookkeeping, ExtIsTar/TarGz/GzFamily, AsciiEndsWithI, duplicated gzip
+//        open paths and dead stores removed.
 #include "miniz_config.h"
 #include "miniz.h"
 
@@ -25,7 +34,6 @@
 // miniz_build.c: raw DOS time/date of one central-directory entry (no mktime, no time_t).
 extern "C" int mz4_zip_dos_time(mz_zip_archive* pZip, mz_uint file_index, mz_uint* pTime, mz_uint* pDate);
 
-enum { ZIP_KIND_ZIP = 0, ZIP_KIND_TAR = 1, ZIP_KIND_GZ = 2 };
 enum { kArcMemMax = 256u * 1024u * 1024u };
 
 struct TarEnt {
@@ -36,10 +44,9 @@ struct TarEnt {
 };
 
 struct ZipArc {
-    int kind;
+    bool bZip;                  // true: za is live (file or memory ZIP); false: TAR / single gzip member (pEnt)
     mz_zip_archive za;
-    HANDLE hFile;
-    LONGLONG llPos;
+    HANDLE hFile;               // NULL = none (CreateFileW never returns NULL)
     BYTE* pMem;
     size_t cbMem;
     int memOwn;                 // 1 = mz_free / malloc, 2 = delete[]
@@ -56,29 +63,13 @@ static void MemFree(BYTE* p, int own)
 
 static size_t ZipIoRead(void* opaque, mz_uint64 file_ofs, void* buf, size_t n)
 {
-    ZipArc* z = (ZipArc*)opaque;
-    if (z == NULL || z->hFile == INVALID_HANDLE_VALUE || buf == NULL || n == 0)
-        return 0;
-    if (n > 0xFFFFFFFFu) n = 0xFFFFFFFFu;
-    const LONGLONG ofs = (LONGLONG)file_ofs;
-    if (z->llPos != ofs)
-    {
-        LARGE_INTEGER li;
-        li.QuadPart = ofs;
-        if (!SetFilePointerEx(z->hFile, li, NULL, FILE_BEGIN))
-        {
-            z->llPos = -1;
-            return 0;
-        }
-        z->llPos = ofs;
-    }
+    // The offset travels in OVERLAPPED: one syscall per read (the handle is synchronous).
+    OVERLAPPED ov = {};
+    ov.Offset = (DWORD)file_ofs;
+    ov.OffsetHigh = (DWORD)(file_ofs >> 32);
     DWORD got = 0;
-    if (!ReadFile(z->hFile, buf, (DWORD)n, &got, NULL))
-    {
-        z->llPos = -1;
+    if (!ReadFile(((ZipArc*)opaque)->hFile, buf, (DWORD)n, &got, &ov))
         return 0;
-    }
-    z->llPos += got;
     return (size_t)got;
 }
 
@@ -94,42 +85,22 @@ static const WCHAR* const kDocExts[] = {
 
 static int ExtInTable(LPCWSTR psz, const WCHAR* const* kExts)
 {
-    if (psz == NULL || psz[0] == L'\0') return 0;
-    const WCHAR* dot = PathFindExtensionW(psz);
-    if (dot == NULL || *dot == 0) return 0;
+    if (psz == NULL) return 0;
+    const WCHAR* dot = PathFindExtensionW(psz);     // never NULL: the terminator when there is no extension
+    if (*dot == 0) return 0;
     for (int i = 0; kExts[i]; i++)
         if (lstrcmpiW(dot, kExts[i]) == 0) return 1;
     return 0;
 }
 
-static int ExtIsTarGz(LPCWSTR psz)
+// dot = PathFindExtensionW result. .tar.gz is covered: its extension is ".gz".
+static int ExtIsGz(const WCHAR* dot)
 {
-    if (psz == NULL || psz[0] == L'\0') return 0;
-    size_t n = 0;
-    while (psz[n]) n++;
-    if (n < 7) return 0;
-    return lstrcmpiW(psz + n - 7, L".tar.gz") == 0 ? 1 : 0;
-}
-
-static int ExtIsTar(LPCWSTR psz)
-{
-    const WCHAR* dot = PathFindExtensionW(psz);
-    return (dot != NULL && lstrcmpiW(dot, L".tar") == 0) ? 1 : 0;
-}
-
-static int ExtIsGzFamily(LPCWSTR psz)
-{
-    // .tar.gz is covered: PathFindExtension returns ".gz".
-    const WCHAR* dot = PathFindExtensionW(psz);
-    if (dot == NULL) return 0;
-    return (lstrcmpiW(dot, L".gz") == 0 || lstrcmpiW(dot, L".tgz") == 0 ||
-            lstrcmpiW(dot, L".svgz") == 0) ? 1 : 0;
+    return lstrcmpiW(dot, L".gz") == 0 || lstrcmpiW(dot, L".tgz") == 0 || lstrcmpiW(dot, L".svgz") == 0;
 }
 
 int ZipExtIsArchive(LPCWSTR psz)
 {
-    // .tar.gz → extension ".gz", which is in kArchiveExts. ExtIsTarGz is only
-    // needed in ZipOpen to choose inflate→TAR vs inflate→single-file.
     return ExtInTable(psz, kArchiveExts);
 }
 
@@ -140,7 +111,6 @@ int ZipExtIsOpenable(LPCWSTR psz)
 
 int ZipLooksLikeZip(LPCWSTR pszPath)
 {
-    if (pszPath == NULL || pszPath[0] == L'\0') return 0;
     // Extension first (no I/O). ZipExtIsOpenable covers .gz/.tgz/.svgz/.tar
     // and Office/ODF containers; magic probe only when the name is unknown.
     if (ZipExtIsOpenable(pszPath)) return 1;
@@ -156,25 +126,7 @@ int ZipLooksLikeZip(LPCWSTR pszPath)
         ((b[2] == 0x03 && b[3] == 0x04) || (b[2] == 0x05 && b[3] == 0x06) ||
          (b[2] == 0x07 && b[3] == 0x08)))
         return 1;
-    if (b[0] == 0x1F && b[1] == 0x8B) return 1;
-    return 0;
-}
-
-static int AsciiEndsWithI(const char* s, const char* suf)
-{
-    size_t ns = 0, nf = 0;
-    while (s[ns]) ns++;
-    while (suf[nf]) nf++;
-    if (nf > ns) return 0;
-    const char* a = s + ns - nf;
-    for (size_t i = 0; i < nf; i++)
-    {
-        char ca = a[i], cb = suf[i];
-        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca + 32);
-        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb + 32);
-        if (ca != cb) return 0;
-    }
-    return 1;
+    return b[0] == 0x1F && b[1] == 0x8B;
 }
 
 /* ---------- gzip ---------- */
@@ -317,14 +269,12 @@ static int TarIsZeroBlock(const BYTE* h)
 static int MemLooksLikeTar(const BYTE* p, size_t n)
 {
     if (n < 512 || TarIsZeroBlock(p)) return 0;
-    if (n >= 262 && memcmp(p + 257, "ustar", 5) == 0) return 1;
-    int printable = 0;
+    if (memcmp(p + 257, "ustar", 5) == 0) return 1;
     for (int i = 0; i < 100; i++)
     {
         const BYTE c = p[i];
         if (c == 0) break;
         if (c < 32 || c >= 127) return 0;
-        printable++;
     }
     for (int i = 124; i < 135; i++)
     {
@@ -332,7 +282,7 @@ static int MemLooksLikeTar(const BYTE* p, size_t n)
         if (c == 0 || c == ' ') continue;
         if (c < '0' || c > '7') return 0;
     }
-    return printable > 0;
+    return p[0] != 0;       // a name that starts with NUL is not a header
 }
 
 // Single-pass parse: grow the entry table as headers are found.
@@ -465,7 +415,6 @@ static int TarParse(ZipArc* z, const char** pErr)
     }
     z->pEnt = ent;
     z->nEnt = n;
-    z->kind = ZIP_KIND_TAR;
     return 1;
 }
 
@@ -511,26 +460,14 @@ static BYTE* ReadWholeFile(HANDLE h, size_t* pLen, size_t maxBytes, const char**
 
 static ZipArc* ZipOpenZipMem(BYTE* mem, size_t cb, int memOwn, const char** pErr)
 {
-    if (mem == NULL || cb < 4)
-    {
-        if (pErr) *pErr = "empty buffer";
-        MemFree(mem, memOwn);
-        return NULL;
-    }
+    // Callers guarantee cb >= 4 and the PK signature. calloc = mz_zip_zero_struct.
     ZipArc* z = (ZipArc*)calloc(1, sizeof(ZipArc));
     if (z == NULL)
     {
-        if (pErr) *pErr = "out of memory";
         MemFree(mem, memOwn);
+        if (pErr) *pErr = "out of memory";
         return NULL;
     }
-    z->kind = ZIP_KIND_ZIP;
-    z->hFile = INVALID_HANDLE_VALUE;
-    z->llPos = -1;
-    z->pMem = mem;
-    z->cbMem = cb;
-    z->memOwn = memOwn;
-    mz_zip_zero_struct(&z->za);
     if (!mz_zip_reader_init_mem(&z->za, mem, cb, MZ_ZIP_FLAG_DO_NOT_SORT_CENTRAL_DIRECTORY))
     {
         if (pErr)
@@ -538,11 +475,13 @@ static ZipArc* ZipOpenZipMem(BYTE* mem, size_t cb, int memOwn, const char** pErr
             const char* s = mz_zip_get_error_string(mz_zip_get_last_error(&z->za));
             *pErr = (s != NULL) ? s : "not a valid ZIP archive";
         }
-        z->pMem = NULL;
         free(z);
         MemFree(mem, memOwn);   // we own the buffer on this path
         return NULL;
     }
+    z->bZip = true;
+    z->pMem = mem;
+    z->memOwn = memOwn;
     return z;
 }
 
@@ -555,15 +494,11 @@ static ZipArc* ZipOpenTarMem(BYTE* mem, size_t cb, int memOwn, const char** pErr
         if (pErr) *pErr = "out of memory";
         return NULL;
     }
-    z->kind = ZIP_KIND_TAR;
-    z->hFile = INVALID_HANDLE_VALUE;
-    z->llPos = -1;
     z->pMem = mem;
     z->cbMem = cb;
     z->memOwn = memOwn;
     if (!TarParse(z, pErr))
     {
-        z->pMem = NULL;
         free(z);
         MemFree(mem, memOwn);
         return NULL;
@@ -571,54 +506,52 @@ static ZipArc* ZipOpenTarMem(BYTE* mem, size_t cb, int memOwn, const char** pErr
     return z;
 }
 
-static ZipArc* ZipOpenGzSingle(BYTE* mem, size_t cb, int memOwn, LPCWSTR pszPath, const char** pErr)
+// gzip payload that is neither TAR nor ZIP: one synthetic member named after the file
+// (.gz / .tgz / .svgz stripped). mem is malloc'ed (GzInflate), pszPath may be NULL.
+static ZipArc* ZipOpenGzSingle(BYTE* mem, size_t cb, LPCWSTR pszPath, const char** pErr)
 {
     ZipArc* z = (ZipArc*)calloc(1, sizeof(ZipArc));
-    if (z == NULL)
+    TarEnt* e = (TarEnt*)calloc(1, sizeof(TarEnt));
+    if (z == NULL || e == NULL)
     {
-        MemFree(mem, memOwn);
+        free(z);
+        free(e);
+        MemFree(mem, 1);
         if (pErr) *pErr = "out of memory";
         return NULL;
     }
-    z->kind = ZIP_KIND_GZ;
-    z->hFile = INVALID_HANDLE_VALUE;
-    z->llPos = -1;
     z->pMem = mem;
     z->cbMem = cb;
-    z->memOwn = memOwn;
-    TarEnt* e = (TarEnt*)calloc(1, sizeof(TarEnt));
-    if (e == NULL)
-    {
-        MemFree(mem, memOwn);
-        free(z);
-        if (pErr) *pErr = "out of memory";
-        return NULL;
-    }
-    char nm[256] = "content";
+    z->memOwn = 1;
+    int n = 0;
     if (pszPath != NULL)
     {
         const WCHAR* leaf = PathFindFileNameW(pszPath);
-        if (leaf != NULL && leaf[0] != L'\0')
-        {
-            char tmp[256];
-            tmp[0] = 0;
-            if (WideCharToMultiByte(CP_UTF8, 0, leaf, -1, tmp, (int)sizeof(tmp), NULL, NULL) > 0)
-            {
-                tmp[sizeof(tmp) - 1] = 0;
-                if (AsciiEndsWithI(tmp, ".svgz")) tmp[strlen(tmp) - 5] = 0;
-                else if (AsciiEndsWithI(tmp, ".tgz")) tmp[strlen(tmp) - 4] = 0;
-                else if (AsciiEndsWithI(tmp, ".gz")) tmp[strlen(tmp) - 3] = 0;
-                if (tmp[0]) memcpy(nm, tmp, strlen(tmp) + 1);
-            }
-        }
+        const WCHAR* dot = PathFindExtensionW(leaf);
+        const int cch = ExtIsGz(dot) ? (int)(dot - leaf) : lstrlenW(leaf);
+        if (cch > 0)
+            n = WideCharToMultiByte(CP_UTF8, 0, leaf, cch, e->name, (int)sizeof(e->name) - 1, NULL, NULL);
     }
-    memcpy(e->name, nm, strlen(nm) + 1);       // e is calloc'ed
+    if (n <= 0)
+        memcpy(e->name, "content", 8);             // no path / empty stem / name too long; e->name stays NUL-terminated
     e->size = (ULONGLONG)cb;
-    e->ofs = 0;
-    e->isDir = 0;
     z->pEnt = e;
     z->nEnt = 1;
     return z;
+}
+
+// Inflate a gzip buffer (frees src) and open what is inside: TAR, ZIP or a single member.
+static ZipArc* ZipOpenGz(BYTE* src, size_t cb, int own, int bForceTar, LPCWSTR pszPath, const char** pErr)
+{
+    size_t cbOut = 0;
+    BYTE* mem = GzInflate(src, cb, &cbOut, pErr);      // sets *pErr whenever it fails
+    MemFree(src, own);
+    if (mem == NULL) return NULL;
+    if (bForceTar || MemLooksLikeTar(mem, cbOut))
+        return ZipOpenTarMem(mem, cbOut, 1, pErr);
+    if (cbOut >= 4 && mem[0] == 0x50 && mem[1] == 0x4B)    // file.zip.gz
+        return ZipOpenZipMem(mem, cbOut, 1, pErr);
+    return ZipOpenGzSingle(mem, cbOut, pszPath, pErr);
 }
 
 ZipArc* ZipOpen(LPCWSTR pszPath, const char** pErr)
@@ -630,11 +563,12 @@ ZipArc* ZipOpen(LPCWSTR pszPath, const char** pErr)
         return NULL;
     }
 
-    const WCHAR* ext = PathFindExtensionW(pszPath);
-    const int bTarGz = ExtIsTarGz(pszPath) ||
-        (ext != NULL && lstrcmpiW(ext, L".tgz") == 0);
-    const int bGz = ExtIsGzFamily(pszPath);
-    const int bTar = ExtIsTar(pszPath);
+    const WCHAR* dot = PathFindExtensionW(pszPath);
+    const int bTgz = (lstrcmpiW(dot, L".tgz") == 0);
+    const int bGz = bTgz || ExtIsGz(dot);
+    // .tar.gz: forces inflate->TAR even when the payload does not look like one.
+    const int bTarGz = bTgz || (dot - pszPath >= 4 && lstrcmpiW(dot, L".gz") == 0 && StrCmpNIW(dot - 4, L".tar", 4) == 0);
+    const int bTar = (lstrcmpiW(dot, L".tar") == 0);
 
     HANDLE hFile = CreateFileW(pszPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                NULL, OPEN_EXISTING,
@@ -647,92 +581,58 @@ ZipArc* ZipOpen(LPCWSTR pszPath, const char** pErr)
 
     BYTE head[8] = {};
     DWORD rd = 0;
-    ReadFile(hFile, head, 8, &rd, NULL);
-    LARGE_INTEGER zero; zero.QuadPart = 0;
-    SetFilePointerEx(hFile, zero, NULL, FILE_BEGIN);
+    ReadFile(hFile, head, 8, &rd, NULL);        // the pointer is not rewound: ReadWholeFile seeks, the ZIP path reads by offset
 
     const int magicGz = (rd >= 2 && head[0] == 0x1F && head[1] == 0x8B);
     const int magicZip = (rd >= 4 && head[0] == 0x50 && head[1] == 0x4B);
 
-    if (bTarGz || bGz || magicGz)
+    if (bGz || magicGz || bTar)
     {
-        size_t rawLen = 0;
-        BYTE* raw = ReadWholeFile(hFile, &rawLen, kArcMemMax, pErr);
-        CloseHandle(hFile);
-        if (raw == NULL) return NULL;
-        size_t outLen = 0;
-        const char* gerr = NULL;
-        BYTE* inflated = GzInflate(raw, rawLen, &outLen, &gerr);
-        delete[] raw;
-        if (inflated == NULL)
-        {
-            if (pErr) *pErr = gerr ? gerr : "gzip inflate failed";
-            return NULL;
-        }
-        if (bTarGz || MemLooksLikeTar(inflated, outLen))
-            return ZipOpenTarMem(inflated, outLen, 1, pErr);
-        // 10.11: gzip payload may itself be a ZIP (file.zip.gz).
-        if (outLen >= 4 && inflated[0] == 0x50 && inflated[1] == 0x4B)
-            return ZipOpenZipMem(inflated, outLen, 1, pErr);
-        return ZipOpenGzSingle(inflated, outLen, 1, pszPath, pErr);
-    }
-
-    if (bTar)
-    {
-        size_t len = 0;
-        BYTE* mem = ReadWholeFile(hFile, &len, kArcMemMax, pErr);
+        size_t cb = 0;
+        BYTE* mem = ReadWholeFile(hFile, &cb, kArcMemMax, pErr);
         CloseHandle(hFile);
         if (mem == NULL) return NULL;
-        return ZipOpenTarMem(mem, len, 2, pErr);
+        if (bGz || magicGz)
+            return ZipOpenGz(mem, cb, 2, bTarGz, pszPath, pErr);
+        return ZipOpenTarMem(mem, cb, 2, pErr);
     }
 
-    ZipArc* z = (ZipArc*)calloc(1, sizeof(ZipArc));
+    LARGE_INTEGER sz;
+    ZipArc* z = NULL;
+    if (!GetFileSizeEx(hFile, &sz) || sz.QuadPart <= 0)
+    {
+        if (pErr) *pErr = "empty or unreadable file";
+    }
+    else if ((z = (ZipArc*)calloc(1, sizeof(ZipArc))) == NULL)
+    {
+        if (pErr) *pErr = "out of memory";
+    }
     if (z == NULL)
     {
         CloseHandle(hFile);
-        if (pErr) *pErr = "out of memory";
         return NULL;
     }
-    z->kind = ZIP_KIND_ZIP;
+    z->bZip = true;
     z->hFile = hFile;
-    z->llPos = -1;
-    LARGE_INTEGER sz;
-    if (!GetFileSizeEx(z->hFile, &sz) || sz.QuadPart <= 0)
-    {
-        CloseHandle(z->hFile);
-        free(z);
-        if (pErr) *pErr = "empty or unreadable file";
-        return NULL;
-    }
-    mz_zip_zero_struct(&z->za);
     z->za.m_pRead = ZipIoRead;
     z->za.m_pIO_opaque = z;
-    if (!mz_zip_reader_init(&z->za, (mz_uint64)sz.QuadPart, MZ_ZIP_FLAG_DO_NOT_SORT_CENTRAL_DIRECTORY))
-    {
-        if (!magicZip)
-        {
-            size_t len = 0;
-            BYTE* mem = ReadWholeFile(z->hFile, &len, kArcMemMax, NULL);
-            CloseHandle(z->hFile);
-            free(z);
-            if (mem != NULL && MemLooksLikeTar(mem, len))
-                return ZipOpenTarMem(mem, len, 2, pErr);
-            delete[] mem;
-            if (pErr) *pErr = "not a valid ZIP archive";
-            return NULL;
-        }
-        if (pErr)
-        {
-            const char* s = mz_zip_get_error_string(mz_zip_get_last_error(&z->za));
-            *pErr = (s != NULL) ? s : "not a valid ZIP archive";
-        }
-        CloseHandle(z->hFile);
-        free(z);
-        return NULL;
-    }
-    return z;
-}
+    if (mz_zip_reader_init(&z->za, (mz_uint64)sz.QuadPart, MZ_ZIP_FLAG_DO_NOT_SORT_CENTRAL_DIRECTORY))
+        return z;
 
+    // Not a ZIP. Without the PK signature it may still be a plain TAR: probe one header block
+    // and only then pay for the whole file.
+    BYTE* mem = NULL;
+    size_t len = 0;
+    BYTE hdr[512];
+    if (!magicZip && ZipIoRead(z, 0, hdr, sizeof(hdr)) == sizeof(hdr) && MemLooksLikeTar(hdr, sizeof(hdr)))
+        mem = ReadWholeFile(hFile, &len, kArcMemMax, NULL);
+    const char* s = magicZip ? mz_zip_get_error_string(mz_zip_get_last_error(&z->za)) : NULL;
+    ZipClose(z);
+    if (mem != NULL)
+        return ZipOpenTarMem(mem, len, 2, pErr);
+    if (pErr) *pErr = (s != NULL) ? s : "not a valid ZIP archive";
+    return NULL;
+}
 
 ZipArc* ZipOpenMem(BYTE* data, size_t len, int own, const char** pErr)
 {
@@ -744,23 +644,7 @@ ZipArc* ZipOpenMem(BYTE* data, size_t len, int own, const char** pErr)
         return NULL;
     }
     if (len >= 2 && data[0] == 0x1F && data[1] == 0x8B)
-    {
-        size_t outLen = 0;
-        const char* gerr = NULL;
-        BYTE* inflated = GzInflate(data, len, &outLen, &gerr);
-        MemFree(data, own);
-        if (inflated == NULL)
-        {
-            if (pErr) *pErr = gerr ? gerr : "gzip inflate failed";
-            return NULL;
-        }
-        if (MemLooksLikeTar(inflated, outLen))
-            return ZipOpenTarMem(inflated, outLen, 1, pErr);
-        if (outLen >= 4 && inflated[0] == 0x50 && inflated[1] == 0x4B)
-            return ZipOpenZipMem(inflated, outLen, 1, pErr);
-        // plain gzip text → single synthetic entry
-        return ZipOpenGzSingle(inflated, outLen, 1, L"content", pErr);
-    }
+        return ZipOpenGz(data, len, own, 0, NULL, pErr);
     if (len >= 4 && data[0] == 0x50 && data[1] == 0x4B)
         return ZipOpenZipMem(data, len, own, pErr);
     if (MemLooksLikeTar(data, len))
@@ -773,10 +657,9 @@ ZipArc* ZipOpenMem(BYTE* data, size_t len, int own, const char** pErr)
 void ZipClose(ZipArc* z)
 {
     if (z == NULL) return;
-    if (z->kind == ZIP_KIND_ZIP)
+    if (z->bZip)
         mz_zip_reader_end(&z->za);
-    // hFile is always INVALID_HANDLE_VALUE or a real handle (never NULL).
-    if (z->hFile != INVALID_HANDLE_VALUE)
+    if (z->hFile != NULL)
         CloseHandle(z->hFile);
     MemFree(z->pMem, z->memOwn);
     free(z->pEnt);
@@ -786,8 +669,7 @@ void ZipClose(ZipArc* z)
 unsigned ZipCount(ZipArc* z)
 {
     if (z == NULL) return 0;
-    if (z->kind == ZIP_KIND_ZIP) return mz_zip_reader_get_num_files(&z->za);
-    return z->nEnt;
+    return z->bZip ? mz_zip_reader_get_num_files(&z->za) : z->nEnt;
 }
 
 static void ZipCopyName(char* buf, unsigned cchBuf, const char* src)
@@ -798,12 +680,11 @@ static void ZipCopyName(char* buf, unsigned cchBuf, const char* src)
     size_t n = strlen(src);
     if (n > (size_t)cchBuf - 1)
     {
-        // Truncate on a UTF-8 character boundary: back up over any
-        // continuation bytes (10xxxxxx), then drop the lead byte of the
-        // incomplete multi-byte sequence so the buffer is always valid UTF-8.
+        // Truncate on a UTF-8 character boundary: src[n] is the first byte NOT copied;
+        // while it is a continuation byte (10xxxxxx) the cut is inside a character, so
+        // back up to that character's lead byte and leave it out too.
         n = (size_t)cchBuf - 1;
         while (n > 0 && ((unsigned char)src[n] & 0xC0) == 0x80) n--;
-        if (n > 0 && ((unsigned char)src[n] & 0xC0) == 0xC0) n--;
     }
     memcpy(buf, src, n);
     buf[n] = 0;
@@ -816,7 +697,7 @@ void ZipEntryStat(ZipArc* z, unsigned i, char* buf, unsigned cchBuf, int* pIsDir
     if (pSize) *pSize = 0;
     if (pFt) { pFt->dwLowDateTime = 0; pFt->dwHighDateTime = 0; }
     if (z == NULL) return;
-    if (z->kind == ZIP_KIND_ZIP)
+    if (z->bZip)
     {
         mz_zip_archive_file_stat st;
         if (!mz_zip_reader_file_stat(&z->za, i, &st)) return;
@@ -834,7 +715,7 @@ void ZipEntryStat(ZipArc* z, unsigned i, char* buf, unsigned cchBuf, int* pIsDir
         }
         return;
     }
-    if (i >= z->nEnt || z->pEnt == NULL) return;
+    if (i >= z->nEnt) return;
     const TarEnt* e = &z->pEnt[i];
     if (buf != NULL && cchBuf != 0) ZipCopyName(buf, cchBuf, e->name);
     if (pIsDir) *pIsDir = e->isDir;
@@ -844,10 +725,9 @@ void ZipEntryStat(ZipArc* z, unsigned i, char* buf, unsigned cchBuf, int* pIsDir
 int ZipEntryIsDir(ZipArc* z, unsigned i)
 {
     if (z == NULL) return 0;
-    if (z->kind == ZIP_KIND_ZIP)
+    if (z->bZip)
         return mz_zip_reader_is_file_a_directory(&z->za, i) ? 1 : 0;
-    if (i >= z->nEnt || z->pEnt == NULL) return 0;
-    return z->pEnt[i].isDir ? 1 : 0;
+    return (i < z->nEnt && z->pEnt[i].isDir) ? 1 : 0;
 }
 
 BYTE* ZipExtract(ZipArc* z, unsigned i, size_t maxBytes, size_t* pOutSize, const char** pErr)
@@ -859,7 +739,7 @@ BYTE* ZipExtract(ZipArc* z, unsigned i, size_t maxBytes, size_t* pOutSize, const
         if (pErr) *pErr = "no archive";
         return NULL;
     }
-    if (z->kind == ZIP_KIND_ZIP)
+    if (z->bZip)
     {
         mz_zip_archive_file_stat st;
         if (!mz_zip_reader_file_stat(&z->za, i, &st))
@@ -909,7 +789,7 @@ BYTE* ZipExtract(ZipArc* z, unsigned i, size_t maxBytes, size_t* pOutSize, const
         return out;
     }
 
-    if (i >= z->nEnt || z->pEnt == NULL || z->pMem == NULL)
+    if (i >= z->nEnt)
     {
         if (pErr) *pErr = "cannot read entry metadata";
         return NULL;
@@ -919,7 +799,8 @@ BYTE* ZipExtract(ZipArc* z, unsigned i, size_t maxBytes, size_t* pOutSize, const
     // Compare in ULONGLONG first: casting a >4GB size to size_t on x86
     // truncates and could under-request the buffer.
     size_t need = (e->size > (ULONGLONG)maxBytes) ? maxBytes : (size_t)e->size;
-    if (e->ofs >= (ULONGLONG)z->cbMem) { if (pErr) *pErr = "entry data missing"; return NULL; }
+    // ofs == cbMem is legal: an empty member at the very end (or an empty .gz payload).
+    if (e->ofs > (ULONGLONG)z->cbMem) { if (pErr) *pErr = "entry data missing"; return NULL; }
     const size_t avail = z->cbMem - (size_t)e->ofs;
     if (need > avail) need = avail;
     BYTE* out = new (std::nothrow) BYTE[need ? need : 1];

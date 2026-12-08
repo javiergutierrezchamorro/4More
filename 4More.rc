@@ -1,6 +1,6 @@
-// 4More.rc — recursos del visor (Build 13.30)
+// 4More.rc — recursos del visor (Build 13.40)
 //
-// 13.30: sin cambios de recursos. Compilar junto al 4More.cpp 13.30.
+// 13.40: version identity 13.40 (perf/correctness from 13.25–13.27). Compilar junto al 4More.cpp 13.40.
 // 9.17: sin cambios de recursos. El .cpp 9.17 mejora el rendimiento
 // percibido: los movimientos de selección del Lister/ZIP repintan 2 filas
 // por pulsación (antes repintaban la página entera), y el parche de tags

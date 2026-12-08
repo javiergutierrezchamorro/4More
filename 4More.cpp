@@ -1,5 +1,19 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
+   Build 13.40 (identity + accumulated perf/correctness from 13.25–13.27):
+   - PERF: ImageFlattenAlpha SSE2/NEON 4-wide (all-opaque / all-transparent blocks).
+   - PERF: FindPlainBefore reverse SIMD (FxScanOneRev/PairRev); FxPlainScan match-case memcmp.
+   - PERF: ScanForPattern second-byte filter before memcmp (Find Bytes).
+   - PERF: Find Prev / Find All / FindPatternFrom NUL segments use bounded wmemchr.
+   - PERF: FIF path header uses wnsprintfW return; FifWalk hoists directory length.
+   - FIX: ImageScaledSize clamps zoom product (kMaxDim) — large frame x high zoom
+     no longer overflows signed int / breaks ClampPan / StretchBlt.
+   - FIX: wrap width unified: Preferences routes through SetWrapWidth (floor 10,
+     ceiling 10000); old Pref cap was 4096 while dialog/INI used 10000.
+   - FIX: g_cchLastRegexMatch is live (SelectHit) — not dead.
+   - FIX: SearchPrev computes pattern length only on the plain-text path.
+   - Version identity: APP_VERSION / manifest / .rc / resource.h / README / vcxproj -> 13.40.
+
    Build 13.30 (image mode, Find in Files, TAR, tray):
    - FIX: TAR GNU base-256 sizes stopped at the first zero byte.
    - FIX: Find in Files filled its 32000-char text buffer before FIF_MAX_HITS and
@@ -2052,7 +2066,7 @@
 
 #include <new>                                  // std::bad_alloc, std::nothrow
 #include <string.h>                             // memchr/memcmp: the Find Bytes scan (3.00)
-#include <stdlib.h>                             // malloc / realloc / free (Lister, FIF, etc.)
+#include <stdlib.h>                             // 8.13: qsort / realloc / free (Lister)
 #include <algorithm>                            // 9.01: std::stable_sort (CSV column sort)
 #include <wchar.h>                              // wmemchr: clipboard NUL scan (3.04)
 #include <regex>
@@ -2374,7 +2388,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"13.30"
+#define APP_VERSION L"13.40"
 
 // Context-menu command IDs (view + Lister). Defined early: WndProc RCLICK uses them.
 #define CTX_COPYPATH   50004
@@ -2735,7 +2749,7 @@ bool g_bPrefetch = true;                        // 6.14: INI Prefetch=0 turns th
 int g_iTabWidth = 8;                            // 6.08: tab stop distance in columns (INI TabWidth, 1..16)
 int g_iFreezeCols = 0;                          // 6.00: columns kept fixed while scrolling horizontally (0 = off)
 bool g_bRegexFind = false;                      // 6.00: Find / Find Next use std::wregex
-int g_cchLastRegexMatch = 0;                    // 6.00: length of last regex hit (for SelectHit selection)
+int g_cchLastRegexMatch = 0;                    // 6.00: length of last regex hit (SelectHit uses it)
 // 6.00: regex cache keys (the wregex itself is function-local in GetCachedRegex)
 static WCHAR g_szRxCached[128];
 static bool g_bRxCachedCase = false;
@@ -3821,17 +3835,130 @@ static void ImageBindSrcDc(void)
 // in place; pixels that are already opaque cost one compare. Returns true when any pixel was not opaque.
 static bool ImageFlattenAlpha(void* pBits, size_t cPx)
 {
+    // Composite premultiplied-style over the theme window colour in place.
+    // Pixels already opaque cost one compare; fully transparent become the
+    // solid background. Returns true when any pixel was not opaque.
+    // 13.25: SSE2/NEON 4-wide fast paths for all-opaque and all-transparent
+    // blocks (common on large PNGs / ICOs); mixed blocks stay scalar with the
+    // same (t+(t>>8))>>8 rounding as before.
     const COLORREF bg = ThWindow();
     const DWORD r = GetRValue(bg), g = GetGValue(bg), b = GetBValue(bg);
+    const DWORD bgPix = 0xFF000000u | (r << 16) | (g << 8) | b;
     DWORD* d = (DWORD*)pBits;
     bool bAny = false;
-    for (size_t i = 0; i < cPx; i++)
+    size_t i = 0;
+
+#if defined(TV_HAVE_SSE2)
+    {
+        const __m128i vOpaque = _mm_set1_epi32((int)0xFF000000);
+        const __m128i vBg = _mm_set1_epi32((int)bgPix);
+        const __m128i vAMask = _mm_set1_epi32((int)0xFF000000);
+        const __m128i vZero = _mm_setzero_si128();
+        while (i + 4 <= cPx)
+        {
+            TV_PREFETCH(d + i + 16);
+            const __m128i v = _mm_loadu_si128((const __m128i*)(d + i));
+            const __m128i a = _mm_and_si128(v, vAMask);
+            // all four already opaque — nothing to do
+            if (_mm_movemask_epi8(_mm_cmpeq_epi32(a, vOpaque)) == 0xFFFF)
+            {
+                i += 4;
+                continue;
+            }
+            // all four fully transparent — solid background
+            if (_mm_movemask_epi8(_mm_cmpeq_epi32(a, vZero)) == 0xFFFF)
+            {
+                _mm_storeu_si128((__m128i*)(d + i), vBg);
+                bAny = true;
+                i += 4;
+                continue;
+            }
+            // mixed alphas: scalar blend for these four (exact rounding)
+            for (size_t k = 0; k < 4; k++)
+            {
+                const DWORD px = d[i + k];
+                const DWORD aa = px >> 24;
+                if (aa == 255)
+                    continue;
+                bAny = true;
+                if (aa == 0)
+                {
+                    d[i + k] = bgPix;
+                    continue;
+                }
+                const DWORD ia = 255 - aa;
+                DWORD t = (px & 255) * aa + b * ia + 128;
+                const DWORD B = (t + (t >> 8)) >> 8;
+                t = ((px >> 8) & 255) * aa + g * ia + 128;
+                const DWORD G = (t + (t >> 8)) >> 8;
+                t = ((px >> 16) & 255) * aa + r * ia + 128;
+                const DWORD R = (t + (t >> 8)) >> 8;
+                d[i + k] = 0xFF000000u | (R << 16) | (G << 8) | B;
+            }
+            i += 4;
+        }
+    }
+#elif defined(TV_HAVE_NEON)
+    {
+        const uint32x4_t vOpaque = vdupq_n_u32(0xFF000000u);
+        const uint32x4_t vBg = vdupq_n_u32(bgPix);
+        const uint32x4_t vAMask = vdupq_n_u32(0xFF000000u);
+        const uint32x4_t vZero = vdupq_n_u32(0);
+        while (i + 4 <= cPx)
+        {
+            TV_PREFETCH(d + i + 16);
+            const uint32x4_t v = vld1q_u32(d + i);
+            const uint32x4_t a = vandq_u32(v, vAMask);
+            if (vminvq_u32(vceqq_u32(a, vOpaque)) == 0xFFFFFFFFu)
+            {
+                i += 4;
+                continue;
+            }
+            if (vminvq_u32(vceqq_u32(a, vZero)) == 0xFFFFFFFFu)
+            {
+                vst1q_u32(d + i, vBg);
+                bAny = true;
+                i += 4;
+                continue;
+            }
+            for (size_t k = 0; k < 4; k++)
+            {
+                const DWORD px = d[i + k];
+                const DWORD aa = px >> 24;
+                if (aa == 255)
+                    continue;
+                bAny = true;
+                if (aa == 0)
+                {
+                    d[i + k] = bgPix;
+                    continue;
+                }
+                const DWORD ia = 255 - aa;
+                DWORD t = (px & 255) * aa + b * ia + 128;
+                const DWORD B = (t + (t >> 8)) >> 8;
+                t = ((px >> 8) & 255) * aa + g * ia + 128;
+                const DWORD G = (t + (t >> 8)) >> 8;
+                t = ((px >> 16) & 255) * aa + r * ia + 128;
+                const DWORD R = (t + (t >> 8)) >> 8;
+                d[i + k] = 0xFF000000u | (R << 16) | (G << 8) | B;
+            }
+            i += 4;
+        }
+    }
+#endif
+
+    for (; i < cPx; i++)
     {
         const DWORD v = d[i];
         const DWORD a = v >> 24;
         if (a == 255)
             continue;
         bAny = true;
+        if (a == 0)
+        {
+            d[i] = bgPix;
+            continue;
+        }
         const DWORD ia = 255 - a;
         DWORD t = (v & 255) * a + b * ia + 128;
         const DWORD B = (t + (t >> 8)) >> 8;                    // exact x/255 rounding
@@ -3974,10 +4101,17 @@ static bool ImageLoadFromMemory(const BYTE* p, DWORD cb)
 // Scaled on-screen size of the DIB at the current zoom (rounded).
 static void ImageScaledSize(int* pDw, int* pDh)
 {
-    const int dw = (int)((double)g_img.cx * g_img.zoom + 0.5);
-    const int dh = (int)((double)g_img.cy * g_img.zoom + 0.5);
-    if (pDw) *pDw = dw;
-    if (pDh) *pDh = dh;
+    // 13.26: Cap the product — a 64 Mpx frame at 32x would overflow a signed
+    // int (~2e9) and break ImageClampPan / StretchBlt geometry.
+    enum { kMaxDim = 100000000 };
+    double dw = (double)g_img.cx * g_img.zoom + 0.5;
+    double dh = (double)g_img.cy * g_img.zoom + 0.5;
+    if (dw > (double)kMaxDim) dw = (double)kMaxDim;
+    if (dh > (double)kMaxDim) dh = (double)kMaxDim;
+    if (dw < 0.0) dw = 0.0;
+    if (dh < 0.0) dh = 0.0;
+    if (pDw) *pDw = (int)dw;
+    if (pDh) *pDh = (int)dh;
 }
 
 static void ImageFitToWindow(void)
@@ -4544,7 +4678,8 @@ static void FifAppendHit(const WCHAR* pszPath, int iLine, const WCHAR* pszLine, 
     // then on every click opened the WRONG hit.
     WCHAR* p = g_szFifResult + g_cchFif;
     const WCHAR* pEnd = g_szFifResult + (_countof(g_szFifResult) - 8);
-    if (p + lstrlenW(pszPath) + 112 >= pEnd)        // path + ":123456789: " + 80 snippet chars + CRLF
+    const int cchPath = lstrlenW(pszPath);         // 13.25: once (was re-walked below on append)
+    if (p + cchPath + 112 >= pEnd)                  // path + ":123456789: " + 80 snippet chars + CRLF
     {
         g_bFifCap = true;
         return;
@@ -4597,8 +4732,8 @@ static void FifAppendHit(const WCHAR* pszPath, int iLine, const WCHAR* pszLine, 
     {
         n--;
     }
-    wnsprintfW(p, (int)(pEnd - p), L"%s:%d: ", pszPath, iLine);
-    p += lstrlenW(p);
+    // 13.26: wnsprintfW returns the char count written — no second walk
+    p += wnsprintfW(p, (int)(pEnd - p), L"%s:%d: ", pszPath, iLine);
     for (int i = 0; i < n && p < pEnd - 4; i++)
     {
         const WCHAR c = pszLine[i];
@@ -4769,6 +4904,7 @@ static void FifWalk(const WCHAR* pszDir, const WCHAR* pszPat, int cchPat, bool b
     {
         return;
     }
+    const int cchDir = lstrlenW(pszDir);   // 13.26: once per directory (was per entry)
     WCHAR szSpec[MAX_PATH];
     wnsprintfW(szSpec, (int)_countof(szSpec), L"%s\\*", pszDir);
     WIN32_FIND_DATAW fd;
@@ -4793,7 +4929,7 @@ static void FifWalk(const WCHAR* pszDir, const WCHAR* pszPat, int cchPat, bool b
             continue;
         }
         WCHAR szPath[MAX_PATH];
-        if (lstrlenW(pszDir) + lstrlenW(fd.cFileName) + 2 > MAX_PATH)
+        if (cchDir + lstrlenW(fd.cFileName) + 2 > MAX_PATH)
         {
             continue;                   // a truncated path could name a different file
         }
@@ -8357,6 +8493,123 @@ static FORCEINLINE const WCHAR* FxScanPair(const WCHAR* RESTRICT p, const WCHAR*
 }
 
 
+// Backward first-char probe for Find Previous (Shift+F3). [pBegin, pEnd) is the
+// candidate-start window (pEnd exclusive). Returns the LAST match of c / {cLo,cUp}
+// in that window, or nullptr. Same SIMD shape as FxScanOne/Pair but walks from the
+// end so a multi-megabyte Find Prev pays one vector compare per 16 units instead
+// of a scalar test at every position.
+static FORCEINLINE const WCHAR* FxScanOneRev(const WCHAR* RESTRICT pBegin, const WCHAR* pEnd, WCHAR c)
+{
+    if (pBegin >= pEnd)
+    {
+        return nullptr;
+    }
+#ifdef TV_HAVE_SSE2
+    const __m128i vc = _mm_set1_epi16((short)c);
+    while ((size_t)(pEnd - pBegin) >= 16)
+    {
+        const WCHAR* block = pEnd - 16;
+        TV_PREFETCH(block - 32);
+        const __m128i m = _mm_or_si128(_mm_cmpeq_epi16(_mm_loadu_si128((const __m128i*)block), vc),
+                                       _mm_cmpeq_epi16(_mm_loadu_si128((const __m128i*)(block + 8)), vc));
+        if (_mm_movemask_epi8(m) != 0)
+        {
+            for (const WCHAR* q = pEnd - 1; q >= block; q--)
+            {
+                if (*q == c) return q;
+            }
+        }
+        pEnd = block;
+    }
+#elif defined(TV_HAVE_NEON)
+    const uint16x8_t vc = vdupq_n_u16((uint16_t)c);
+    while ((size_t)(pEnd - pBegin) >= 16)
+    {
+        const WCHAR* block = pEnd - 16;
+        TV_PREFETCH(block - 32);
+        const uint16x8_t a = vld1q_u16((const uint16_t*)block);
+        const uint16x8_t b = vld1q_u16((const uint16_t*)(block + 8));
+        const uint16x8_t m = vorrq_u16(vceqq_u16(a, vc), vceqq_u16(b, vc));
+        if (vmaxvq_u16(m) != 0)
+        {
+            for (const WCHAR* q = pEnd - 1; q >= block; q--)
+            {
+                if (*q == c) return q;
+            }
+        }
+        pEnd = block;
+    }
+#endif
+    // Residual < 16 units (or scalar build). Guard empty: pEnd-1 is UB when equal.
+    while (pEnd > pBegin)
+    {
+        --pEnd;
+        if (*pEnd == c) return pEnd;
+    }
+    return nullptr;
+}
+
+static FORCEINLINE const WCHAR* FxScanPairRev(const WCHAR* RESTRICT pBegin, const WCHAR* pEnd, WCHAR cLo, WCHAR cUp)
+{
+    if (cLo == cUp)
+    {
+        return FxScanOneRev(pBegin, pEnd, cLo);
+    }
+    if (pBegin >= pEnd)
+    {
+        return nullptr;
+    }
+#ifdef TV_HAVE_SSE2
+    const __m128i vLo = _mm_set1_epi16((short)cLo);
+    const __m128i vUp = _mm_set1_epi16((short)cUp);
+    while ((size_t)(pEnd - pBegin) >= 16)
+    {
+        const WCHAR* block = pEnd - 16;
+        TV_PREFETCH(block - 32);
+        const __m128i m = _mm_or_si128(
+            _mm_or_si128(_mm_cmpeq_epi16(_mm_loadu_si128((const __m128i*)block), vLo),
+                         _mm_cmpeq_epi16(_mm_loadu_si128((const __m128i*)block), vUp)),
+            _mm_or_si128(_mm_cmpeq_epi16(_mm_loadu_si128((const __m128i*)(block + 8)), vLo),
+                         _mm_cmpeq_epi16(_mm_loadu_si128((const __m128i*)(block + 8)), vUp)));
+        if (_mm_movemask_epi8(m) != 0)
+        {
+            for (const WCHAR* q = pEnd - 1; q >= block; q--)
+            {
+                if (*q == cLo || *q == cUp) return q;
+            }
+        }
+        pEnd = block;
+    }
+#elif defined(TV_HAVE_NEON)
+    const uint16x8_t vLo = vdupq_n_u16((uint16_t)cLo);
+    const uint16x8_t vUp = vdupq_n_u16((uint16_t)cUp);
+    while ((size_t)(pEnd - pBegin) >= 16)
+    {
+        const WCHAR* block = pEnd - 16;
+        TV_PREFETCH(block - 32);
+        const uint16x8_t a = vld1q_u16((const uint16_t*)block);
+        const uint16x8_t b = vld1q_u16((const uint16_t*)(block + 8));
+        const uint16x8_t m = vorrq_u16(vorrq_u16(vceqq_u16(a, vLo), vceqq_u16(a, vUp)),
+                                       vorrq_u16(vceqq_u16(b, vLo), vceqq_u16(b, vUp)));
+        if (vmaxvq_u16(m) != 0)
+        {
+            for (const WCHAR* q = pEnd - 1; q >= block; q--)
+            {
+                if (*q == cLo || *q == cUp) return q;
+            }
+        }
+        pEnd = block;
+    }
+#endif
+    while (pEnd > pBegin)
+    {
+        --pEnd;
+        if (*pEnd == cLo || *pEnd == cUp) return pEnd;
+    }
+    return nullptr;
+}
+
+
 // --------------------------------------------------------------------------------------------
 // 6.22 PURE ENCODING WALKS. They answer, for the ACTIVE view's decoding rules:
 //   WfCharsOfBytes  — how many characters the bytes [p, p+cb) decode to
@@ -8646,18 +8899,21 @@ static bool FxPlainScan(const WCHAR* p, int cchLine, int* piLo, int* piHi,
         {
             const int i = (int)(pCand - p);
             bool bEq = true;
-            for (int k = 1; k < n; k++)
+            if (bCase)
             {
-                const WCHAR a = p[i + k];
-                const WCHAR b = szPat[k];
-                if (bCase)
-                {
-                    if (a != b) { bEq = false; break; }
-                }
-                else if (!FxFoldEq(a, b))
-                {
+                // 13.25: match-case confirms with memcmp (same as FindPlainBefore)
+                if (n > 1 && memcmp(p + i + 1, szPat + 1, (size_t)(n - 1) * sizeof(WCHAR)) != 0)
                     bEq = false;
-                    break;
+            }
+            else
+            {
+                for (int k = 1; k < n; k++)
+                {
+                    if (!FxFoldEq(p[i + k], szPat[k]))
+                    {
+                        bEq = false;
+                        break;
+                    }
                 }
             }
             if (bEq && (!bWord || FxWordBounds(p, i, n, cchLine, bAtLineStart)))
@@ -12555,7 +12811,16 @@ static INT_PTR CALLBACK PrefViewProc(HWND hDlg, UINT message, WPARAM wParam, LPA
         g_bHiliteAll = (IsDlgButtonChecked(hDlg, ID_OPTIONS_HILITEALL) == BST_CHECKED);
         g_bWrap = (IsDlgButtonChecked(hDlg, ID_VIEW_WRAP) == BST_CHECKED);
         const int iWW = GetDlgItemInt(hDlg, ID_VIEW_WRAPWIDTH, nullptr, FALSE);
-        if (iWW >= 0 && iWW <= 4096) g_iWrapWidth = iWW;     // 13.22: out of range keeps the current value, like Tab width / Freeze columns
+        // 13.26: route through SetWrapWidth so the 10..10000 floor/ceiling and
+        // the g_bWrap exclusivity match the dialog / CLI / INI paths. Out of
+        // range keeps the previous value (12.10 rule). The old 4096 cap was
+        // lower than the dialog/INI 10000 and left Preferences out of sync.
+        if (iWW >= 0 && iWW <= 10000)
+        {
+            SetWrapWidth(iWW);
+            if (iWW == 0)
+                g_bWrap = (IsDlgButtonChecked(hDlg, ID_VIEW_WRAP) == BST_CHECKED);
+        }
         // 12.10: an out-of-range entry keeps the current value (it used to jump to 8 / 0 silently)
         const int iTW = (int)GetDlgItemInt(hDlg, IDC_PREF_TABW, nullptr, FALSE);
         if (iTW >= 1 && iTW <= 16 && iTW != g_iTabWidth)
@@ -19836,58 +20101,100 @@ static int TV_WordBoundary(const WCHAR* p, int cch, int iPos, int iDir)
     return i;
 }
 
-static bool TvEqualAt(const WCHAR* p, const WCHAR* pat, int n, bool bCase)
-{
-    if (bCase)
-    {
-        return memcmp(p, pat, (size_t)n * sizeof(WCHAR)) == 0;
-    }
-    return CompareStringOrdinal(p, n, pat, n, TRUE) == CSTR_EQUAL;
-}
-
-// Shift+F3, plain text: the LAST match that starts before iLimit (-1 = none). A reverse scan with a first-character
-// filter (an ASCII letter has two spellings; a non-ASCII text character falls through to the full comparison).
+// Shift+F3, plain text: the LAST match that starts before iLimit (-1 = none).
+// 13.25: SIMD reverse first-char probe (FxScanOneRev/PairRev) for ASCII /
+// match-case; confirm with memcmp / FxFoldEq — not CompareStringOrdinal
+// (locale cost per candidate). Non-ASCII first units under fold stay scalar
+// so U+212A / Turkish I still fold onto ASCII letters.
 static int FindPlainBefore(const WCHAR* RESTRICT pText, int cch, const WCHAR* RESTRICT pat, int n, int iLimit, bool bCase)
 {
     if (n <= 0 || n > cch)
     {
         return -1;
     }
-    int i = iLimit - 1;
-    if (i > cch - n)
+    int iMax = iLimit - 1;
+    if (iMax > cch - n)
     {
-        i = cch - n;
+        iMax = cch - n;
+    }
+    if (iMax < 0)
+    {
+        return -1;
     }
     const WCHAR c0 = pat[0];
     WCHAR lo = c0, up = c0;
-    if (!bCase && c0 < 128 && ((c0 >= L'a' && c0 <= L'z') || (c0 >= L'A' && c0 <= L'Z')))
+    // Fixed ASCII case pair only — non-ASCII first units keep the scalar fold walk.
+    const bool bAsciiPair = !bCase && c0 < 128
+        && ((c0 >= L'a' && c0 <= L'z') || (c0 >= L'A' && c0 <= L'Z'));
+    if (bAsciiPair)
     {
         lo = (WCHAR)(c0 | 0x20);
         up = (WCHAR)(c0 & ~0x20);
     }
-    for (; i >= 0; i--)
+    // SIMD candidate walk when the first unit has fixed spellings.
+    if (bCase || c0 < 128)
     {
-        const WCHAR t = pText[i];
-        if (bCase)
+        if (!bAsciiPair && !bCase)
         {
-            if (t != c0) continue;
+            lo = up = c0;   // non-letter ASCII: exact first unit under fold
         }
-        else if (c0 < 128)
+        const WCHAR* const pBegin = pText;
+        const WCHAR* pEnd = pText + iMax + 1;   // exclusive end of candidate starts
+        for (;;)
         {
-            if (t < 128 && t != lo && t != up) continue;
-        }
-        if (TvEqualAt(pText + i, pat, n, bCase))
-        {
-            // 6.22: Whole word — the same boundary rule FindPatternFrom applies
-            if (fr.Flags & FR_WHOLEWORD)
+            const WCHAR* pCand = (lo == up)
+                ? FxScanOneRev(pBegin, pEnd, lo)
+                : FxScanPairRev(pBegin, pEnd, lo, up);
+            if (pCand == nullptr)
             {
-                if (!FxWordBounds(pText, i, n, cch, true))
+                return -1;
+            }
+            const int i = (int)(pCand - pText);
+            bool bEq = true;
+            if (bCase)
+            {
+                if (n > 1 && memcmp(pText + i + 1, pat + 1, (size_t)(n - 1) * sizeof(WCHAR)) != 0)
+                    bEq = false;
+            }
+            else
+            {
+                for (int k = 1; k < n; k++)
                 {
-                    continue;
+                    if (!FxFoldEq(pText[i + k], pat[k]))
+                    {
+                        bEq = false;
+                        break;
+                    }
                 }
             }
-            return i;
+            if (bEq && (!(fr.Flags & FR_WHOLEWORD) || FxWordBounds(pText, i, n, cch, true)))
+            {
+                return i;
+            }
+            pEnd = pCand;   // exclusive: next reverse scan ends before this reject
         }
+    }
+    // Non-ASCII first unit under fold: scalar FxFoldEq (rare; locale-dependent).
+    for (int i = iMax; i >= 0; i--)
+    {
+        if (!FxFoldEq(pText[i], c0))
+        {
+            continue;
+        }
+        bool bEq = true;
+        for (int k = 1; k < n; k++)
+        {
+            if (!FxFoldEq(pText[i + k], pat[k]))
+            {
+                bEq = false;
+                break;
+            }
+        }
+        if (!bEq)
+            continue;
+        if ((fr.Flags & FR_WHOLEWORD) && !FxWordBounds(pText, i, n, cch, true))
+            continue;
+        return i;
     }
     return -1;
 }
@@ -23569,7 +23876,11 @@ static const WCHAR* FindPatternFrom(const WCHAR* pszText, DWORD dwFrom)
             }
             return(pHit);
         }
-        p += lstrlenW(p) + 1;                       // past the NUL that ended this segment
+        // 13.25: bounded wmemchr (lstrlenW walked unbounded past a missing NUL)
+        {
+            const WCHAR* z = (const WCHAR*)wmemchr(p, L'\0', (size_t)(pEnd - p));
+            p = (z != nullptr) ? z + 1 : pEnd;
+        }
         if (p >= pEnd)
         {
             return(nullptr);
@@ -23679,7 +23990,7 @@ void SearchPrev(bool bShowError)
     EditGetSel(dwS, dwE);
     const int iFrom = (int)((dwS < dwE) ? dwS : dwE);
     int iHit = -1;
-    int cchHit = lstrlenW(szFind);
+    int cchHit = 0;
     if (g_bRegexFind)
     {
         // 6.21: ONE segmented pass, the Find All pattern. The old loop asked
@@ -23704,7 +24015,9 @@ void SearchPrev(bool bShowError)
         {
             while (pSeg < pEnd && !bDone)
             {
-                const WCHAR* segEnd = pSeg + lstrlenW(pSeg);
+                // 13.25: wmemchr (vectorized) — same NUL-segment rule as FindPatternFrom
+                const WCHAR* zSeg = (const WCHAR*)wmemchr(pSeg, L'\0', (size_t)(pEnd - pSeg));
+                const WCHAR* segEnd = (zSeg != nullptr) ? zSeg : pEnd;
                 const WCHAR* cur = pSeg;
                 std::wcmatch m;
                 while (cur < segEnd && cGuard > 0 && RegexSearchSeg(*pre, cur, segEnd, g_tv.pText, m))
@@ -23752,6 +24065,7 @@ void SearchPrev(bool bShowError)
     }
     else
     {
+        cchHit = lstrlenW(szFind);
         const bool bCase = (fr.Flags & FR_MATCHCASE) != 0;
         iHit = FindPlainBefore(g_tv.pText, g_tv.cch, szFind, cchHit, iFrom, bCase);
         if (iHit < 0)
@@ -23910,7 +24224,9 @@ void FindAllMatches(void)
         {
             while (p < pEnd && !bCapped)
             {
-                const WCHAR* segEnd = p + lstrlenW(p);
+                // 13.25: wmemchr — same NUL-segment rule as FindPatternFrom / SearchPrev
+                const WCHAR* zSeg = (const WCHAR*)wmemchr(p, L'\0', (size_t)(pEnd - p));
+                const WCHAR* segEnd = (zSeg != nullptr) ? zSeg : pEnd;
                 std::wcmatch m;
                 const WCHAR* cur = p;
                 while (cur < segEnd && cHits < kMaxCount && RegexSearchSeg(*pre, cur, segEnd, g_tv.pText, m))
@@ -23949,7 +24265,9 @@ void FindAllMatches(void)
                         if (segQ + 1 < pEnd)
                         {
                             q = segQ + 1;
-                            segQ = q + lstrlenW(q);
+                            // 13.25: bounded wmemchr (q may sit mid-page; lstrlenW walked past pEnd)
+                            const WCHAR* zQ = (const WCHAR*)wmemchr(q, L'\0', (size_t)(pEnd - q));
+                            segQ = (zQ != nullptr) ? zQ : pEnd;
                         }
                         else
                         {
@@ -27463,16 +27781,27 @@ static bool ScanForPattern(const BYTE* RESTRICT p, DWORD cbHave, ULONGLONG qwBas
     }
     // 12.25: sequential find-bytes — prefetch a little ahead of the memchr walk
     TV_PREFETCH(p + 256);
-    const BYTE* pHit = (const BYTE*)memchr(p, g_abSearchPat[0], cbHave - cbPat + 1);
+    const BYTE b0 = g_abSearchPat[0];
+    // 13.26: when the pattern is at least 2 bytes, reject on the second byte
+    // before a full memcmp — common first bytes (0x00, ' ', 'e') used to pay
+    // a memcmp per candidate on multi-gigabyte Find Bytes scans.
+    const BYTE b1 = (cbPat >= 2) ? g_abSearchPat[1] : 0;
+    const BYTE* pHit = (const BYTE*)memchr(p, b0, cbHave - cbPat + 1);
     while (pHit != nullptr)
     {
-        if (cbPat == 1 || memcmp(pHit, g_abSearchPat, cbPat) == 0)
+        if (cbPat == 1)
+        {
+            *pqwHit = qwBaseOfBuf + (ULONGLONG)(DWORD)(pHit - p);
+            return true;
+        }
+        // 13.26: second-byte filter before the full memcmp
+        if (pHit[1] == b1 && (cbPat == 2 || memcmp(pHit, g_abSearchPat, cbPat) == 0))
         {
             *pqwHit = qwBaseOfBuf + (ULONGLONG)(DWORD)(pHit - p);
             return true;
         }
         TV_PREFETCH(pHit + 256);
-        pHit = (const BYTE*)memchr(pHit + 1, g_abSearchPat[0],
+        pHit = (const BYTE*)memchr(pHit + 1, b0,
             (cbHave - cbPat + 1) - (DWORD)(pHit - p) - 1);
     }
     return false;
@@ -28528,7 +28857,7 @@ static bool CtxMenuInstall(void)
             0, nullptr, 0, KEY_WRITE, nullptr, &hShell, nullptr) != ERROR_SUCCESS)
         return false;
     RegSetValueExW(hShell, nullptr, 0, REG_SZ,
-        (const BYTE*)L"View with 4More", (DWORD)((lstrlenW(L"View with 4More") + 1) * sizeof(WCHAR)));
+        (const BYTE*)L"View with 4More", (DWORD)sizeof(L"View with 4More"));
     RegSetValueExW(hShell, L"Icon", 0, REG_SZ,
         (const BYTE*)szExe, (DWORD)((lstrlenW(szExe) + 1) * sizeof(WCHAR)));
 
@@ -31422,6 +31751,10 @@ void SetWrapWidth(int iCols)
     if (iCols > 0 && iCols < 10)
     {
         iCols = 10;   // sanity floor
+    }
+    if (iCols > 10000)
+    {
+        iCols = 10000;  // 13.26: same ceiling as the dialog / Preferences / INI
     }
     g_iWrapWidth = iCols;
     if (iCols > 0)

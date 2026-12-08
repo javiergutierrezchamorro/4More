@@ -1,4 +1,4 @@
-/* miniz_config.h — 4More (Visual C, ZIP/GZ read-only)
+/* miniz_config.h — 4More (Visual C, ZIP/GZ read-only), Build 13.30
  *
  * Include / force-include *before* miniz.h and before compiling miniz.c
  * (same defines in every TU that touches miniz).

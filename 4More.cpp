@@ -1,5 +1,17 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
+   Build 13.30 (image mode, Find in Files, TAR, tray):
+   - FIX: TAR GNU base-256 sizes stopped at the first zero byte.
+   - FIX: Find in Files filled its 32000-char text buffer before FIF_MAX_HITS and
+     did not say the list was capped; over-long paths are skipped, not truncated.
+   - FIX: the tray icon is restored when Explorer restarts.
+   - FIX: image mode no longer flickers (always back-buffered, first frame fitted
+     and HALFTONE); pan is clamped against the new size on resize.
+   - PERF: WebP/HEIF decoders are probed on first use, not at startup; the worker
+     decodes straight into the DIB section (no intermediate BGRA copy).
+   - PERF: Find in Files uses FindFirstFileExW (basic info, large fetch).
+   - Version identity: APP_VERSION / manifest / README / file headers -> 13.30.
+
    Build 13.22 (audit: archive names, file:// URIs, duplicated context-menu tail):
    - FIX: 4MoreZip ZipCopyName cut long member names one byte too short (invalid
      UTF-8 when a multi-byte char preceded the cut); empty last TAR member / empty
@@ -2040,7 +2052,7 @@
 
 #include <new>                                  // std::bad_alloc, std::nothrow
 #include <string.h>                             // memchr/memcmp: the Find Bytes scan (3.00)
-#include <stdlib.h>                             // 8.13: qsort / realloc / free (Lister)
+#include <stdlib.h>                             // malloc / realloc / free (Lister, FIF, etc.)
 #include <algorithm>                            // 9.01: std::stable_sort (CSV column sort)
 #include <wchar.h>                              // wmemchr: clipboard NUL scan (3.04)
 #include <regex>
@@ -2362,7 +2374,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"13.22"
+#define APP_VERSION L"13.30"
 
 // Context-menu command IDs (view + Lister). Defined early: WndProc RCLICK uses them.
 #define CTX_COPYPATH   50004
@@ -2443,6 +2455,7 @@ HFONT hFontStatus;
 HWND hDlgFind;
 FINDREPLACEW fr;
 WCHAR szFind[128];
+static UINT uTaskbarCreatedMsg = 0;     // broadcast by Explorer when the taskbar is (re)created
 UINT uFindMsg;
 HWND hWndMain;                                  // main window: ESC close + View menu updates
 BYTE* pFileBytes;                               // raw bytes loaded (bounded by the view caps): source of every view
@@ -2498,7 +2511,10 @@ bool g_bWFActive = false;                      // WM_APP_SEARCHDONE / PROGRESS b
 // stale globals; an unknown generation is now dropped wholesale.
 static unsigned g_uSearchGen = 0;              // bumped on every search launch (UI thread only)
 static unsigned g_genWFDone = 0;               // generation of the last whole-file find launch
-ULONGLONG g_qwWFHit = (ULONGLONG)-1;           // whole-file find result: file offset of the hit
+volatile ULONGLONG g_qwWFHit = (ULONGLONG)-1;  // whole-file find result: file offset of the hit
+                                             // 13.23: volatile like g_qwSearchResult — written by the
+                                             // worker, read on the UI thread (a non-interlocked 64-bit
+                                             // load can tear on Win32 x86 builds)
 int g_cchWFHit = 0;                            // hit length in characters (the selection width)
 ULONGLONG g_qwWFRange = (ULONGLONG)-1;         // where the scan started (caret offset): the wrap pass stops there
 ULONGLONG g_qwPendingHitLen = 0;               // selection length once the hit's page lands (0 = nothing pending)
@@ -2719,7 +2735,7 @@ bool g_bPrefetch = true;                        // 6.14: INI Prefetch=0 turns th
 int g_iTabWidth = 8;                            // 6.08: tab stop distance in columns (INI TabWidth, 1..16)
 int g_iFreezeCols = 0;                          // 6.00: columns kept fixed while scrolling horizontally (0 = off)
 bool g_bRegexFind = false;                      // 6.00: Find / Find Next use std::wregex
-int g_cchLastRegexMatch = 0;                    // 6.00: length of last regex hit (for selection)
+int g_cchLastRegexMatch = 0;                    // 6.00: length of last regex hit (for SelectHit selection)
 // 6.00: regex cache keys (the wregex itself is function-local in GetCachedRegex)
 static WCHAR g_szRxCached[128];
 static bool g_bRxCachedCase = false;
@@ -3313,8 +3329,9 @@ struct LoadJob
     // up to the whole page of address space for the process lifetime.
     TVMappedView mvPending = {};
 
-    // 13.00: worker-side WIC decode for VIEW_IMAGE (BGRA heap → UI creates the DIB).
-    BYTE*  pImgBGRA = nullptr;
+    // 13.00: worker-side WIC decode for VIEW_IMAGE (into a DIB section the UI adopts).
+    HBITMAP hImgDib = nullptr;
+    void*  pImgBits = nullptr;          // pixels of hImgDib
     int    imgCx = 0;
     int    imgCy = 0;
     int    imgBpp = 0;
@@ -3329,7 +3346,8 @@ struct LoadJob
         delete[] pBytes;
         FreeViewText(pText);             // the worker's text is HGLOBAL-backed since 2.98
         delete[] pLineStarts;            // 5.6: worker-built line index, if never adopted
-        delete[] pImgBGRA;               // 13.00: predecoded image, if never adopted
+        if (hImgDib != nullptr)
+            DeleteObject(hImgDib);       // 13.00: predecoded image, if never adopted
     }
 };
 
@@ -3491,9 +3509,7 @@ static HGDIOBJ s_hbmImgBufOld = nullptr;
 static bool    g_imgInteractive = false;
 enum { IDT_IMG_HQ = 97 };               // short idle timer → high-quality stretch
 
-static bool g_imgHaveWebP = false;
-static bool g_imgHaveHeif = false;
-static bool g_imgCodecsProbed = false;
+static DWORD g_dwImgUiThread = 0;       // the only thread that may use the cached WIC factory
 
 // GUID_ContainerFormatWebp / Heif (Win10+; probe fails cleanly if absent)
 static const GUID kImgGuidWebP =
@@ -3532,6 +3548,10 @@ static void ImageFreeDib(void)
 // Full teardown when leaving Image (DIB + source DC + present buffer).
 static void ImageFree(void)
 {
+    // 13.24 FIX: the edit class cursor was switched to IDC_HAND on entering image
+    // mode, but only 3 of the 5 exits restored IBEAM — ResetViewer (clipboard
+    // adopt, view failures) left the text view with the hand cursor. ImageFree
+    // is on every exit path, so the class cursor is restored here once.
     ImageFreeDib();
     if (g_imgHdcSrc != nullptr)
     {
@@ -3559,39 +3579,59 @@ static void ImageFree(void)
 // existing ImageReleaseWic(fac) call sites stay correct.
 static IWICImagingFactory* g_imgFactory = nullptr;
 
+// The UI thread keeps one factory for the process. Workers get a private one: their
+// COM apartment ends with the job, so nothing created there may be cached.
 static bool ImageFactoryCreate(IWICImagingFactory** pp)
 {
     *pp = nullptr;
-    if (g_imgFactory == nullptr)
+    const bool bUi = (GetCurrentThreadId() == g_dwImgUiThread);
+    if (bUi && g_imgFactory != nullptr)
     {
-        IWICImagingFactory* f = nullptr;
-        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
-                CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f))) || f == nullptr)
-            return false;
-        g_imgFactory = f;   // keeps the one permanent ref
+        g_imgFactory->AddRef();
+        *pp = g_imgFactory;
+        return true;
     }
-    g_imgFactory->AddRef();
-    *pp = g_imgFactory;
+    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr,
+            CLSCTX_INPROC_SERVER, IID_PPV_ARGS(pp))) || *pp == nullptr)
+        return false;
+    if (bUi)
+    {
+        g_imgFactory = *pp;     // keeps the one permanent ref
+        g_imgFactory->AddRef();
+    }
     return true;
 }
 
-static void ImageProbeOptionalCodecs(void)
+// Optional decoders (WebP / HEIF), probed the first time a file needs the answer.
+// Callable from any thread: COM is initialised here for workers that have none
+// (the UI thread answers RPC_E_CHANGED_MODE and keeps its apartment).
+enum { IMG_CODEC_WEBP = 1, IMG_CODEC_HEIF = 2 };
+
+static unsigned ImageProbeOptionalCodecs(void)
 {
-    if (g_imgCodecsProbed)
-        return;
-    g_imgCodecsProbed = true;
+    unsigned u = 0;
+    const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     IWICImagingFactory* f = nullptr;
-    if (!ImageFactoryCreate(&f))
-        return;
-    IWICBitmapDecoder* d = nullptr;
-    if (SUCCEEDED(f->CreateDecoder(kImgGuidWebP, nullptr, &d)) && d)
-    { g_imgHaveWebP = true; d->Release(); d = nullptr; }
-    if (SUCCEEDED(f->CreateDecoder(kImgGuidHeif, nullptr, &d)) && d)
-    { g_imgHaveHeif = true; d->Release(); }
-    f->Release();
+    if (ImageFactoryCreate(&f))
+    {
+        IWICBitmapDecoder* d = nullptr;
+        if (SUCCEEDED(f->CreateDecoder(kImgGuidWebP, nullptr, &d)) && d)
+        { u |= IMG_CODEC_WEBP; d->Release(); d = nullptr; }
+        if (SUCCEEDED(f->CreateDecoder(kImgGuidHeif, nullptr, &d)) && d)
+        { u |= IMG_CODEC_HEIF; d->Release(); }
+        f->Release();
+    }
+    if (SUCCEEDED(hrCo))
+        CoUninitialize();
+    return u;
 }
 
-// forward — defined just below ImageLooksLikeImage
+static bool ImageHaveCodec(unsigned uCodec)
+{
+    static const unsigned s_uCodecs = ImageProbeOptionalCodecs();   // thread-safe, runs once
+    return (s_uCodecs & uCodec) != 0;
+}
+
 static const WCHAR* ImageGuessFormat(const BYTE* p, DWORD cb);
 
 static bool ImageLooksLikeImage(const BYTE* p, DWORD cb, LPCWSTR pszPath)
@@ -3601,9 +3641,9 @@ static bool ImageLooksLikeImage(const BYTE* p, DWORD cb, LPCWSTR pszPath)
         const WCHAR* fmt = ImageGuessFormat(p, cb);
         if (lstrcmpW(fmt, L"Image") != 0)
         {
-            // WebP/HEIF only if a decoder was probed in at startup.
-            if (lstrcmpW(fmt, L"WebP") == 0) { if (g_imgHaveWebP) return true; }
-            else if (lstrcmpW(fmt, L"HEIF") == 0) { if (g_imgHaveHeif) return true; }
+            // WebP/HEIF only if a decoder is installed (probed on first use).
+            if (lstrcmpW(fmt, L"WebP") == 0) { if (ImageHaveCodec(IMG_CODEC_WEBP)) return true; }
+            else if (lstrcmpW(fmt, L"HEIF") == 0) { if (ImageHaveCodec(IMG_CODEC_HEIF)) return true; }
             else return true;
         }
     }
@@ -3620,9 +3660,9 @@ static bool ImageLooksLikeImage(const BYTE* p, DWORD cb, LPCWSTR pszPath)
             };
             for (int i = 0; kExts[i]; i++)
                 if (lstrcmpiW(ext, kExts[i]) == 0) return true;
-            if (g_imgHaveWebP && lstrcmpiW(ext, L".webp") == 0) return true;
-            if (g_imgHaveHeif && (lstrcmpiW(ext, L".heic") == 0
-                || lstrcmpiW(ext, L".heif") == 0 || lstrcmpiW(ext, L".hif") == 0))
+            if (lstrcmpiW(ext, L".webp") == 0 && ImageHaveCodec(IMG_CODEC_WEBP)) return true;
+            if ((lstrcmpiW(ext, L".heic") == 0
+                || lstrcmpiW(ext, L".heif") == 0 || lstrcmpiW(ext, L".hif") == 0) && ImageHaveCodec(IMG_CODEC_HEIF))
                 return true;
         }
     }
@@ -3821,74 +3861,29 @@ static void ImageSetActive(HBITMAP hbm, void* pBits, int cx, int cy, int bppSrc)
 }
 
 static void ImageFitToWindow(void);   // defined below; used by ImagePresent
-static void ImageMarkInteractive(HWND hWnd);  // defined below; first-paint COLORONCOLOR
 
 // UI present: drop text, fit, hide scrollbars, hand cursor, first paint now.
 static void ImagePresent(void)
 {
+    ImageFitToWindow();             // valid geometry before anything below can paint
     // Re-open / image-to-image: nothing to free — skip the text teardown.
     if (g_tv.cch > 0 || g_pViewText != nullptr)
         ReleaseViewContent();
-    // Drop text/hex gutter+ruler reservation before measuring client.
-    LayoutEdit();
-    ImageFitToWindow();
     if (hEdit != nullptr)
     {
         // only pay ShowScrollBar when a bar is still visible
         const DWORD st = (DWORD)GetWindowLongPtrW(hEdit, GWL_STYLE);
         if (st & (WS_VSCROLL | WS_HSCROLL))
             ShowScrollBar(hEdit, SB_BOTH, FALSE);
+        LayoutEdit();               // drops the text/hex gutter + ruler reservation
+        ImageFitToWindow();         // final client size
         static HCURSOR s_hcurHand = LoadCursor(nullptr, IDC_HAND);
         SetClassLongPtrW(hEdit, GCLP_HCURSOR, (LONG_PTR)s_hcurHand);
-        // First frame uses COLORONCOLOR (fast); timer settles to HALFTONE.
-        ImageMarkInteractive(hEdit);
         InvalidateRect(hEdit, nullptr, FALSE);
         // Paint before the message loop idles — perceived load latency drops.
         UpdateWindow(hEdit);
         UpdateStatusBar(true);   // format / size / zoom with the first frame
     }
-}
-
-// Worker-safe: WIC → BGRA heap. Caller delete[] *ppBGRA.
-// Optional pszFmt/cchFmt: short container label for the status bar.
-static bool ImageDecodeBGRA(const BYTE* p, DWORD cb,
-    BYTE** ppBGRA, int* pCx, int* pCy, int* pBpp,
-    WCHAR* pszFmt = nullptr, int cchFmt = 0)
-{
-    *ppBGRA = nullptr;
-    *pCx = *pCy = 0;
-    if (pBpp) *pBpp = 0;
-
-    IWICImagingFactory* fac = nullptr;
-    IWICStream* stream = nullptr;
-    IWICBitmapDecoder* dec = nullptr;
-    IWICBitmapFrameDecode* frame = nullptr;
-    IWICFormatConverter* conv = nullptr;
-    UINT w = 0, h = 0;
-    int bpp = 32;
-    if (!ImageOpenConverter(p, cb, &fac, &stream, &dec, &frame, &conv, &w, &h, &bpp, pszFmt, cchFmt))
-    {
-        ImageReleaseWic(conv, frame, dec, stream, fac);
-        return false;
-    }
-    const UINT stride = w * 4;
-    const UINT cbImg = stride * h;
-    BYTE* out = new (std::nothrow) BYTE[cbImg];
-    bool ok = false;
-    if (out != nullptr && SUCCEEDED(conv->CopyPixels(nullptr, stride, cbImg, out)))
-    {
-        *ppBGRA = out;
-        *pCx = (int)w;
-        *pCy = (int)h;
-        if (pBpp) *pBpp = bpp;
-        ok = true;
-    }
-    else
-    {
-        delete[] out;
-    }
-    ImageReleaseWic(conv, frame, dec, stream, fac);
-    return ok;
 }
 
 // Top-down 32bpp BGRA DIB; *ppBits receives the bit pointer (valid with hbm).
@@ -3915,34 +3910,13 @@ static HBITMAP ImageCreateDib32(int cx, int cy, void** ppBits)
     return hbm;
 }
 
-// UI: adopt worker BGRA into a DIB. Always consumes pBGRA (delete[]).
-static bool ImageAdoptBGRA(BYTE* pBGRA, int cx, int cy, int bppSrc, const WCHAR* pszFmt = nullptr)
+// WIC decodes straight into a new top-down 32bpp DIB section (no intermediate copy).
+// Safe on any thread; the caller owns the returned bitmap.
+static HBITMAP ImageDecodeDib(const BYTE* p, DWORD cb, void** ppBits,
+    int* pCx, int* pCy, int* pBpp, WCHAR* pszFmt, int cchFmt)
 {
-    // Keep the present buffer: same window size → first paint skips realloc.
-    ImageFreeDib();
-    if (pBGRA == nullptr || cx <= 0 || cy <= 0)
-    {
-        delete[] pBGRA;
-        return false;
-    }
-    void* bits = nullptr;
-    HBITMAP hbm = ImageCreateDib32(cx, cy, &bits);
-    if (hbm == nullptr)
-    {
-        delete[] pBGRA;
-        return false;
-    }
-    memcpy(bits, pBGRA, (size_t)cx * (size_t)cy * 4u);
-    delete[] pBGRA;
-    ImageSetActive(hbm, bits, cx, cy, bppSrc);
-    lstrcpynW(g_img.szFmt, (pszFmt && pszFmt[0]) ? pszFmt : L"Image", (int)_countof(g_img.szFmt));
-    return true;
-}
-
-// UI: WIC → DIB directly (no intermediate BGRA heap).
-static bool ImageLoadFromMemory(const BYTE* p, DWORD cb)
-{
-    ImageFreeDib();
+    *ppBits = nullptr;
+    *pCx = *pCy = *pBpp = 0;
     IWICImagingFactory* fac = nullptr;
     IWICStream* stream = nullptr;
     IWICBitmapDecoder* dec = nullptr;
@@ -3950,31 +3924,51 @@ static bool ImageLoadFromMemory(const BYTE* p, DWORD cb)
     IWICFormatConverter* conv = nullptr;
     UINT w = 0, h = 0;
     int bpp = 32;
-    WCHAR szFmt[12] = {};
-    if (!ImageOpenConverter(p, cb, &fac, &stream, &dec, &frame, &conv, &w, &h, &bpp, szFmt, (int)_countof(szFmt)))
+    HBITMAP hbm = nullptr;
+    if (ImageOpenConverter(p, cb, &fac, &stream, &dec, &frame, &conv, &w, &h, &bpp, pszFmt, cchFmt))
     {
-        ImageReleaseWic(conv, frame, dec, stream, fac);
-        return false;
-    }
-    void* bits = nullptr;
-    HBITMAP hbm = ImageCreateDib32((int)w, (int)h, &bits);
-    bool ok = false;
-    if (hbm != nullptr)
-    {
-        const UINT stride = w * 4;
-        if (SUCCEEDED(conv->CopyPixels(nullptr, stride, stride * h, (BYTE*)bits)))
+        void* bits = nullptr;
+        hbm = ImageCreateDib32((int)w, (int)h, &bits);
+        if (hbm != nullptr)
         {
-            ImageSetActive(hbm, bits, (int)w, (int)h, bpp);
-            lstrcpynW(g_img.szFmt, szFmt[0] ? szFmt : L"Image", (int)_countof(g_img.szFmt));
-            ok = true;
-        }
-        else
-        {
-            DeleteObject(hbm);
+            const UINT stride = w * 4;
+            if (SUCCEEDED(conv->CopyPixels(nullptr, stride, stride * h, (BYTE*)bits)))
+            {
+                *ppBits = bits;
+                *pCx = (int)w;
+                *pCy = (int)h;
+                *pBpp = bpp;
+            }
+            else
+            {
+                DeleteObject(hbm);
+                hbm = nullptr;
+            }
         }
     }
     ImageReleaseWic(conv, frame, dec, stream, fac);
-    return ok;
+    return hbm;
+}
+
+// UI thread: replace the shown image with a decoded DIB (takes ownership).
+static void ImageAdoptDib(HBITMAP hbm, void* pBits, int cx, int cy, int bppSrc, const WCHAR* pszFmt)
+{
+    ImageFreeDib();
+    ImageSetActive(hbm, pBits, cx, cy, bppSrc);
+    lstrcpynW(g_img.szFmt, (pszFmt && pszFmt[0]) ? pszFmt : L"Image", (int)_countof(g_img.szFmt));
+}
+
+// Decodes first and swaps afterwards: a failed decode leaves the current image alone.
+static bool ImageLoadFromMemory(const BYTE* p, DWORD cb)
+{
+    void* bits = nullptr;
+    int cx = 0, cy = 0, bpp = 0;
+    WCHAR szFmt[12] = {};
+    HBITMAP hbm = ImageDecodeDib(p, cb, &bits, &cx, &cy, &bpp, szFmt, (int)_countof(szFmt));
+    if (hbm == nullptr)
+        return false;
+    ImageAdoptDib(hbm, bits, cx, cy, bpp, szFmt);
+    return true;
 }
 
 // Scaled on-screen size of the DIB at the current zoom (rounded).
@@ -4058,12 +4052,10 @@ static void ImagePaint(HWND hWnd, HDC hdc, const RECT* prcPaint)
     if (rc.right <= 0 || rc.bottom <= 0)
         return;
 
-    // Interactive / drag: paint straight to the window (lowest latency).
-    // Settled: use the present buffer (no flicker, HALFTONE).
-    const bool bDirect = (g_imgInteractive || g_img.bDrag);
-    const bool bNeedGrow = (!bDirect &&
-        (s_hbmImgBuf == nullptr || s_cxImgBuf < rc.right || s_cyImgBuf < rc.bottom));
-    const bool bNeedShrink = (s_hbmImgBuf != nullptr && !bDirect
+    // Always compose off screen, also while dragging / zooming: erasing and then
+    // stretching directly on the window is what flickers.
+    const bool bNeedGrow = (s_hbmImgBuf == nullptr || s_cxImgBuf < rc.right || s_cyImgBuf < rc.bottom);
+    const bool bNeedShrink = (s_hbmImgBuf != nullptr
         && s_cxImgBuf > rc.right * 2 && s_cyImgBuf > rc.bottom * 2);
     if (bNeedGrow || bNeedShrink)
     {
@@ -4092,7 +4084,7 @@ static void ImagePaint(HWND hWnd, HDC hdc, const RECT* prcPaint)
         }
     }
 
-    HDC hdcDraw = (!bDirect && s_hdcImgBuf != nullptr) ? s_hdcImgBuf : hdc;
+    HDC hdcDraw = (s_hdcImgBuf != nullptr) ? s_hdcImgBuf : hdc;
     RECT rcFill = (prcPaint != nullptr) ? *prcPaint : rc;
     FillRect(hdcDraw, &rcFill, ThBrushWindow());
 
@@ -4266,11 +4258,12 @@ static WCHAR g_szFifFolder[MAX_PATH] = {};
 static bool g_bFifSubdirs = true;
 static volatile LONG g_bFifCancel = 0;
 static HANDLE g_hFifThread = nullptr;
-static WCHAR g_szFifResult[32000] = {};
-static int g_cchFif = 0;                            // 7.01: used part of g_szFifResult (no lstrlenW per hit)
 // 11.01: the click-to-open result table (parallel to the text above; the
 // worker fills both, the UI reads both only after the WM_APP_FIFDONE post).
 #define FIF_MAX_HITS 512
+// Sized for FIF_MAX_HITS full lines (path < MAX_PATH + ":line: " + 80 chars + CRLF).
+static WCHAR g_szFifResult[FIF_MAX_HITS * (MAX_PATH + 100)] = {};
+static int g_cchFif = 0;                            // 7.01: used part of g_szFifResult (no lstrlenW per hit)
 struct FifHit { WCHAR szPath[MAX_PATH]; int iLine; };
 static FifHit* g_pFifHits = nullptr;
 static int g_cFifHits = 0;
@@ -4553,6 +4546,7 @@ static void FifAppendHit(const WCHAR* pszPath, int iLine, const WCHAR* pszLine, 
     const WCHAR* pEnd = g_szFifResult + (_countof(g_szFifResult) - 8);
     if (p + lstrlenW(pszPath) + 112 >= pEnd)        // path + ":123456789: " + 80 snippet chars + CRLF
     {
+        g_bFifCap = true;
         return;
     }
     bool bTabbed = false;
@@ -4625,10 +4619,8 @@ struct FifFoldTable
     WCHAR ab[0x10000];
     FifFoldTable()
     {
-        for (unsigned w = 0; w < 0x80; w++)
-        {
-            ab[w] = 0;                          // unused: ASCII folds inline
-        }
+        // 13.23 DEAD: the 0x00..0x7F entries were zeroed but never read —
+        // FifLower answers ASCII inline and the loop below starts at 0x80.
         // 9.09 (3rd pass): the whole BMP, not just Latin-1. Every char above
         // 0xFF (Cyrillic, Greek, CJK...) used to hit CharLowerW per char per
         // line per file on case-insensitive scans. Same call with the same
@@ -4755,6 +4747,10 @@ static void FifScanFile(const WCHAR* pszPath, const WCHAR* pszPat, int cchPat, b
             if (FifLineHas(pLine, cchLine, pszPat, cchPat, bMatchCase))
             {
                 FifAppendHit(pszPath, iLine, pLine, cchLine);   // one hit per line
+                if (g_bFifCap)
+                {
+                    break;                      // list full: nothing more can be shown
+                }
             }
             iLine++;
             pLine = &pW[i] + 1;
@@ -4776,22 +4772,31 @@ static void FifWalk(const WCHAR* pszDir, const WCHAR* pszPat, int cchPat, bool b
     WCHAR szSpec[MAX_PATH];
     wnsprintfW(szSpec, (int)_countof(szSpec), L"%s\\*", pszDir);
     WIN32_FIND_DATAW fd;
-    HANDLE hFind = FindFirstFileW(szSpec, &fd);
+    // Basic info (no 8.3 names) + large fetch (Win7+); plain call as the Vista fallback.
+    HANDLE hFind = FindFirstFileExW(szSpec, (FINDEX_INFO_LEVELS)1, &fd, FindExSearchNameMatch, nullptr, 2);
+    if (hFind == INVALID_HANDLE_VALUE)
+    {
+        hFind = FindFirstFileW(szSpec, &fd);
+    }
     if (hFind == INVALID_HANDLE_VALUE)
     {
         return;
     }
     do
     {
-        if (g_cchFif > 30000 || InterlockedCompareExchange(&g_bFifCancel, 0, 0) != 0)
+        if (g_bFifCap || InterlockedCompareExchange(&g_bFifCancel, 0, 0) != 0)
         {
-            break;                              // soft cap / ESC
+            break;                              // list full / ESC
         }
         if (fd.cFileName[0] == L'.' && (fd.cFileName[1] == L'\0' || (fd.cFileName[1] == L'.' && fd.cFileName[2] == L'\0')))
         {
             continue;
         }
         WCHAR szPath[MAX_PATH];
+        if (lstrlenW(pszDir) + lstrlenW(fd.cFileName) + 2 > MAX_PATH)
+        {
+            continue;                   // a truncated path could name a different file
+        }
         wnsprintfW(szPath, (int)_countof(szPath), L"%s\\%s", pszDir, fd.cFileName);
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
         {
@@ -5762,7 +5767,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
     // return a null HIMAGELIST without an apartment). Process lifetime; no
     // matching CoUninitialize required.
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    ImageProbeOptionalCodecs();   // 13.00: WebP/HEIF if a decoder is registered
+    g_dwImgUiThread = GetCurrentThreadId();
 
     // Common controls (status bar)
     INITCOMMONCONTROLSEX icc;
@@ -5772,6 +5777,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
 
     // Find dialog notification message
     uFindMsg = RegisterWindowMessageW(FINDMSGSTRINGW);
+    uTaskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
 
     // Initialize global strings
     LoadStringW(hInstance, IDS_APP_TITLE, szTitle, MAX_LOADSTRING);
@@ -6046,6 +6052,17 @@ static void StopWorker(HANDLE* ph, DWORD ms)
 
 LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
+    // Explorer restarted while we were minimized to the tray: the icon is gone,
+    // add it again (or show the window if that fails, so it is never unreachable).
+    if (uTaskbarCreatedMsg != 0 && message == uTaskbarCreatedMsg && g_bTray)
+    {
+        TrayRemove();
+        TrayAdd();
+        if (!g_bTray)
+            TrayRestore();
+        return 0;
+    }
+
     // Find dialog notifications (Find... / Find Next)
     if (uFindMsg != 0 && message == uFindMsg)
     {
@@ -6113,7 +6130,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                     else if (iCmd == 50101) ListerViewSelected();
                     else if (iCmd == 50102) ListerMaskCmd();
                     else if (iCmd == 50103) ListerToggleTag();
-                    else if (iCmd == 50104) { ListerTagMatching(); LvFillFromLister(); }
+                    else if (iCmd == 50104) { ListerTagMatching(); }  // 13.24 PERF: already ends in ListerRefreshView->LvFillFromLister; the extra refill re-measured columns + restarted an icon-prewarm thread per click
                     else if (iCmd == 50105) { ListerClearTags(); ListerRefreshView(); StatusFlash(L"Lister: tags cleared."); }
                     else if (iCmd == 50106) ListerSort(0);
                     else if (iCmd == 50107) ListerSort(1);
@@ -7735,12 +7752,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
     }
     case WM_SIZE:
     {
-        if (iView == VIEW_IMAGE && g_img.active)
-        {
-            ImageClampPan();
-            ImageRedraw(hWnd, false);
-        }
-
         if (wParam == SIZE_MINIMIZED)
         {
             break;                      // 6.03: nothing to lay out (the restore sends its own WM_SIZE)
@@ -9654,6 +9665,10 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
     const WCHAR* szPat = c->szPat;
     const DWORD dwFlags = c->dwFlags;
     const int cchPatSnap = (szPat != nullptr) ? lstrlenW(szPat) : 0;  // 8.08: once per scan
+    // 13.23 PERF: the view stride is a scan invariant — hoisted out of the
+    // per-chunk loop (it was recomputed inside the SEH jacket for every chunk).
+    const ULONGLONG qwStride = (iViewWf == VIEW_UTF32 || iViewWf == VIEW_UTF32BE) ? 4 :
+        (iViewWf == VIEW_UTF16 || iViewWf == VIEW_UTF16BE) ? 2 : 1;
     // 8.06: decoded text never lives inside an SEH jacket. 12.12: ONE
     // grow-only decode buffer per scan (was one heap block per chunk, freed
     // through pPendingFree at the loop head); still nothrow-allocated and
@@ -9697,9 +9712,12 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
                 qwEnd = WfChunkEnd(iViewWf, uCPWf, pProbe, cbSearch, qwPos + CB_READ_CHUNK);
                 if (qwEnd > qwTo)
                 {
+                    // 13.24 FIX: WfChunkEnd prefers a line break up to 64 KB PAST the
+                    // target — clamp to qwTo after the call, not just before it.
                     qwEnd = WfChunkEnd(iViewWf, uCPWf, pProbe, cbSearch, qwTo);
+                    if (qwEnd > qwTo) qwEnd = qwTo;
                 }
-                ULONGLONG qwStride = (iViewWf == VIEW_UTF32 || iViewWf == VIEW_UTF32BE) ? 4 : (iViewWf == VIEW_UTF16 || iViewWf == VIEW_UTF16BE) ? 2 : 1;
+
                 if (qwEnd <= qwPos)
                 {
                     qwEnd = qwPos + qwStride;
@@ -11185,6 +11203,8 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
                         int cchNormCap = 0;
                         BYTE* pUtf8Buf = nullptr;
                         int cbUtf8Cap = 0;
+                        WCHAR* pDecBufEx = nullptr;   // 13.23 PERF: grow-only per export
+                        size_t cbDecCapEx = 0;
                         // The walk dereferences the mapped view, exactly like the
                         // load worker and the whole-file find — with the same SEH
                         // jacket (EXCEPTION_IN_PAGE_ERROR: the source is opened
@@ -11214,31 +11234,42 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
                             // allocate it here; pTextOwned below adopts and frees
                             // it exactly as before.
                             const DWORD cbChunkEx = (DWORD)(qwEnd - qwPos);
-                            WCHAR* pDecBufEx = new (std::nothrow) WCHAR[(size_t)cbChunkEx + 1];
-                            if (pDecBufEx == nullptr)
-                            {
-                                uResult = 0xFFFFFFFF;
-                                break;
-                            }
-                            WfChunk chunk = {};
-                            WCHAR* pTextOwned = nullptr;
-                            int cchOwned = 0;
-                            if (!WfDecodeChunk(iViewEx, uCPEx, pChunk, cbChunkEx, qwPos, &chunk, pDecBufEx, (size_t)cbChunkEx + 1))
+                            // 13.23 PERF: one grow-only decode buffer per export (the
+                            // 12.12 WfScanBody pattern) instead of one new/delete[] per
+                            // chunk — a 128 MB export did ~32 alloc/free cycles of
+                            // multi-MB blocks for nothing.
+                            if ((size_t)cbChunkEx + 1 > cbDecCapEx)
                             {
                                 delete[] pDecBufEx;
+                                cbDecCapEx = ((size_t)cbChunkEx + 1 > 65536) ? (size_t)cbChunkEx + 1 : 65536;
+                                pDecBufEx = new (std::nothrow) WCHAR[cbDecCapEx];
+                                if (pDecBufEx == nullptr)
+                                {
+                                    cbDecCapEx = 0;
+                                    uResult = 0xFFFFFFFF;
+                                    break;
+                                }
+                            }
+                            // 13.24 FIX (regresión 13.23): the decode buffer is a caller
+                            // view, not an allocation to adopt — WfDecodeChunk returns it in
+                            // chunk.pText, and "delete[] pTextOwned" freed the grow-only buffer
+                            // mid-loop (chunk 2 wrote into freed memory; the final cleanup
+                            // double-freed). A failed decode leaves the buffer for the single
+                            // common delete below.
+                            WfChunk chunk = {};
+                            if (!WfDecodeChunk(iViewEx, uCPEx, pChunk, cbChunkEx, qwPos, &chunk, pDecBufEx, (size_t)cbChunkEx + 1))
+                            {
                                 uResult = 0xFFFFFFFF;
                                 break;
                             }
-                            pTextOwned = chunk.pText;
-                            cchOwned = chunk.cch;
-                            chunk.pText = nullptr;
+                            const WCHAR* pTextOwned = chunk.pText;
+                            const int cchOwned = chunk.cch;
                             int cchNeed = cchOwned * 2 + 3;
                             if (cchNeed > cchNormCap)
                             {
                                 WCHAR* pNew = new (std::nothrow) WCHAR[(size_t)cchNeed];
                                 if (pNew == nullptr)
                                 {
-                                    delete[] pTextOwned;
                                     uResult = 0xFFFFFFFF;
                                     break;
                                 }
@@ -11248,13 +11279,8 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
                             }
                             int cchNorm = 0;
                             bool bWriteOk = false;
-                            if (pTextOwned != nullptr)
-                            {
-                                cchNorm = FxNormalizeExportChunk(pTextOwned, cchOwned, pNormBuf, &bPrevCR);
-                                bWriteOk = FxWriteUtf8Chunk(hFile, pNormBuf, cchNorm, &qwWritten, &pUtf8Buf, &cbUtf8Cap);
-                            }
-                            delete[] pTextOwned;
-                            pTextOwned = nullptr;
+                            cchNorm = FxNormalizeExportChunk(pTextOwned, cchOwned, pNormBuf, &bPrevCR);
+                            bWriteOk = FxWriteUtf8Chunk(hFile, pNormBuf, cchNorm, &qwWritten, &pUtf8Buf, &cbUtf8Cap);
                             if (!bWriteOk)
                             {
                                 uResult = 0xFFFFFFFF;
@@ -11279,6 +11305,7 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
                         }
                         delete[] pNormBuf;
                         delete[] pUtf8Buf;
+                        delete[] pDecBufEx;   // 13.23: the grow-only decode buffer
                         if (pView != nullptr) UnmapViewOfFile(pView);
                         if (hMap != nullptr) CloseHandle(hMap);
                         CloseHandle(hSrc);
@@ -12008,6 +12035,10 @@ static bool TabOpsBlocked(void)
     if (g_bWFActive) { StatusFlash(L"Find is still scanning the file."); return true; }
     if (g_hCmpThread != nullptr || g_hCmpDlg != nullptr) { StatusFlash(L"Compare is running — close its window first."); return true; }
     if (g_pZipJob != nullptr) { StatusFlash(L"ZIP extraction is running — wait for it."); return true; }
+    // 13.24 FIX: the export worker reads iView/g_uAnsiCP off the live document in
+    // its thread — a tab switch mid-export decoded the export with the OTHER tab's
+    // view. Same guard class as the family above.
+    if (g_bExportBusy) { StatusFlash(L"Export is running — wait for it or press ESC."); return true; }
     return false;
 }
 
@@ -12527,7 +12558,14 @@ static INT_PTR CALLBACK PrefViewProc(HWND hDlg, UINT message, WPARAM wParam, LPA
         if (iWW >= 0 && iWW <= 4096) g_iWrapWidth = iWW;     // 13.22: out of range keeps the current value, like Tab width / Freeze columns
         // 12.10: an out-of-range entry keeps the current value (it used to jump to 8 / 0 silently)
         const int iTW = (int)GetDlgItemInt(hDlg, IDC_PREF_TABW, nullptr, FALSE);
-        if (iTW >= 1 && iTW <= 16) g_iTabWidth = iTW;
+        if (iTW >= 1 && iTW <= 16 && iTW != g_iTabWidth)
+        {
+            g_iTabWidth = iTW;
+            // 13.23 FIX: the TV_VisCol memo key does not carry the tab width, so a
+            // width change left the cache serving columns computed with the OLD
+            // width until the text changed; reset it here like a text change does.
+            TvVisMemoReset();
+        }
         const int iFC = (int)GetDlgItemInt(hDlg, ID_VIEW_FREEZECOLS, nullptr, FALSE);
         if (iFC >= 0 && iFC <= 200) g_iFreezeCols = iFC;   // 12.12: 200 = the IDD_FREEZECOLS/INI cap — 512 silently dropped to 200 after restart
         const int iFont = (int)SendDlgItemMessageW(hDlg, IDC_PREF_FONTSIZE, CB_GETCURSEL, 0, 0);
@@ -14369,29 +14407,18 @@ void RunLoadJob(LoadJob* pJob)
     // thread no longer scans tens of millions of characters, it delivers.
     try
     {
-        // 13.00: Image mode — WIC decode on the worker (BGRA heap); UI only wraps a DIB.
+        // 13.00: Image mode — WIC decode on the worker into a DIB section; the UI adopts it.
         if (pJob->iDetected == VIEW_IMAGE)
         {
             pJob->pText = nullptr;
             pJob->cchText = 0;
             // COM for WIC on this worker (UI already inited apartment for the process).
             const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-            BYTE* bgra = nullptr;
-            int cx = 0, cy = 0, bpp = 0;
-            if (ImageDecodeBGRA(pJob->pBytes, pJob->cbFile, &bgra, &cx, &cy, &bpp,
-                                pJob->imgFmt, (int)_countof(pJob->imgFmt)))
-            {
-                pJob->pImgBGRA = bgra;
-                pJob->imgCx = cx;
-                pJob->imgCy = cy;
-                pJob->imgBpp = bpp;
-            }
-            else
-            {
-                // Leave pImgBGRA null — UI falls back to hex.
-                pJob->iDetected = VIEW_HEX;
-            }
-            if (hrCo == S_OK)
+            pJob->hImgDib = ImageDecodeDib(pJob->pBytes, pJob->cbFile, &pJob->pImgBits,
+                &pJob->imgCx, &pJob->imgCy, &pJob->imgBpp, pJob->imgFmt, (int)_countof(pJob->imgFmt));
+            if (pJob->hImgDib == nullptr)
+                pJob->iDetected = VIEW_HEX;     // UI falls back to hex
+            if (SUCCEEDED(hrCo))               // S_FALSE must be balanced too
                 CoUninitialize();
         }
         else
@@ -14607,15 +14634,14 @@ void ApplyLoadResult(LoadJob* pJob)
     BOOL bDelivered = TRUE;
     if (iView == VIEW_IMAGE)
     {
-        // 13.00: worker BGRA if present; else UI WIC decode.
+        // 13.00: worker DIB if present; else UI WIC decode.
         bool ok = false;
-        if (pJob->pImgBGRA != nullptr)
+        if (pJob->hImgDib != nullptr)
         {
-            BYTE* adopt = pJob->pImgBGRA;
-            pJob->pImgBGRA = nullptr;
-            ok = ImageAdoptBGRA(adopt, pJob->imgCx, pJob->imgCy, pJob->imgBpp, pJob->imgFmt);
-            if (ok)
-                ImagePresent();   // LayoutEdit + Fit + first paint
+            ImageAdoptDib(pJob->hImgDib, pJob->pImgBits, pJob->imgCx, pJob->imgCy, pJob->imgBpp, pJob->imgFmt);
+            pJob->hImgDib = nullptr;        // owned by g_img now
+            ok = true;
+            ImagePresent();                 // fit + layout + first paint
         }
         else
         {
@@ -16599,7 +16625,6 @@ struct TvVisColMemo
     int iCol;
 };
 static TvVisColMemo s_visMemo0 = { nullptr, -1, false, -1, -1, 0 };
-static void TvVisMemoReset(void);   // defined once both slots exist (below)
 
 static TvVisColMemo s_visMemo1 = { nullptr, -1, false, -1, -1, 0 };
 static void TvVisMemoReset(void) { s_visMemo0.pText = nullptr; s_visMemo1.pText = nullptr; }
@@ -21952,6 +21977,12 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
     case WM_KILLFOCUS: HideCaret(hWnd); DestroyCaret(); return 0;
     case WM_GETDLGCODE: return DLGC_WANTALLKEYS;
     case WM_SIZE:
+        if (iView == VIEW_IMAGE && g_img.active)
+        {
+            ImageClampPan();
+            InvalidateRect(hWnd, nullptr, FALSE);
+            return 0;
+        }
         if (iHexLineH > 0)
         {
             SCROLLINFO si = {}; si.cbSize = sizeof(si); si.fMask = SIF_PAGE;
@@ -29089,11 +29120,18 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
         if (bMagicZip || bMagicGz || bExtArc)
         {
             const char* err = nullptr;
-            BYTE* handoff = pFileBytes;
-            pFileBytes = nullptr;
+            // 13.23 FIX: ZipOpenMem frees the buffer on EVERY failure path, so the
+            // old "restore pFileBytes = handoff" reintroduced a freed pointer
+            // (ShowViewSafely decoded freed memory; ResetViewer double-deleted).
+            // Clone first, hand a copy that ZipOpenMem may own, and restore the
+            // original only when the open failed.
             const DWORD handoffCb = cbFile;
-            cbFile = 0;
-            ZipArc* nested = ZipOpenMem(handoff, (size_t)handoffCb, 2, &err);
+            BYTE* handoff = new (std::nothrow) BYTE[handoffCb ? handoffCb : 1];
+            if (handoff != nullptr && handoffCb != 0)
+                memcpy(handoff, pFileBytes, handoffCb);
+            ZipArc* nested = (handoff != nullptr && handoffCb != 0)
+                ? ZipOpenMem(handoff, (size_t)handoffCb, 2, &err)
+                : nullptr;
             if (nested != nullptr)
             {
                 if (g_zipDepth < kZipStackMax && g_pZip != nullptr)
@@ -29140,9 +29178,9 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
                 delete pJob;
                 return;
             }
-            // OpenMem failed — restore buffer for normal view.
-            pFileBytes = handoff;
-            cbFile = handoffCb;
+            // OpenMem failed — the live buffer was never handed off (the clone was
+            // freed by ZipOpenMem on its failure path), so the view falls back to
+            // the normal text/hex rendering of the member bytes.
         }
     }
 
@@ -29272,21 +29310,11 @@ static void ZipViewSibling(int delta)
     // file member selected (Enter/Bksp from there keeps walking backwards).
     // Before, EnterZipMode always selected member 0, so walking backwards
     // through archives restarted at the TOP of each previous one.
-    if (delta < 0 && g_bZipMode && g_pZip != nullptr)
-    {
-        // 9.09: same painted-range bound as the 9.08 entry in EnterZipMode.
-        const unsigned nAllSib = ZipCount(g_pZip);
-        const unsigned nSib = (nAllSib > kZipListMax) ? (unsigned)kZipListMax : nAllSib;
-        for (unsigned k = nSib; k > 0; k--)
-        {
-            if (!ZipEntryIsDir(g_pZip, k - 1))
-            {
-                g_iZipSel = (int)k - 1;
-                ZipFocusSel();
-                break;
-            }
-        }
-    }
+    // 13.23 SIMP: the backwards-select sweep was removed — the one-shot
+    // g_bZipEnterBackwards seed (set by ViewSiblingFile right before LoadFile)
+    // already runs the identical loop with the same kZipListMax bound inside
+    // EnterZipMode, and for a sibling archive LoadFile->EnterZipMode is
+    // synchronous, so this block repeated it with the same result.
 }
 
 static void ZipReturnFromEntry(void)
@@ -29297,6 +29325,8 @@ static void ZipReturnFromEntry(void)
         return;
     }
     g_bZipReturn = false;
+    ClearBookmarks();          // 13.24 FIX: the member view's bookmarks/filter stayed
+    FilterClear(false);        // live when returning to the list (Enter clears both; Esc didn't)
     g_bZipMode = true;
     if (pFileBytes != nullptr)
     {
@@ -29599,10 +29629,20 @@ static void ListerToggleTag(void)
     // 12.18: keep g_cListerTagged in sync (status bar reads it, only scan used to set it)
     if (bOn) g_cListerTagged++;
     else if (g_cListerTagged > 0) g_cListerTagged--;
+    const int iTagged = g_iListerSel;
     if (g_iListerSel + 1 < g_cLister)
         g_iListerSel++;
     if (g_hLv != nullptr && IsWindowVisible(g_hLv))
-        LvFillFromLister();
+    {
+        // 13.24 FIX (regresión 13.23): redraw the TAGGED row (the one whose glyph
+        // changed), not the row the selection moved to. 13.23 redrew iListerSel
+        // AFTER the ++ and the ● stayed invisible until the next repaint.
+        // 13.23 PERF: a full LvFillFromLister() here re-measured every column,
+        // rebuilt headers and STARTED A NEW ICON-PREWARM THREAD per Ins keypress —
+        // to update one glyph on one row. Redraw the row instead; the selection
+        // move follows on the next arrow key as before.
+        ListView_RedrawItems(g_hLv, iTagged, iTagged);
+    }
     else
         ListerFocusSel();
     UpdateStatusBar(true);                 // 12.11: the footer counts tagged rows
@@ -30528,6 +30568,15 @@ static void LvFillFromZip(void)
         rs.nameOff = (unsigned)g_zipSnapNames.size();
         g_zipSnapNames.insert(g_zipSnapNames.end(), nameW, nameW + nName);
         rs.sizeOff = rs.dateOff = rs.timeOff = 0;
+        // 13.23 FIX: offset 0 in the format pool IS the "not preformatted"
+        // sentinel in LvGetDispInfo — the first row of every fill fell on it and
+        // paid the slow per-cell format on EVERY paint. Park one dummy WCHAR at
+        // the head of the pool so no real slice can start at 0.
+        if (i == 0)
+        {
+            g_zipSnapFmt.clear();
+            g_zipSnapFmt.push_back(L'\0');
+        }
         // 12.19: preformat size/date/time once per fill
         if (!rs.isDir)
         {
@@ -30578,9 +30627,11 @@ static void LvGetDispInfo(NMLVDISPINFOW* pInfo)
     {
         if (UNLIKELY(g_pZip == nullptr))
             return;
-        const unsigned nAll = ZipCount(g_pZip);
-        const int n = (int)((nAll > kZipListMax) ? (unsigned)kZipListMax : nAll);
-        if (UNLIKELY(i >= n))
+        // 13.24 PERF: the snapshot size IS the clamped count (the ListView was
+        // created with exactly n items); ZipCount() per cell was per-visible-cell
+        // work on every scroll.
+        const int n = (int)g_zipSnap.size();
+        if (UNLIKELY(i < 0 || i >= n))
             return;
         // 12.12: the per-cell central-directory re-parse is gone — read the
         // snapshot LvFillFromZip built. The direct parse stays as the
@@ -31831,7 +31882,8 @@ void LoadSettings(void)
     {
         fr.Flags |= FR_WHOLEWORD;               // the Find dialog starts checked (it reports its own flags at Find Next)
     }
-    GetPrivateProfileStringW(L"Session", L"LastFile", L"", g_szLastSession, MAX_PATH, g_szIniPath);
+    // 13.24 PERF: LastFile is IN the [Session] block read once below — the
+    // dedicated per-key API call re-opened and re-parsed the whole INI again.
     // 11.01 / 12.16: the saved tab set (real files only; see SaveSettings).
     // ONE GetPrivateProfileSectionW for the whole [Session] block — Count,
     // Active and the numbered entries — instead of Count + N strings + Active
@@ -32055,8 +32107,11 @@ void SaveSettings(void)
     {
         const WCHAR* szPath = (i == g_iTab) ? g_szCurrentFile : g_tabs[i].szFile;
         const int iLine = (i == g_iTab) ? g_tv.iFirstVisible : g_tabs[i].tv.iFirstVisible;
-        if (szPath[0] == L'\0' || szPath[0] == L'(' ||
-            GetFileAttributesW(szPath) == INVALID_FILE_ATTRIBUTES)
+        // 13.24 PERF: the per-tab attribute probe re-introduced the blocking
+        // per-path I/O that the startup removed in 12.12 — a dead UNC share
+        // stalled app exit for seconds per tab. A missing file just fails to
+        // open at restore, same as startup.
+        if (szPath[0] == L'\0' || szPath[0] == L'(')
         {
             continue;
         }

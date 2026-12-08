@@ -21,6 +21,7 @@
 //        SetFilePointerEx, no position cache). SIMP: kind/llPos/INVALID_HANDLE
 //        bookkeeping, ExtIsTar/TarGz/GzFamily, AsciiEndsWithI, duplicated gzip
 //        open paths and dead stores removed.
+// 13.30: FIX GNU base-256 TAR sizes (zero bytes are digits, not terminators).
 #include "miniz_config.h"
 #include "miniz.h"
 
@@ -235,22 +236,21 @@ static ULONGLONG TarParseOctal(const char* p, int n)
     ULONGLONG v = 0;
     int i = 0;
     while (i < n && p[i] == ' ') i++;          // leading pad spaces
-    // 12.12: GNU base-256 size (bit 0x80 on the first byte, big-endian) —
-    // sizes > 8 GiB. Without it the member parsed as 0 and its data bytes
-    // were read as tar headers.
+    // GNU base-256 size (bit 0x80 on the first byte, big-endian) — sizes > 8 GiB.
+    // The field is binary: zero bytes are digits, not terminators. Saturated so the
+    // caller's block arithmetic cannot wrap.
     if (n > 0 && (p[0] & 0x80) != 0)
     {
-        for (int j = 1; j < n && p[j] != 0; j++)
+        v = (ULONGLONG)(p[0] & 0x7F);
+        for (int j = 1; j < n; j++)
+        {
+            if (v >> 54) return 1ull << 62;
             v = (v << 8) | (ULONGLONG)(unsigned char)p[j];
+        }
         return v;
     }
-    for (; i < n; i++)
-    {
-        const char c = p[i];
-        if (c == 0 || c == ' ') break;
-        if (c < '0' || c > '7') break;
-        v = (v << 3) + (ULONGLONG)(c - '0');
-    }
+    for (; i < n && p[i] >= '0' && p[i] <= '7'; i++)   // NUL / space / junk ends the field
+        v = (v << 3) + (ULONGLONG)(p[i] - '0');
     return v;
 }
 

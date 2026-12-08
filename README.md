@@ -1,6 +1,6 @@
 # 4More
 
-**The lightweight, high-speed, read-only file viewer for Windows.** (v13.22)
+**The lightweight, high-speed, read-only file viewer for Windows.** (v13.30)
 
 Open any file — from a 100-byte note to a multi-hundred-gigabyte log — instantly, with almost no memory, zero freezes, and zero dependencies.  
 4More is a pure Win32 viewer: one small executable, no MFC, no .NET, no runtime redistributables. It shows text in every common encoding and classic hexadecimal dumps, keeps memory strictly bounded, and never blocks the UI while reading.
@@ -21,6 +21,13 @@ dir | 4More               view a command’s output (stdin)
 ```
 
 ---
+
+## What's new in 13.30
+
+- **Image mode:** no flicker while dragging, zooming or loading; faster startup (WebP/HEIF decoders are probed on first use) and lower peak memory (decoded directly into the bitmap).
+- **Find in Files:** up to 512 results are listed and a capped list says so; over-long paths are skipped.
+- **Archives:** TAR members with GNU base-256 sizes are read correctly.
+- **Tray:** the icon comes back after Explorer restarts.
 
 ## What's new in 13.22
 

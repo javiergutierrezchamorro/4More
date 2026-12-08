@@ -1,6 +1,7 @@
 //{{NO_DEPENDENCIES}}
 // Microsoft Visual C++ generated include file.
 // Used by 4More.rc
+// 4More Build 13.30
 //
 #define IDS_APP_TITLE                   103
 #define IDD_ABOUTBOX                    103

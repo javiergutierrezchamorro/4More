@@ -1,4 +1,4 @@
-/* miniz_build.c — 4More translation unit for miniz.
+/* miniz_build.c — 4More translation unit for miniz (Build 13.30).
    Pulls miniz_config.h *before* miniz so MINIZ_NO_* strip
    writer / deflate / stdio / zlib names. miniz.c itself is untouched. */
 #include "miniz_config.h"

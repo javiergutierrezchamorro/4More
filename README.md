@@ -1,6 +1,99 @@
 # 4More
 
-**The lightweight, high-speed, read-only file viewer for Windows.** (v13.40)
+## 13.44 — fourth sweep (icon unification + write-only cleanup)
+
+Icons:
+- ONE icon resource: IDI_SMALL and small.ico removed (the old design);
+  every icon load — window class big/small, About, tray — now goes through
+  IDI_MY4MORE, whose 16/24/32/48/256 images cover the small sizes too
+  (LoadImage picks the best image for the requested size).
+
+Write-only sweep (written but never read):
+- TVMappedView::cbView — field and its two writes removed.
+- HashAlgSlot::cbObj — field and its write removed (the local it copied
+  is the one actually used).
+- The three out-param sinks required by signatures (TvDecoLineColor's
+  band flag, EditGetSel's anchor in ToggleBookmark/NextBookmark) stay —
+  deliberate, already marked by the author. ~250 globals and every struct
+  field audited: no other write-only variables.
+
+Cleanup:
+- No other orphans: every file in the tree is referenced by the project.
+- .rc: orphaned 3.12 comment fragment removed; header comment corrected
+  (13.43 DID change resources: VERSIONINFO).
+- Docs: .cpp header changelog caught up with 13.42/13.43 blocks; headers
+  of 4More.h/4MoreZip.h and the README tagline updated. Version 13.44.
+
+
+## 13.43 — third sweep (icon/manifest audit + regression re-check)
+
+Errors (13.42 regressions, caught by re-auditing the 13.42 patches):
+- ZipOpenGz: the 13.42 ZIP-fallback for forced-TAR gzip payloads read the
+  buffer AFTER ZipOpenTarMem freed it (own=1) — use-after-free. The PK
+  signature is now probed BEFORE handing the buffer over; ZipOpenZipMem owns
+  and frees it on every failure path.
+- SaveSettings: FROZEN zip-member tabs still wrote the synthetic
+  "archive\member" path to [Session] (13.42 only covered the active tab) —
+  "Could not open the file." still popped up per frozen member tab at start.
+- ZipApplyExtractResult: a deferred pop flag left stale behind the teardown
+  branch made the NEXT extract take the wrong branch once.
+
+Behaviour/robustness:
+- 4More.manifest: description now matches the About box text, added
+  requestedExecutionLevel asInvoker (deterministic UAC behaviour) and
+  longPathAware (paths beyond 260 chars work when the system allows them).
+- 4More.rc: new VERSIONINFO block (FileDescription / ProductName /
+  FileVersion / ProductVersion 13.43.0.0) — Explorer Properties and
+  installers now show the same facts as the About box.
+- ZipOpen: the gz/tar path opens with FILE_FLAG_SEQUENTIAL_SCAN (it reads
+  front-to-back); the ZIP path keeps RANDOM_ACCESS (it jumps to the central
+  directory and then to members).
+
+Simplification:
+- MemIsZip: one spelling of the 4-byte PK signature (was repeated 3 times).
+
+Icon audit: 4More.ico (16/24/32/48/256) verified in every site: window class
+big+small, About WM_SETICON + dialog template, tray, .rc ICON entries and
+vcxproj Image list. Version identity bumped 13.42 -> 13.43.
+
+
+## 13.42 — second sweep (deep re-audit)
+
+Errors:
+- ZipApplyExtractResult: double free of the extract buffer when a nested-list
+  exit was deferred behind the extract (explicit delete[] + the job destructor).
+- DbfParse: a malformed dBase file with a length-0 logical ('L') field read one
+  byte past the record buffer.
+- Minimize-to-tray: when Shell_NotifyIcon(NIM_ADD) failed, the icon leaked and
+  the window stayed hidden and unreachable; TrayAdd now reports failure, frees
+  the icon and the minimize path re-shows the window.
+- Session save: a zip-member view wrote the synthetic "archive\member" path to
+  [Session] (LastFile + tab set), so ReopenLastFile / session restore chased a
+  ghost path on every start. Member views are transient now; the container is
+  what LastFile keeps.
+- EnsureUnicodeIni: a second instance could DeleteFile the .tmp it never
+  created and break the winner's atomic rename (race).
+
+Behaviour/robustness:
+- Find in Files: UTF-16 files without a BOM are decoded (the viewer opens them;
+  the scan used to discard them as binary and silently missed hits).
+- ZipOpenGz: a forced-TAR gzip whose payload is a ZIP now falls back to the ZIP
+  path on the PK signature instead of failing with "no tar entries".
+
+Dead code / simplification:
+- ThFaceClr removed (unreferenced since the 12.04 header-band change).
+- WfEncHeadSkip: one helper for the BOM/orphan-surrogate head-skip rules that
+  WfCharsOfBytes and WfBytesOfChars each carried by hand.
+- CsvBandRect: one source of truth for the active-column band geometry
+  (CsvBandStage / CsvPaintActiveColBand carried two 14-line copies).
+
+Performance:
+- ViewSiblingFile: reserve() on the name pool/offsets — a 20k-entry directory
+  re-copied the pool ~15 times while growing.
+- Version identity bumped 13.41 -> 13.42.
+
+
+**The lightweight, high-speed, read-only file viewer for Windows.** (v13.44)
 
 Open any file — from a 100-byte note to a multi-hundred-gigabyte log — instantly, with almost no memory, zero freezes, and zero dependencies.  
 4More is a pure Win32 viewer: one small executable, no MFC, no .NET, no runtime redistributables. It shows text in every common encoding and classic hexadecimal dumps, keeps memory strictly bounded, and never blocks the UI while reading.
@@ -21,6 +114,18 @@ dir | 4More               view a command’s output (stdin)
 ```
 
 ---
+
+## What's new in 13.41
+
+- **Audit pass** over the whole source: 15 correctness fixes (a whole-word
+  heap under-read in the file-wide find, an O(n²) fold scan on all-uppercase
+  files, a use-after-free when leaving a nested archive mid-extract, a
+  32-bit overflow in the dBase memo reader, the missing 13.24 cursor
+  restore, the broken ReopenLastFile, truncated-TAR padding, 2-byte "PK"
+  gzip probing and more), dead code removed (unreachable BOLD machinery,
+  dead header band, redundant miniz config), and performance work for
+  x86/x64/ARM64 (wmemchr line splitting, memcpy fast path in compare,
+  single alpha-blend, right-edge clamp for huge CSV fields).
 
 ## What's new in 13.30
 

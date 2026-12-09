@@ -1,4 +1,4 @@
-// 4More.h — main header for the 4More file viewer (Build 13.40)
+// 4More.h — main header for the 4More file viewer (Build 13.44)
 // Includes the Windows SDK, common controls, common dialogs, and the
 // project's own resource IDs (resource.h). Kept as a single include so
 // the .cpp only needs #include "4More.h".

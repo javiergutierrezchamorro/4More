@@ -1,5 +1,5 @@
 @ECHO OFF
-REM 4More Build 13.30
+REM 4More Build 13.44
 SET U=D:\FICHEROS\UTIL
 DEL /Q 4More32.exe 4More64.exe 4MoreA64.exe 2>NUL
 COPY /Y Release\4More.exe 4More32.exe >NUL

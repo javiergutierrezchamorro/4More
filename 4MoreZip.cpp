@@ -167,6 +167,7 @@ static BYTE* GzInflate(const BYTE* src, size_t srcLen, size_t* pOutLen, const ch
     size_t cap = srcLen - body;
     cap = (cap < (size_t)kArcMemMax / 8u) ? cap * 8u : (size_t)kArcMemMax;
     if (cap < 65536u) cap = 65536u;
+    if (cap > (size_t)kArcMemMax / 4u) cap = (size_t)kArcMemMax / 4u;   // 13.41: a .gz of >=32 MB reserved 256 MB up front (a ~1:1-compressed payload could then fail to open on 32-bit); the doubling loop grows to kArcMemMax anyway
     BYTE* out = (BYTE*)malloc(cap);
     if (out == NULL)
     {
@@ -402,7 +403,10 @@ static int TarParse(ZipArc* z, const char** pErr)
         if (blocks * 512ull > (ULONGLONG)avail)
         {
             // truncated archive: the last entry keeps what is there
-            e->size = (ULONGLONG)avail;
+            // 13.41: min(declared, avail) — the plain avail overshot by up to
+            // 510 padding bytes when the cut fell inside the entry's padding
+            // (the list and the extract read the padding as data).
+            e->size = (qwSize < (ULONGLONG)avail) ? qwSize : (ULONGLONG)avail;
             break;
         }
         off = dOff + (size_t)(blocks * 512ull);
@@ -540,6 +544,15 @@ static ZipArc* ZipOpenGzSingle(BYTE* mem, size_t cb, LPCWSTR pszPath, const char
     return z;
 }
 
+// 13.43: ONE spelling of the 4-byte "PK..." signature (empty / spanned /
+// multipart member variants) — the gzip payload probe and ZipOpenMem share it.
+static int MemIsZip(const BYTE* p, size_t cb)
+{
+    return cb >= 4 && p[0] == 0x50 && p[1] == 0x4B &&
+        ((p[2] == 0x03 && p[3] == 0x04) || (p[2] == 0x05 && p[3] == 0x06) ||
+         (p[2] == 0x07 && p[3] == 0x08));
+}
+
 // Inflate a gzip buffer (frees src) and open what is inside: TAR, ZIP or a single member.
 static ZipArc* ZipOpenGz(BYTE* src, size_t cb, int own, int bForceTar, LPCWSTR pszPath, const char** pErr)
 {
@@ -547,9 +560,24 @@ static ZipArc* ZipOpenGz(BYTE* src, size_t cb, int own, int bForceTar, LPCWSTR p
     BYTE* mem = GzInflate(src, cb, &cbOut, pErr);      // sets *pErr whenever it fails
     MemFree(src, own);
     if (mem == NULL) return NULL;
+    // 13.43 (regression): probe the ZIP signature BEFORE handing the buffer to
+    // ZipOpenTarMem — on failure (own=1) it frees the buffer, so the 13.42
+    // post-failure fallback read FREED memory. A forced .tar.gz whose payload
+    // is actually a ZIP (mislabelled container) goes straight to the ZIP path;
+    // ZipOpenZipMem frees mem on every failure path, so ownership stays single.
+    // A real TAR whose first entry name starts with the control bytes PK\x03/x04
+    // is not producible by any real archiver.
+    if (bForceTar && MemIsZip(mem, cbOut))
+    {
+        if (pErr) *pErr = NULL;
+        return ZipOpenZipMem(mem, cbOut, 1, pErr);
+    }
     if (bForceTar || MemLooksLikeTar(mem, cbOut))
         return ZipOpenTarMem(mem, cbOut, 1, pErr);
-    if (cbOut >= 4 && mem[0] == 0x50 && mem[1] == 0x4B)    // file.zip.gz
+    // 13.41: full 4-byte signature (same as ZipLooksLikeZip) — the 2-byte
+    // "PK" probe committed any inflated text that STARTS with "PK" to the
+    // ZIP path: the open failed and the gzip-payload fallback never ran.
+    if (MemIsZip(mem, cbOut))
         return ZipOpenZipMem(mem, cbOut, 1, pErr);
     return ZipOpenGzSingle(mem, cbOut, pszPath, pErr);
 }
@@ -570,9 +598,14 @@ ZipArc* ZipOpen(LPCWSTR pszPath, const char** pErr)
     const int bTarGz = bTgz || (dot - pszPath >= 4 && lstrcmpiW(dot, L".gz") == 0 && StrCmpNIW(dot - 4, L".tar", 4) == 0);
     const int bTar = (lstrcmpiW(dot, L".tar") == 0);
 
+    // 13.43: the gz/tar path reads the file front-to-back — give the cache
+    // manager the sequential-scan hint; the ZIP path jumps around (central
+    // directory at the end, then members) and keeps random access.
+    const DWORD dwArcFlags = (bGz || bTar)
+        ? (FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN)
+        : (FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS);
     HANDLE hFile = CreateFileW(pszPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                               NULL, OPEN_EXISTING,
-                               FILE_ATTRIBUTE_NORMAL | FILE_FLAG_RANDOM_ACCESS, NULL);
+                               NULL, OPEN_EXISTING, dwArcFlags, NULL);
     if (hFile == INVALID_HANDLE_VALUE)
     {
         if (pErr) *pErr = "cannot open file";
@@ -645,7 +678,7 @@ ZipArc* ZipOpenMem(BYTE* data, size_t len, int own, const char** pErr)
     }
     if (len >= 2 && data[0] == 0x1F && data[1] == 0x8B)
         return ZipOpenGz(data, len, own, 0, NULL, pErr);
-    if (len >= 4 && data[0] == 0x50 && data[1] == 0x4B)
+    if (MemIsZip(data, len))   // 13.41: full signature (a "PK…" text is not a ZIP)
         return ZipOpenZipMem(data, len, own, pErr);
     if (MemLooksLikeTar(data, len))
         return ZipOpenTarMem(data, len, own, pErr);
@@ -752,7 +785,11 @@ BYTE* ZipExtract(ZipArc* z, unsigned i, size_t maxBytes, size_t* pOutSize, const
         if (!st.m_is_supported) { if (pErr) *pErr = "unsupported compression method"; return NULL; }
         const bool bTrunc = (st.m_uncomp_size > (mz_uint64)maxBytes);
         size_t need = bTrunc ? maxBytes : (size_t)st.m_uncomp_size;
-        BYTE* out = new (std::nothrow) BYTE[need ? need : 1];
+        // 13.41: value-initialized — mz_zip_reader_extract_to_mem returns
+        // success WITHOUT writing when the central directory says
+        // comp_size == 0 while uncomp_size > 0; the caller then read `need`
+        // bytes of uninitialised heap.
+        BYTE* out = new (std::nothrow) BYTE[need ? need : 1]();
         if (out == NULL) { if (pErr) *pErr = "out of memory"; return NULL; }
         if (bTrunc)
         {

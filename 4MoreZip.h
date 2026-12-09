@@ -1,5 +1,5 @@
 // 4MoreZip.h — archive browse/view helpers (miniz, no DLL)
-// Build 13.40
+// Build 13.44
 // 9.19: ZIP + TAR + gzip (.gz / .tar.gz / .tgz / .svgz). Same API as
 // the ZIP-only 9.02 surface: open, list by index, extract one entry to a
 // heap buffer without writing anything to disk.

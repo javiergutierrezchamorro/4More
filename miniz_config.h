@@ -52,13 +52,8 @@
  * Comment out the next line if you want direct *(uint16/32*) loads. */
 #define MINIZ_UNALIGNED_USE_MEMCPY
 
-/* 64-bit registers: auto-set by miniz for _M_X64 / _WIN64.
- * Optional explicit force for x64-only builds:
- */
-#if defined(_M_X64) || defined(_WIN64)
-#ifndef MINIZ_HAS_64BIT_REGISTERS
-#define MINIZ_HAS_64BIT_REGISTERS 1
-#endif
-#endif
+/* 13.41: the 64-bit-register block is gone — miniz.h itself defines
+ * MINIZ_HAS_64BIT_REGISTERS for _M_X64/_WIN64 (and more: __MINGW64__, LP64),
+ * so this #if could never change the outcome. */
 
 #endif /* MINIZ_CONFIG_H_ */

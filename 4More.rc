@@ -1,5 +1,14 @@
-// 4More.rc — recursos del visor (Build 13.53)
+// 4More.rc — recursos del visor (Build 14.01)
 //
+// 13.56: auditoría profunda post-13.55 — unificación de los cinco filtros
+// de rango de vistas (ViewIsEncoding / ViewIsAny) y tiendas muertas fuera
+// del diálogo Find Bytes. VERSIONINFO -> 13.56.0.0. Compilar junto al
+// 4More.cpp 13.56.
+// 13.55: cierre estable de la línea 13.5x (TaskDialog bajo cualquier
+// configuración de build, crash del pintado CSV, restore WS7, ZIP).
+// VERSIONINFO -> 13.55.0.0. Compilar junto al 4More.cpp 13.55.
+// 13.54: Encoding gana WS/VDE (7-bit, strip bit 8) junto a EBCDIC;
+// VERSIONINFO -> 13.54.0.0.
 // 13.46: thumbnails de vídeo (MF first frame + shell factory). // 13.47: ordinal en el título + fit bidireccional. // 13.50: hojeo sin modal. // 13.51: guard busy primero. // 13.52: caché de carpeta, MF por proceso. // 13.53: auditoría de verificación completa; VERSIONINFO -> 13.53.0.0.
 // 13.45: WEBP/HEIF/AVIF vuelven a abrirse como imagen (la clasificación ya
 // no pasa por una sonda de GUID corrupta); VERSIONINFO -> 13.45.0.0.
@@ -351,6 +360,35 @@
 //      Propiedades → Herramienta Manifiesto → Manifiesto de entrada
 //      = 4More.manifest.
 // MinGW no se ve afectado: windres no genera manifiesto propio.
+//
+// 13.55, REDES DE SEGURIDAD: sea cual sea la configuración de enlacado,
+// este .rc embebe TAMBIÉN el mismo 4More.manifest como RT_MANIFEST de id
+// IDR_MANIFEST_PRIV (401), un id que el cargador ignora. AppMsgBox lo
+// activa como contexto de activación PRIVADO alrededor de cada llamada a
+// TaskDialogIndirect, de modo que el TaskDialog funciona incluso cuando
+// el manifiesto efectivo del exe carece de la dependencia de
+// Common-Controls 6 (caso B sin "Manifiesto de entrada", o /MANIFEST por
+// defecto): en la 13.54 esa configuración degradaba cada diálogo a un
+// MessageBox clásico y silencioso. Ver 4More.cpp, AppTaskDialogIndirect.
+//
+// 13.57: tercer nivel de rescate en AppMsgBox — si el exe llega sin
+// manifiesto v6 de proceso NI recurso 401 (merge parcial del árbol, la
+// regresión 13.56: el cuadro salía sin el pie "4More 13.xx"), se crea el
+// contexto privado desde el manifiesto que comctl32.dll v6 lleva incrustado
+// (RT_MANIFEST id 2). Cada nivel deja traza en OutputDebugString y
+// Help > About muestra qué nivel sirvió el último cuadro.
+//
+// 13.58: el tercer nivel cambia de fuente — el nivel 13.57 exigía el
+// manifiesto incrustado del MÓDULO comctl32, pero sin contexto v6 el único
+// módulo mapeable es el 5.82, que no lleva ningún recurso de manifiesto, así
+// que ese nivel jamás pudo crear el contexto que él mismo debía aportar.
+// Ahora AppMsgBox escribe la dependencia Common-Controls 6 en
+// %TEMP%\4More_TaskDialog.manifest y crea el contexto desde ese fichero
+// (autoabastecido). Además, la resolución de TaskDialogIndirect se mueve a
+// DENTRO del contexto activado (orden carga→resuelve→llama corregido) y
+// añade el fallback por ordinal 345 para la tabla de exportación de
+// comctl32 6.0 sin nombres. Help > About ahora informa: direct / ctx 401 /
+// ctx temp / MSGBOX!
 
 #include "windows.h"
 #include "resource.h"
@@ -359,8 +397,8 @@
 // the About box shows: name, purpose, version. Synced with APP_VERSION
 // (4More.cpp) and the manifest at each release.
 1 VERSIONINFO
- FILEVERSION    13,53,0,0
- PRODUCTVERSION 13,53,0,0
+ FILEVERSION    14,1,0,0
+ PRODUCTVERSION 14,1,0,0
  FILEFLAGSMASK  0x3fL
  FILEFLAGS      0x0L
  FILEOS         0x40004L
@@ -371,11 +409,11 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription",  "4More - read-only file viewer: pages, encodings, hex."
-            VALUE "FileVersion",      "13.53.0.0"
+            VALUE "FileVersion",      "14.01.0.0"
             VALUE "InternalName",     "4More"
             VALUE "OriginalFilename", "4More.exe"
             VALUE "ProductName",      "4More"
-            VALUE "ProductVersion",   "13.53.0.0"
+            VALUE "ProductVersion",   "14.01.0.0"
         END
     END
     BLOCK "VarFileInfo"
@@ -391,6 +429,11 @@ END
 #ifndef NO_RC_MANIFEST
 1 24 "4More.manifest"
 #endif
+
+// 13.55: misma XML bajo un id inerte (el cargador sólo lee el id 1).
+// AppMsgBox lo activa como contexto privado alrededor de cada
+// TaskDialogIndirect; ver el comentario de arriba y 4More.cpp.
+IDR_MANIFEST_PRIV 24 "4More.manifest"
 
 
 /////////////////////////////////////////////////////////////////////////////
@@ -512,6 +555,7 @@ BEGIN
             MENUITEM "&Unicode (UTF-16 LE)",                ID_VIEW_UNICODE
             MENUITEM "UTF-16 &BE",                          ID_VIEW_UTF16BE
             MENUITEM "&EBCDIC",                             ID_VIEW_EBCDIC
+            MENUITEM "WS/&VDE (7-bit, strip bit 8)",        ID_VIEW_WS7
             MENUITEM SEPARATOR
             MENUITEM "UTF-&32 LE",                      ID_VIEW_UTF32LE
             MENUITEM "UTF-32 &BE",                      ID_VIEW_UTF32BE
@@ -543,7 +587,7 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "&Next Page\tPgDn",                    ID_VIEW_NEXTPAGE
         MENUITEM "&Previous Page\tPgUp",                ID_VIEW_PREVPAGE
-        MENUITEM "&Refresh\tF5",                        ID_VIEW_REFRESH
+        MENUITEM "&Refresh\tCtrl+R",                    ID_VIEW_REFRESH
         MENUITEM "&Tail File\tAlt+T",                   ID_VIEW_TAIL
         MENUITEM SEPARATOR
         POPUP "He&x Layout"
@@ -653,7 +697,7 @@ BEGIN
     VK_F2,          ID_EDIT_PREVBOOKMARK,   VIRTKEY, CONTROL, NOINVERT
     VK_F3,          ID_FINDNEXT,             VIRTKEY, NOINVERT
     VK_F3,          ID_FIND_PREV,            VIRTKEY, SHIFT, NOINVERT
-    VK_F5,          ID_VIEW_REFRESH,        VIRTKEY, NOINVERT
+    "R",            ID_VIEW_REFRESH,        VIRTKEY, CONTROL, NOINVERT
     VK_F6,          ID_CSV_SORT,            VIRTKEY, NOINVERT
     VK_F7,          ID_CSV_FILTER,          VIRTKEY, NOINVERT
     VK_F8,          ID_CSV_CLEAR,           VIRTKEY, NOINVERT

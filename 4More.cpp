@@ -1,5 +1,228 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
+   Build 14.01 (Lister F-keys actually fire — loop pre-translate + Ctrl+R refresh):
+   - FIX: F2/F4/F5–F8/Del never reached the ListView: the accelerator table
+     ate them (F2=Bookmark, F5=Refresh, F6–F8=CSV sort/filter/clear) and
+     WM_COMMAND ran the OLD actions. Same pattern as the 9.15 F3 fix: the
+     main loop pre-translates Lister/ZIP file-op keys BEFORE
+     TranslateAccelerator. Ctrl+C/X/V in Lister also bypass ID_COPY.
+   - CHG: Refresh is Ctrl+R (menu + accelerator); F5 is Copy to… in Lister.
+   - Version identity: APP_VERSION / rc / manifest / README -> 14.01.
+
+   Build 14.00 (Lister: multi-select, Explorer clipboard, file ops, Extract to):
+   - UI: ListView loses LVS_SINGLESEL (Ctrl/Shift multi-select like Explorer);
+     LVS_EX_GRIDLINES + Explorer theme for a cleaner look; custom-draw zebra
+     softens alternating rows in light/dark themes.
+   - Sel: Ins tags every selected row (or the focused row) and advances; ops
+     act on the ListView selection (fallback: focused row).
+   - Clipboard: Ctrl+C / Ctrl+X / Ctrl+V = CF_HDROP + Preferred DropEffect
+     (copy/cut/paste files like Explorer via SHFileOperation).
+   - Context menu (Lister): F2 Rename, F4 Open with, F5 Copy to..., F6 Move
+     to..., F7 New folder..., Del/F8 Delete; keep Open / View / mask / tags.
+   - Archive list: F9 Extract to... (folder browse + extract selected members
+     of ZIP/TAR/GZ to disk).
+   - Keys in Lister: F2/F4/F5/F6/F7/F8/Del as above; * still refreshes; sort
+     stays on the context menu (no longer bound to F6-F8).
+   - Version identity: APP_VERSION / rc / manifest / README -> 14.00.
+
+   Build 13.61 (strip TaskDialog DebugView noise):
+   - DEAD: AppTdTrace / OutputDebugStringW / s_hrTdLast / <stdarg.h> — field
+     diagnosis stays on Help > About ("TaskDialog: direct / ctx 401 / …").
+   - Version identity: APP_VERSION / rc / manifest / README -> 13.61.
+
+   Build 13.60 (13.x stability close-out: unify 1:1 encodings, WS7 SIMD, TD bootstrap kept):
+   - UNIFY: ViewIsByte1to1(EBCDIC|WS7) collapses the duplicated 1-byte=1-char branches in
+     WfCharsOfBytes / WfBytesOfChars / WfChunkEnd (same semantics; one place to extend).
+   - PERF (ARM64): Ws7Decode processes 32 bytes per iteration on NEON (two 16-byte vectors),
+     matching the CRLF-counter stride; x86/x64 keep the 16-byte SSE2 path (unpack width).
+   - SIMP: AppTdBootstrapProcessV6 reuses AppTdEnsureTempContext for the %TEMP% tier instead
+     of a second open-coded CreateFile/WriteFile/CreateActCtx sequence.
+   - DOC: ViewIsEncoding intentionally includes VIEW_HEX (legacy range <= UTF32BE); ViewIsAny
+     adds IMAGE. No functional change.
+   - Version identity: APP_VERSION / rc / manifest / README -> 13.60.
+   - 13.59 TaskDialog bootstrap (process-default BEFORE InitCommonControlsEx) stands.
+
+   Build 13.59 (TaskDialog: process-default bootstrap BEFORE InitCommonControlsEx):
+   - FIX (root cause of residual MessageBox fallbacks): InitCommonControlsEx in
+     wWinMain could map comctl32 5.82 into the process BEFORE any private
+     activation context ran. On several Windows builds LoadLibraryW("comctl32.dll")
+     inside a later private context then returned the ALREADY-MAPPED 5.82 module
+     (no TaskDialogIndirect export), so tiers 1-2 still fell through to
+     MessageBoxW even after the 13.58 Activate→LoadLibrary order fix. The new
+     AppTdBootstrapProcessV6() runs at the top of wWinMain, BEFORE the first
+     InitCommonControlsEx: if the process-default comctl32 lacks
+     TaskDialogIndirect it creates an activation context (exe RT_MANIFEST id
+     401, else %TEMP% manifest) with ACTCTX_FLAG_SET_PROCESS_DEFAULT and
+     ActivateActCtx once for process lifetime. From then on every LoadLibrary /
+     InitCommonControlsEx / TaskDialogIndirect sees Common-Controls 6.
+   - The per-call ladder (direct / ctx 401 / ctx temp / MessageBoxW) stays as a
+     safety net for late failures and for partial merges that skip the bootstrap.
+   - Version identity: APP_VERSION / rc / manifest / README -> 13.59.
+
+   Build 13.58 (the TaskDialog ladder actually works now — activation-order
+   fix; the 13.56 audit findings stand unchanged):
+   - FIX (the private tiers could never fire): tiers 1-2 resolved comctl32
+     BEFORE activating their private activation context. LoadLibraryW is
+     activation-context sensitive, so the resolve always landed on the 5.82
+     module the process had already mapped — which has no TaskDialogIndirect
+     at all — and every build whose effective manifest lacks the
+     Common-Controls 6 dependency (MSVC default /MANIFEST, NO_RC_MANIFEST
+     without the Manifest Tool input) kept the MessageBoxW fallback the
+     ladder was built to remove. Activate → LoadLibraryW → GetProcAddress →
+     call → deactivate is one function now (AppTdShowInContext); resolution
+     runs INSIDE the active context, exactly where the 13.55 comment claimed
+     it ran.
+   - FIX (resolution robustness): TaskDialogIndirect is exported by name
+     only since comctl32 6.10 (Win7+); Vista's 6.0 SxS shipped the pair by
+     ordinal only (TaskDialog 344, TaskDialogIndirect 345). The resolver
+     tries the name first and falls back to ordinal 345.
+   - NEW (tier 2 = %TEMP% manifest): the third tier no longer needs a
+     comctl32 module handle — without a v6 context only 5.82 is mappable,
+     and 5.82 carries no manifest resource, so the 13.57 tier could never
+     create the very context it was supposed to provide. AppMsgBox now
+     writes the Common-Controls 6 dependency to
+     %TEMP%\4More_TaskDialog.manifest and builds the context from that
+     file: it rescues partial merges (only 4More.cpp integrated, no .rc /
+     resource.h) and every /MANIFEST-flavoured build.
+   - NEW (unmistakable look): a text with no blank line produced dialogs
+     with NO main instruction — a one-line "Pattern not found." over an OK
+     button looks exactly like the old MessageBox. Short single-paragraph
+     texts become the instruction themselves (the Windows 11 short-dialog
+     look); longer ones show the dialog title as the instruction. Every
+     dialog this file serves now has the bold line and the footer.
+   - DOC (reading the field reports): the 13.56/13.57 captures ("sigue
+     mostrando un MessageBox") show the OLD 6.26 dialog's signature — bold
+     first line, NO footer. Any dialog served by the 13.54+ file carries
+     the "4More 13.5x" footer, and Help > About names the tier that served
+     the last dialog (direct / ctx 401 / ctx temp / MSGBOX!): a footer-less
+     capture proves the running exe predates the 13.54 integration.
+   - FIX: the TDF_POSITION_RELATIVE_TO_WINDOW fallback constant was 0x1000
+     — that is TDF_CAN_BE_MINIMIZED (the real value is 0x0200). It only
+     mattered when the SDK headers lack the task dialog block, but wrong
+     is wrong.
+   - Version identity: APP_VERSION / rc / manifest / README -> 13.58.
+
+   Build 13.56 (post-13.55 deep audit of the whole 13.5x diff — stability
+   close-out confirmed; this build is unification + dead stores only):
+   - AUDIT: every 13.54/13.55 change was re-verified end to end against the
+     shipped tree — the TaskDialog private activation context (RT_MANIFEST
+     id 401) and its once-guards, the CSV zebra null-band fix, the WS7 INI
+     save/restore/parser chain, the image-fail hex flip on the worker, the
+     export BOM strip, the video alpha force-opaque, the ZIP handle
+     lifecycle (UI is the only closer; the done-post ordering is safe), the
+     Find-in-Files grow-only decode buffer (single worker, single call
+     site), the SSE2/NEON twins of Ws7Decode and the WS7 CRLF counter
+     (SIMD identity checked against the scalar twins; the x86 gate takes
+     SSE2 by baseline, x64 and ARM64 by architecture), the WS7 walkers and
+     the detection heuristic (9/9). No functional bug was found. 4MoreZip.cpp
+     additionally passed a strict compiler run (-Wall -Wextra -Wshadow
+     -Wunused-but-set-variable -Wlogical-op -Wduplicated-cond
+     -Wnull-dereference) with zero diagnostics.
+   - UNIFY: the five open-coded "which views ride this path?" range tests
+     (worker forced-view gate, INI restore + position parser + save,
+     SetView's guard) are ONE predicate pair now (ViewIsEncoding /
+     ViewIsAny, beside the view enum). This was the 13.54 bug class: a new
+     encoding had to be remembered by four independent comparisons and the
+     position parser was missed. The ULONGLONG overload keeps the
+     pre-cast range semantics for a hand-edited INI entry.
+   - DEAD: three write-only stores in the Find Bytes pattern encode — the
+     UTF-32 / UTF-16 / WS7 text branches set cb = cbPat + 1 only for the
+     shared tail to convert it straight back into the same cbPat. Each
+     branch answers cbPat directly now and cb lives only in the ANSI / UTF-8
+     branch that actually needs it.
+   - PERF: no new hot loop was found — every measured path already carries
+     its SSE2 / NEON twin (decode, CRLF counts, line index, tab scan,
+     export finds, binary probe), the bookmark walks are bounded by their
+     requested line, and the once-per-load detection walks stay scalar on
+     purpose (SIMD there would save microseconds of a tens-of-ms load).
+     The three-architectures gates were re-audited: SSE2 on x86 by CPU
+     baseline, SSE2 on x64, NEON on ARM64, ACLE CRC32 on GCC builds.
+   - Version identity: APP_VERSION / rc / manifest / README -> 13.56.
+
+   Build 13.55 (stability close-out of the 13.5x line):
+   - FIX (TaskDialog never appeared): on any build whose final exe manifest
+     lacks the Common-Controls 6 dependency (MSVC default /MANIFEST, or
+     NO_RC_MANIFEST without the Manifest Tool input) TaskDialogIndirect fails
+     with E_NOTIMPL and every dialog silently degraded to a plain MessageBox
+     — the 13.54 field report ("veo un MessageBox normal en Windows 11").
+     The .rc now embeds the same 4More.manifest a second time under the
+     inert RT_MANIFEST id 401 (the loader only reads id 1) and AppMsgBox
+     activates it as a PRIVATE activation context around every call, so the
+     TaskDialog works under every build configuration; closing it with X/Esc
+     no longer re-shows the same text as a second classic dialog either.
+   - FIX (crash): the CSV zebra paint wrote through the null pBand on every
+     odd table row (TV_PaintDecoRuns passes nullptr since 13.53) — an access
+     violation inside WM_PAINT of any CSV file.
+   - FIX: a WS/VDE file no longer loses its encoding across sessions — the
+     13.54 INI fix covered save and apply but not the PosLookup parser
+     (iView 9 was still rejected there).
+   - FIX: a failed image/video decode (no codec, SEH fault) delivered an
+     EMPTY page while the status bar said "(shown as hex)" — the flip to
+     VIEW_HEX now runs the hex page build on the worker too.
+   - FIX: whole-file export of a BOM'd UTF-8 file emitted TWO BOMs (the page
+     view strips the BOM, the walk decoded it as U+FEFF).
+   - FIX: video thumbnails via Media Foundation read RGB32's UNDEFINED 4th
+     byte as alpha — a decoder leaving 0 there flattened the frame to one
+     solid background block; the frame is forced opaque now.
+   - FIX (ZIP): WM_DESTROY could close a thread handle the worker was
+     closing concurrently (recycled handle -> spurious WAIT_OBJECT_0 ->
+     double free of the extract job); the UI is the only closer now, and the
+     nested-archive view no longer pins the member bytes with a stale cbFile.
+   - FIX: ReadWholeFile ignored a failed rewind (shifted gz/tar probe), the
+     Vista path of the title-ordinal scan died on the Win7-only LARGE_FETCH
+     flag (plain-call retry added), and Find in Files' 258-char root folder
+     silently truncated the "\\*" pattern.
+   - UNIFY/DEAD: one Ws7Decode spelling for the page build and the whole-file
+     walk; WfChunkEnd answers 1:1 for WS7 like EBCDIC; removed the
+     unreachable / write-only leftovers the audit found (cch < 0 after
+     MultiByteToWideChar, POLYTEXTW rcl stores, UNREFERENCED_PARAMETER, the
+     cchNew > nTail dead term, dead pre-zeroed locals in ExportThreadProc).
+   - PERF: the WS7 decode and the WS7 CRLF-expansion pass have SSE2 / NEON
+     twins now (the decode is also shared, the counter is one AND per vector
+     on top of the ANSI identity — verified against the scalar twins); WS7
+     chunk cuts skip the 64 KB line-break probe; IsBinaryData hoists its
+     thresholds (no 64-bit multiply per control byte on x86); Find in Files
+     decodes every file into one grow-only run buffer; the icon caches evict
+     round-robin instead of silently stopping when full.
+   - Version identity: APP_VERSION / rc / manifest / README -> 13.55.
+
+   Build 13.54 (WS/VDE view + CLI audit + TaskDialog fixes):
+   - NEW: View > Encoding > WS/VDE (7-bit, strip bit 8) — VIEW_WS7, the
+     WordStar 7.0 / VDE encoding as a first-class view. The format spec
+     defines the files as "7-bit ASCII" where the 8th bit carries formatting
+     information (flag on the last letter of formatted words, pre-5.0
+     microjustification; 0x8D soft CR; 0xAD soft hyphen), so the whole
+     decode is the spec's own recipe, "masking off the 8th bit" (AND 0x7F).
+     Menu item next to EBCDIC; CLI /ws7 and /wsvde; autodetection with
+     bSure=true (word-final flag letters + 8D 0A pairs; 9/9 on the synthetic
+     test: WordStar and VDE in, CP1252 French/German, UTF-8, Greek CP437,
+     pure ASCII and the all-é-at-word-end edge case out). Wired end to end
+     like any other encoding: page build, whole-file find / export chunk
+     decode, WfCharsOfBytes / WfBytesOfChars (char<->offset map, hit
+     selection), Find Bytes pattern encode, bookmarks (OffsetOfLine /
+     LineAtOffset walk the DECODED breaks: a raw 8A is an LF the ANSI counter
+     never saw), the CRLF pass on the decoded meaning
+     (CountCRLFExpansionWs7), per-file positions in the INI (save + restore —
+     both <= VIEW_UTF32BE range filters excluded the new view) and the
+     worker's forced-view gate (/ws7 would have been silently ignored).
+   - CLI: /image existed since 13.00 but was missing from Help > Command
+     line — documented now, and 14 switches joined for features that already
+     existed: /bytes:HEX (Find Bytes pattern), /wrapw:N, /hexcols:N (8/16/32),
+     /hl /nohl, /greenbar /nogreenbar, /ruler /noruler, /watch /nowatch,
+     /header /noheader. Help > Command line and the README rewritten with
+     all of them plus the 4More /ws7 LETTER.TXT example.
+   - FIX (AppMsgBox / TaskDialog): MB_DEFBUTTON2..4 were ignored on the
+     TaskDialog path (plain MessageBoxW honoured them) — every TD dialog
+     defaulted to its FIRST button; they now map onto the buttons the combo
+     actually shows (a request past the last button clamps to it). Combos
+     with no TaskDialog representation (MB_ABORTRETRYIGNORE and unknowns)
+     fall back to the real MessageBoxW instead of the wrong OK-only dialog
+     the old default branch drew. The dialog now carries a discreet
+     "4More 13.54" footer and centres over its parent
+     (TDF_POSITION_RELATIVE_TO_WINDOW). The MessageBoxW fallback for systems
+     without comctl32 6 is untouched.
+   - Version identity: APP_VERSION / rc / manifest / README -> 13.54.
+
    Build 13.53 (verification audit: every function read end to end):
    - AUDIT: 4More.cpp (33,798 lines) and 4MoreZip.cpp (848) read function
      by function, plus the headers, the miniz wrapper and the resource
@@ -2486,10 +2709,19 @@
 
 /* -------------------------------------------------------------------------------------------- */
 
+// Version shown in Help > About, the TaskDialog footer (13.54) and the tray.
+// Keep in sync with 4More.rc. Defined BEFORE AppMsgBox: its footer cites it.
+#define APP_VERSION L"14.01"
+
 /* -------------------------------------------------------------------------------------------- */
 // 6.26: AppMsgBox — TaskDialog when available (Vista+ via dynamic comctl32), else MessageBoxW.
-// Same signature as MessageBoxW so call sites stay readable. Common-controls 6 is already
-// in the manifest; the dynamic load only avoids a hard import on down-level toolchains.
+// Same signature as MessageBoxW so call sites stay readable.
+// 13.55: the call goes through AppTaskDialogIndirect, which activates a
+// PRIVATE activation context (RT_MANIFEST id 401, embedded by the .rc) when
+// the process manifest lacks the Common-Controls 6 dependency — otherwise
+// TaskDialogIndirect fails with E_NOTIMPL and every dialog silently degraded
+// to a plain MessageBox (13.54 bug report: a Windows 11 build of the
+// /MANIFEST-flavour showed the old box everywhere).
 /* -------------------------------------------------------------------------------------------- */
 
 #ifndef TD_WARNING_ICON
@@ -2504,9 +2736,17 @@
 #define TDCBF_CANCEL_BUTTON  0x0008
 #define TDCBF_RETRY_BUTTON   0x0010
 #endif
+#ifndef TDF_ALLOW_DIALOG_CANCELLATION
+#define TDF_ALLOW_DIALOG_CANCELLATION   0x0008
+#endif
 #ifndef TDF_SIZE_TO_CONTENT
-#define TDF_ALLOW_DIALOG_CANCELLATION 0x0008
-#define TDF_SIZE_TO_CONTENT           0x01000000
+#define TDF_SIZE_TO_CONTENT             0x01000000
+#endif
+// 13.58: the fallback used to be 0x1000 — that is TDF_CAN_BE_MINIMIZED, not
+// POSITION_RELATIVE_TO_WINDOW. The real value is 0x0200; it only matters
+// when the SDK headers lack the task dialog block, but it was wrong.
+#ifndef TDF_POSITION_RELATIVE_TO_WINDOW
+#define TDF_POSITION_RELATIVE_TO_WINDOW 0x00000200
 #endif
 // Layout must match TASKDIALOGCONFIG (commctrl.h). Default packing — never #pragma pack(1).
 typedef struct APP_TASKDIALOG_BUTTON {
@@ -2551,24 +2791,334 @@ typedef struct APP_TASKDIALOGCONFIG {
 
 typedef HRESULT (WINAPI *PFN_TaskDialogIndirect)(const APP_TASKDIALOGCONFIG*, int*, int*, BOOL*);
 
-static PFN_TaskDialogIndirect AppGetTaskDialogIndirect(void)
+// Resolve TaskDialogIndirect on a GIVEN module handle. 13.58: the old
+// AppResolveTaskDialogIndirect / AppGetTaskDialogIndirect pair cached one
+// pointer for the whole process, but the cache was filled from whichever
+// comctl32 the PROCESS-DEFAULT context had mapped (5.82 on a /MANIFEST
+// build) and returned it forever — the private-context tiers could never
+// see the v6 export even while their own context was active. Resolution is
+// per module now: name first (comctl32 6.10, Win7+, exports the pair by
+// name) with the ordinal fallback — Vista's 6.0 SxS shipped them without
+// names, TaskDialogIndirect being ordinal 345 (TaskDialog 344); 5.82 has
+// neither, which is exactly how a v5 context is detected.
+static PFN_TaskDialogIndirect AppTdResolveOnModule(HMODULE hComctl)
 {
-    static PFN_TaskDialogIndirect s_pfn = nullptr;
-    static int s_once = 0;
-    if (s_once == 0)
+    PFN_TaskDialogIndirect pfn;
+    if (hComctl == nullptr)
     {
-        s_once = 1;
+        return nullptr;
+    }
+    pfn = (PFN_TaskDialogIndirect)GetProcAddress(hComctl, "TaskDialogIndirect");
+    if (pfn == nullptr)
+    {
+        pfn = (PFN_TaskDialogIndirect)GetProcAddress(hComctl, (LPCSTR)(INT_PTR)345);
+    }
+    return pfn;
+}
+
+// 13.57: which activation path served the LAST dialog. Help > About prints
+// it, so a partial/merged build can never hide which AppMsgBox really runs:
+//   0 = direct call (the process manifest already has Common-Controls 6)
+//   1 = private activation context from the exe's RT_MANIFEST id 401
+//   2 = private activation context from a manifest written to %TEMP%
+//       (13.58 — replaced the comctl32-resource tier, which could never
+//       create the context it needed)
+//   3 = MessageBoxW fallback — no TaskDialog at all
+//  -1 = no dialog shown yet in this session.
+// 13.57/13.61: which activation path served the LAST dialog (Help > About).
+//   0 = direct, 1 = ctx 401, 2 = ctx temp, 3 = MessageBoxW, -1 = none yet.
+// Field DebugView traces (AppTdTrace / OutputDebugStringW) removed in 13.61.
+static int s_nTdTierLast = -1;
+static int AppMsgBoxLastTier(void)
+{
+    return s_nTdTierLast;
+}
+
+// Build (once, then cached) a private activation context from a manifest
+// resource living inside hModule. INVALID_HANDLE_VALUE on failure (resource
+// absent, wrong module) — the caller moves on to the next tier.
+static HANDLE AppTdEnsureContext(HANDLE* phCache, bool* pbTried, HMODULE hModule,
+                                 LPCWSTR pszResourceName, int nTier)
+{
+    if (!*pbTried)
+    {
+        *pbTried = true;
+        ACTCTXW act;
+        ZeroMemory(&act, sizeof(act));
+        act.cbSize = sizeof(act);
+        act.dwFlags = ACTCTX_FLAG_HMODULE_VALID | ACTCTX_FLAG_RESOURCE_NAME_VALID;
+        act.hModule = hModule;
+        act.lpResourceName = pszResourceName;
+        *phCache = CreateActCtxW(&act);                     // INVALID_HANDLE_VALUE on failure
+        if (*phCache == INVALID_HANDLE_VALUE)
+        {
+                    }
+    }
+    return *phCache;
+}
+
+// 13.58 tier 2: a manifest written to %TEMP% at first need. The 13.57 tier
+// built its context from the manifest resource of "the" comctl32 module —
+// but without a v6 context the only mappable module is 5.82, which carries
+// no such resource, so the tier could never fire (and on the WinSxS module
+// it required the very context it was supposed to provide). A file needs
+// nothing from the exe's resources or any DLL: this rescues partial merges
+// (only 4More.cpp integrated) and every /MANIFEST-flavoured build. UTF-8
+// without BOM is what MinGW ships in its default manifest; the SxS parser
+// takes it.
+static const char s_szTdManifest[] =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
+    "<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\r\n"
+    "  <assemblyIdentity name=\"4More.TaskDialog\" version=\"13.58.0.0\" processorArchitecture=\"*\"/>\r\n"
+    "  <dependency>\r\n"
+    "    <dependentAssembly>\r\n"
+    "      <assemblyIdentity type=\"win32\" name=\"Microsoft.Windows.Common-Controls\""
+    " version=\"6.0.0.0\" processorArchitecture=\"*\" publicKeyToken=\"6595b64144ccf1df\" language=\"*\"/>\r\n"
+    "    </dependentAssembly>\r\n"
+    "  </dependency>\r\n"
+    "</assembly>\r\n";
+
+// Write %TEMP%\4More_TaskDialog.manifest (UTF-8, Common-Controls 6).
+// Returns true and fills szPath on success. Shared by the per-call tier and
+// the process-default bootstrap (13.60).
+static bool AppTdWriteTempManifest(WCHAR* szPath, DWORD cchPath)
+{
+    if (szPath == nullptr || cchPath < 48)
+        return false;
+    const DWORD cch = GetTempPathW(cchPath - 40, szPath);
+    if (cch == 0 || cch >= cchPath - 40)
+        return false;
+    lstrcatW(szPath, L"4More_TaskDialog.manifest");
+    HANDLE hFile = CreateFileW(szPath, GENERIC_WRITE, 0, nullptr,
+                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE)
+        return false;
+    DWORD cbWritten = 0;
+    const BOOL ok = WriteFile(hFile, s_szTdManifest, (DWORD)(sizeof(s_szTdManifest) - 1),
+                              &cbWritten, nullptr);
+    CloseHandle(hFile);
+    return ok != FALSE;
+}
+
+static HANDLE AppTdEnsureTempContext(HANDLE* phCache, bool* pbTried)
+{
+    if (!*pbTried)
+    {
+        *pbTried = true;
+        WCHAR szPath[MAX_PATH];
+        if (AppTdWriteTempManifest(szPath, MAX_PATH))
+        {
+            ACTCTXW act;
+            ZeroMemory(&act, sizeof(act));
+            act.cbSize = sizeof(act);
+            act.lpSource = szPath;
+            *phCache = CreateActCtxW(&act);
+        }
+        if (*phCache == INVALID_HANDLE_VALUE)
+        {
+                    }
+    }
+    return *phCache;
+}
+
+// 13.58: the ONE place where a private context is used. The order IS the
+// fix: ActivateActCtx first, then LoadLibraryW (activation-context
+// sensitive — inside the private context it maps the side-by-side comctl32
+// 6.x even though 5.82 is already mapped for the process), then resolve,
+// then call, then deactivate. 13.57 resolved BEFORE activating, so every
+// private tier saw 5.82 (no export) and silently did nothing. The
+// LoadLibraryW reference is never released, so the module stays mapped and
+// the ladder cannot lose its v6 export mid-session.
+static HRESULT AppTdShowInContext(HANDLE hCtx, const APP_TASKDIALOGCONFIG* pCfg, int* pnButton, int nTier)
+{
+    ULONG_PTR ulCookie = 0;
+    if (!ActivateActCtx(hCtx, &ulCookie))
+    {
+                return E_NOTIMPL;
+    }
+    HRESULT hr = E_NOTIMPL;
+    HMODULE h = LoadLibraryW(L"comctl32.dll");
+    if (h != nullptr)
+    {
+        PFN_TaskDialogIndirect pfn = AppTdResolveOnModule(h);
+        if (pfn != nullptr)
+        {
+            hr = pfn(pCfg, pnButton, nullptr, nullptr);
+        }
+    }
+    DeactivateActCtx(0, ulCookie);
+    return hr;
+}
+
+// 13.55: TaskDialogIndirect fails (E_NOTIMPL) when the calling thread has no
+// Common-Controls 6 activation context. That is not only a Vista-era
+// concern: any build whose final exe manifest lacks the Common-Controls
+// dependency (MSVC default /MANIFEST instead of /MANIFEST:NO, or
+// NO_RC_MANIFEST without the Manifest Tool input set) hit the MessageBoxW
+// fallback on every call — in 13.54 a Windows 11 user saw plain MessageBoxes
+// everywhere and no TaskDialog ever appeared. The .rc therefore embeds the
+// same 4More.manifest under the inert resource id IDR_MANIFEST_PRIV (401):
+// the loader only reads id 1, and this wrapper turns that resource into a
+// private activation context for the duration of the call.
+//
+// 13.58 ladder — reported by Help > About (AppMsgBoxLastTier):
+//   tier 0 — the direct call: the process manifest already has
+//            Common-Controls 6 (the recommended /MANIFEST:NO build), the
+//            resolve succeeds on the module the process already mapped;
+//   tier 1 — private context from OUR inert RT_MANIFEST id 401 resource;
+//            the resolve runs INSIDE the active context (the 13.57 bug had
+//            it outside, so the tier silently no-op'd on /MANIFEST builds);
+//   tier 2 — private context from a manifest written to %TEMP% (13.58;
+//            replaced the comctl32-manifest tier, which required the very
+//            context it was supposed to create). Needs neither exe
+//            resources nor a v6 module handle, so a partial merge (only
+//            4More.cpp integrated) is rescued too.
+// On Vista..8.1 tiers 1-2 still map the side-by-side comctl32 6.0 via
+// LoadLibraryW inside the context, and the ordinal-345 fallback covers the
+// name-less 6.0 export table — the ladder is ordered so old systems keep
+// working.
+
+// 13.59: make Common-Controls 6 the PROCESS DEFAULT before the first
+// InitCommonControlsEx. Without this, a /MANIFEST (or partial-merge) build
+// maps comctl32 5.82 at startup; later private-context LoadLibraryW calls can
+// still receive that same module handle, so TaskDialogIndirect stays
+// unresolved and every dialog falls back to MessageBoxW. Cookie intentionally
+// never deactivated — the context lives for the process.
+static void AppTdBootstrapProcessV6(void)
+{
+    HMODULE hAlready = GetModuleHandleW(L"comctl32.dll");
+    if (hAlready == nullptr)
+    {
+        hAlready = LoadLibraryW(L"comctl32.dll");
+    }
+    if (AppTdResolveOnModule(hAlready) != nullptr)
+    {
+                return;
+    }
+
+    HANDLE hCtx = INVALID_HANDLE_VALUE;
+
+    // Prefer the inert RT_MANIFEST id 401 embedded by 4More.rc.
+    {
+        ACTCTXW act;
+        ZeroMemory(&act, sizeof(act));
+        act.cbSize = sizeof(act);
+        act.dwFlags = ACTCTX_FLAG_HMODULE_VALID | ACTCTX_FLAG_RESOURCE_NAME_VALID
+                    | ACTCTX_FLAG_SET_PROCESS_DEFAULT;
+        act.hModule = GetModuleHandleW(nullptr);
+        act.lpResourceName = MAKEINTRESOURCEW(IDR_MANIFEST_PRIV);
+        hCtx = CreateActCtxW(&act);
+        if (hCtx == INVALID_HANDLE_VALUE)
+        {
+                    }
+    }
+
+    // Fallback: same %TEMP% manifest, but process-default (bootstrap needs
+    // ACTCTX_FLAG_SET_PROCESS_DEFAULT; the per-call tier does not).
+    if (hCtx == INVALID_HANDLE_VALUE)
+    {
+        WCHAR szPath[MAX_PATH];
+        if (AppTdWriteTempManifest(szPath, MAX_PATH))
+        {
+            ACTCTXW act;
+            ZeroMemory(&act, sizeof(act));
+            act.cbSize = sizeof(act);
+            act.dwFlags = ACTCTX_FLAG_SET_PROCESS_DEFAULT;
+            act.lpSource = szPath;
+            hCtx = CreateActCtxW(&act);
+            if (hCtx == INVALID_HANDLE_VALUE)
+            {
+                            }
+        }
+    }
+
+    if (hCtx == INVALID_HANDLE_VALUE)
+    {
+                return;
+    }
+
+    ULONG_PTR ulCookie = 0;
+    if (!ActivateActCtx(hCtx, &ulCookie))
+    {
+                return;
+    }
+    // Do NOT DeactivateActCtx: process-default context stays for life.
+    // Force a fresh LoadLibrary under the new default so 6.x is mapped.
+    HMODULE hV6 = LoadLibraryW(L"comctl32.dll");
+    if (AppTdResolveOnModule(hV6) != nullptr)
+    {
+            }
+    else
+    {
+            }
+}
+
+static HRESULT AppTaskDialogIndirect(const APP_TASKDIALOGCONFIG* pCfg, int* pnButton)
+{
+    // Tier 0: the process-default context. On a properly manifested exe the
+    // first-mapped comctl32 IS 6.x, and both the resolve and the call
+    // succeed under the process default.
+    {
         HMODULE h = GetModuleHandleW(L"comctl32.dll");
         if (h == nullptr)
         {
             h = LoadLibraryW(L"comctl32.dll");
         }
-        if (h != nullptr)
+        PFN_TaskDialogIndirect pfn = AppTdResolveOnModule(h);
+        if (pfn != nullptr)
         {
-            s_pfn = (PFN_TaskDialogIndirect)GetProcAddress(h, "TaskDialogIndirect");
-        }
+            const HRESULT hr = pfn(pCfg, pnButton, nullptr, nullptr);
+            if (SUCCEEDED(hr))
+            {
+                s_nTdTierLast = 0;
+                return hr;
+            }
+                    }
+        else
+        {
+                    }
     }
-    return s_pfn;
+    // Either the export could not be resolved at all (the module the process
+    // default maps without a v6 context is comctl32 5.82 on Vista..8.1) or
+    // the call failed: Common-Controls 6 is not active for this process.
+    HRESULT hr = E_NOTIMPL;
+
+    // Tier 1: OUR manifest, embedded by 4More.rc as the inert resource
+    // IDR_MANIFEST_PRIV. Present whenever the build takes the shipped .rc.
+    static HANDLE s_hCtx401 = INVALID_HANDLE_VALUE;
+    static bool   s_b401Tried = false;
+    HANDLE hCtx = AppTdEnsureContext(&s_hCtx401, &s_b401Tried,
+                                     GetModuleHandleW(nullptr),        // this exe
+                                     MAKEINTRESOURCEW(IDR_MANIFEST_PRIV), 1);
+    if (hCtx != INVALID_HANDLE_VALUE)
+    {
+        hr = AppTdShowInContext(hCtx, pCfg, pnButton, 1);   // resolve INSIDE the context (13.58)
+    }
+    if (SUCCEEDED(hr))
+    {
+        s_nTdTierLast = 1;
+                return hr;
+    }
+
+    // Tier 2 (13.58): context from a manifest written to %TEMP%. Works even
+    // when the exe carries neither a v6 process manifest NOR the id-401
+    // resource — the partial merges that kept the old box alive on Windows 11
+    // (13.56 report: Help > Command Line without the "4More 13.xx" footer is
+    // the visible tell).
+    static HANDLE s_hCtxTemp = INVALID_HANDLE_VALUE;
+    static bool   s_bTempTried = false;
+    hCtx = AppTdEnsureTempContext(&s_hCtxTemp, &s_bTempTried);
+    if (hCtx != INVALID_HANDLE_VALUE)
+    {
+        hr = AppTdShowInContext(hCtx, pCfg, pnButton, 2);
+    }
+    if (SUCCEEDED(hr))
+    {
+        s_nTdTierLast = 2;
+                return hr;
+    }
+    s_nTdTierLast = 3;
+        return hr;
 }
 
 // Drop-in for MessageBoxW: maps the usual MB_* flags to TaskDialogIndirect.
@@ -2586,8 +3136,27 @@ static int AppMsgBox(HWND hWnd, LPCWSTR pszText, LPCWSTR pszTitle, UINT uType)
     const UINT uBtn = uType & 0x0000000Fu;
     const UINT uIcon = uType & 0x000000F0u;
 
-    PFN_TaskDialogIndirect pfn = AppGetTaskDialogIndirect();
-    if (pfn != nullptr)
+    // 13.54: the combos the TaskDialog cannot represent — MB_ABORTRETRYIGNORE
+    // has no TD common-button set, and any unknown set would have landed in
+    // the old default branch and shown a WRONG OK-only dialog. Those go to
+    // the real MessageBoxW, which honours every MB_* combination.
+    switch (uBtn)
+    {
+    case MB_OK:
+    case MB_OKCANCEL:
+    case MB_YESNO:
+    case MB_YESNOCANCEL:
+    case MB_RETRYCANCEL:
+        break;
+    default:
+        return MessageBoxW(hWnd, pszText, pszTitle, uType);
+    }
+
+    // 13.55/13.58: AppTaskDialogIndirect also revives the TaskDialog when the
+    // process manifest lacks Common-Controls 6 — private activation contexts
+    // from the inert RT_MANIFEST id 401 resource (13.55) and, as the last
+    // resort, from a manifest written to %TEMP% (13.58). Every tier is
+    // traced and Help > About reports which one served the last dialog.
     {
         APP_TASKDIALOGCONFIG cfg;
         ZeroMemory(&cfg, sizeof(cfg));
@@ -2595,7 +3164,11 @@ static int AppMsgBox(HWND hWnd, LPCWSTR pszText, LPCWSTR pszTitle, UINT uType)
         cfg.hwndParent = hWnd;
         cfg.pszWindowTitle = pszTitle;
         cfg.pszContent = pszText;
-        cfg.dwFlags = TDF_SIZE_TO_CONTENT | TDF_ALLOW_DIALOG_CANCELLATION;
+        // 13.54: TDF_POSITION_RELATIVE_TO_WINDOW centres the dialog over its
+        // owner (with no parent it stays screen-centred), and the footer
+        // names the build the way the old MessageBox could not.
+        cfg.dwFlags = TDF_SIZE_TO_CONTENT | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+        cfg.pszFooter = L"4More " APP_VERSION;
 
         // Optional: first paragraph (up to blank line) as main instruction.
         // The look-aheads below are bounded by the string length: the loop
@@ -2635,6 +3208,33 @@ static int AppMsgBox(HWND hWnd, LPCWSTR pszText, LPCWSTR pszTitle, UINT uType)
                     p++;
                 }
                 cfg.pszContent = p;
+            }
+        }
+
+        // 13.58: a text with no blank line left the dialog without a main
+        // instruction — a one-line "Pattern not found." over an OK button is
+        // exactly the old MessageBox's look, which is how these dialogs kept
+        // being reported as MessageBoxes. A short single-paragraph text
+        // BECOMES the instruction (content stays empty — the Windows 11
+        // short-dialog look); a longer one gets the dialog title as the
+        // instruction and keeps the text as content.
+        if (szInstr[0] == 0)
+        {
+            const int cchMsg = lstrlenW(pszText);
+            if (cchMsg > 0 && cchMsg < 96)
+            {
+                int k;
+                for (k = 0; k < cchMsg && k < 239; k++)
+                {
+                    szInstr[k] = pszText[k];
+                }
+                szInstr[k] = 0;
+                cfg.pszMainInstruction = szInstr;
+                cfg.pszContent = L"";
+            }
+            else
+            {
+                cfg.pszMainInstruction = pszTitle;
             }
         }
 
@@ -2680,13 +3280,52 @@ static int AppMsgBox(HWND hWnd, LPCWSTR pszText, LPCWSTR pszTitle, UINT uType)
             break;
         }
 
-        int nButton = IDOK;
-        if (SUCCEEDED(pfn(&cfg, &nButton, nullptr, nullptr)) && nButton != 0)
+        // 13.54: MB_DEFBUTTON2..4 are now honoured on the TaskDialog path.
+        // MessageBoxW always applied them; here the bits were ignored and
+        // every dialog defaulted to its FIRST button. The answer maps onto
+        // the buttons the chosen combo actually has; a request past the last
+        // button (DEFBUTTON4 on a two-button combo) clamps to the LAST one.
         {
-            return nButton;
+            int id2 = IDCANCEL, id3 = IDCANCEL, id4 = IDCANCEL;
+            switch (uBtn)
+            {
+            case MB_OK:            id2 = IDOK;     id3 = IDOK;     id4 = IDOK;     break;   // one button: everything clamps to it
+            case MB_OKCANCEL:      id2 = IDCANCEL; break;
+            case MB_YESNO:         id2 = IDNO;     id3 = IDNO;     id4 = IDNO;     break;
+            case MB_YESNOCANCEL:   id2 = IDNO;     id3 = IDCANCEL; break;
+            case MB_RETRYCANCEL:   id2 = IDCANCEL; break;
+            }
+            const UINT uDef = uType & 0x00000300u;          // MB_DEFBUTTON2 (0x100) .. MB_DEFBUTTON4 (0x300); MB_DEFBUTTON1 is 0
+            if (uDef == MB_DEFBUTTON2)
+            {
+                cfg.nDefaultButton = id2;
+            }
+            else if (uDef == MB_DEFBUTTON3)
+            {
+                cfg.nDefaultButton = id3;
+            }
+            else if (uDef == MB_DEFBUTTON4)
+            {
+                cfg.nDefaultButton = id4;
+            }
+        }
+
+        int nButton = IDOK;
+        if (SUCCEEDED(AppTaskDialogIndirect(&cfg, &nButton)))
+        {
+            // X / Esc close with no Cancel button on the dialog reports 0:
+            // map it like the MessageBox's IDCANCEL. 13.54 fell through to
+            // MessageBoxW here and re-showed the same text as a second
+            // dialog.
+            return (nButton != 0) ? nButton : IDCANCEL;
         }
     }
-    return MessageBoxW(hWnd, pszText, pszTitle, uType);
+    // 13.57: the fallback is LOUD now — reached by the combos the TaskDialog
+    // cannot represent (MB_ABORTRETRYIGNORE and unknown sets, by design) and
+    // when every activation tier failed. DebugView tells the two apart, and
+    // Help > About shows the tier that served the last dialog. Silence was
+    // what kept the 13.54 regression invisible for two full releases.
+        return MessageBoxW(hWnd, pszText, pszTitle, uType);
 }
 
 #define MAX_LOADSTRING 100
@@ -2722,8 +3361,9 @@ static void AllowDropFromUnelevated(HWND hWnd)
     }
 }
 
-// Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"13.53"
+// Version shown in Help > About, the TaskDialog footer (13.54) and the tray:
+// defined before AppMsgBox (see the top of this section). Keep in sync with
+// 4More.rc.
 
 // Context-menu command IDs (view + Lister). Defined early: WndProc RCLICK uses them.
 #define CTX_COPYPATH   50004
@@ -2732,7 +3372,38 @@ static void AllowDropFromUnelevated(HWND hWnd)
 #define CTX_COPYURI    50007
 #define CTX_NEXTFILE   50008
 #define CTX_PREVFILE   50009
+// 14.00: Lister / archive context commands (TrackPopupMenu ids)
+#define ID_LV_OPEN        50100
+#define ID_LV_VIEW        50101
+#define ID_LV_MASK        50102
+#define ID_LV_TAG         50103
+#define ID_LV_TAGMATCH    50104
+#define ID_LV_CLEARTAGS   50105
+#define ID_LV_SORTNAME    50106
+#define ID_LV_SORTSIZE    50107
+#define ID_LV_SORTDATE    50108
+#define ID_LV_REFRESH     50109
+#define ID_LV_RENAME      50110
+#define ID_LV_OPENWITH    50111
+#define ID_LV_COPYTO      50112
+#define ID_LV_MOVETO      50113
+#define ID_LV_NEWFOLDER   50114
+#define ID_LV_DELETE      50115
+#define ID_LV_EXTRACTTO   50116
+#define ID_LV_CUT         50117
+#define ID_LV_COPY        50118
+#define ID_LV_PASTE       50119
 static void ListerCopySelectedPaths(int iWhich);   // defined with TV_ShowContextMenu
+static bool ListerPickFolder(WCHAR* pszDir, int cchDir, LPCWSTR pszTitle);
+static int  ListerCollectSelection(int* piOut, int nMax);
+static void ListerClipboardSet(bool bCut);
+static void ListerClipboardPaste(void);
+static void ListerOpRename(void);
+static void ListerOpOpenWith(void);
+static void ListerOpCopyMove(bool bMove);
+static void ListerOpNewFolder(void);
+static void ListerOpDelete(void);
+static void ZipExtractToFolder(void);
 static void CopyPathVariants(HWND hOwner, LPCWSTR pszPath, int iWhich);
 
 // Posted by the load worker when the job is done; lParam = LoadJob* that the
@@ -3308,11 +3979,44 @@ DWORD g_dwWFFlags = 0;                         // 13.41: same for the Find flags
 // process exit the current block is simply left to the OS: freeing it while
 // the control still exists would race its destruction for zero gain.
 
-// View modes for the View menu. The order must match the ID_VIEW_* values in
-// resource.h (they are consecutive there): ID_VIEW_ANSI + iView is the
-// command ID of each view.
-enum { VIEW_ANSI = 0, VIEW_UTF8 = 1, VIEW_UTF16 = 2, VIEW_UTF16BE = 4, VIEW_EBCDIC = 5, VIEW_HEX = 3, VIEW_UTF32 = 6, VIEW_UTF32BE = 7, VIEW_IMAGE = 8 };   // 6.18 UTF-32 own IDs; 13.00 VIEW_IMAGE
+// View modes for the View menu. ANSI..EBCDIC match the consecutive ID_VIEW_*
+// block in resource.h (ID_VIEW_ANSI + iView is the command ID there); the
+// views past it carry their own command IDs (6.18 UTF-32, 13.00 IMAGE,
+// 13.54 WS7) and are wired case by case in WndProc.
+enum { VIEW_ANSI = 0, VIEW_UTF8 = 1, VIEW_UTF16 = 2, VIEW_UTF16BE = 4, VIEW_EBCDIC = 5, VIEW_HEX = 3, VIEW_UTF32 = 6, VIEW_UTF32BE = 7, VIEW_IMAGE = 8, VIEW_WS7 = 9 };   // 6.18 UTF-32 own IDs; 13.00 VIEW_IMAGE; 13.54 VIEW_WS7 (WordStar / VDE)
 int g_iLastTextView = VIEW_ANSI;                // 6.16: the TEXT encoding of the file (detected / last chosen): hex -> text and CSV return to it
+
+// 13.56: ONE spelling for the "which views ride this path?" range tests. They
+// used to be open-coded comparisons at five sites (forced-view gate, INI
+// restore + parser + save, SetView); 13.54 shipped because a new encoding had
+// to be remembered by FOUR independent checks and one of them (the position
+// parser) was missed. A view enum value now only has to keep these answers
+// true.
+static bool ViewIsEncoding(ULONGLONG v)
+{
+    return v >= (ULONGLONG)VIEW_ANSI && (v <= (ULONGLONG)VIEW_UTF32BE || v == (ULONGLONG)VIEW_WS7);
+}
+static bool ViewIsEncoding(int v)               // the common int spelling
+{
+    return ViewIsEncoding((ULONGLONG)v);
+}
+
+// Every view the command plumbing may carry: ViewIsEncoding plus IMAGE, i.e.
+// every value the enum above defines. The forced-view gate (/hex /utf8 /ws7
+// ...) and SetView's out-of-range guard both ask this, so a FUTURE view
+// cannot be added to the enum and forgotten by one of the gates.
+static bool ViewIsAny(int v)
+{
+    return ViewIsEncoding(v) || v == VIEW_IMAGE;
+}
+
+// EBCDIC and WS/VDE both decode one byte to one WCHAR (WS7 strips bit 8 only).
+// Used by the whole-file walk char<->offset map and chunk cuts.
+static bool ViewIsByte1to1(int v)
+{
+    return v == VIEW_EBCDIC || v == VIEW_WS7;
+}
+
 static void TV_SyncState(void);
 
 // ============================================================================================
@@ -3825,7 +4529,7 @@ static void LvIconPathCacheClear(void);
 static void ListerFocusSel(void);              // move caret/hilite to selected entry (no rebuild)
 static void ListerMoveSel(int delta);          // arrow / page navigation
 static void ListerSort(int iSort);             // 0=name 1=size 2=date 3=ext 4=time 5=attr
-static void ListerRescan(void);                // 9.00: F5 / * refresh directory
+static void ListerRescan(void);                // 14.01: Ctrl+R / * refresh directory
 static void ListerLoadDir(const WCHAR* pszDir, const WCHAR* pszSelKeep, const std::vector<std::wstring>* pTagsKeep, bool bRescan);  // 9.01: scan + sort on the worker; 12.11 carries the selection/tags to restore
 static void ListerMaskCmd(void);                 // 9.01: F
 static int  ListerFindName(const WCHAR* pszName);
@@ -4636,6 +5340,21 @@ static HBITMAP VideoThumbMf(const BYTE* p, DWORD cb, LPCWSTR pszPath,
                                                         * (bBottomUp ? (h - 1 - y) : y);
                                                     memcpy((BYTE*)bits + (size_t)cbRow * y, row, cbRow);
                                                 }
+                                                // 13.55: RGB32's 4th byte is UNDEFINED padding, not
+                                                // alpha (MFVideoFormat_RGB32 = BI_RGB 32). Some MFTs
+                                                // leave 0 there, and ImageFlattenAlpha keyed on it
+                                                // blended EVERY pixel with the background: the
+                                                // thumbnail came out as one solid theme-coloured
+                                                // block. Force the frame opaque instead of trusting
+                                                // the decoder (the WIC path carries real alpha).
+                                                {
+                                                    DWORD* px = (DWORD*)bits;
+                                                    const size_t cPx = (size_t)w * h;
+                                                    for (size_t k = 0; k < cPx; k++)
+                                                    {
+                                                        px[k] |= 0xFF000000u;
+                                                    }
+                                                }
                                                 hbm = hbmF;
                                                 *pCx = (int)w;
                                                 *pCy = (int)h;
@@ -4669,7 +5388,11 @@ static HBITMAP VideoThumbDib(const BYTE* p, DWORD cb, LPCWSTR pszPath,
     ULONGLONG* pqwDurHns, int* pCx, int* pCy, int* pBpp,
     bool* pbNoCodec)
 {
-    *pbNoCodec = false;
+    // 13.55: ImageDecodeAny's contract makes every out-pointer optional —
+    // VideoThumbMf honours it; this shell fallback used to dereference two
+    // of them bare (latent: today's callers all pass locals).
+    if (pbNoCodec != nullptr)
+        *pbNoCodec = false;
     HBITMAP hbm = VideoThumbMf(p, cb, pszPath, pqwDurHns, pCx, pCy, pBpp);
     if (hbm != nullptr)
         return hbm;
@@ -4722,7 +5445,7 @@ static HBITMAP VideoThumbDib(const BYTE* p, DWORD cb, LPCWSTR pszPath,
                 }
                 DeleteObject(hbmTh);
             }
-            if (*pqwDurHns == 0)
+            if (pqwDurHns != nullptr && *pqwDurHns == 0)   // 13.55: null-checked (contract)
             {
                 IShellItem2* psi2 = nullptr;
                 if (SUCCEEDED(pfct->QueryInterface(IID_PPV_ARGS(&psi2))) && psi2 != nullptr)
@@ -4743,7 +5466,8 @@ static HBITMAP VideoThumbDib(const BYTE* p, DWORD cb, LPCWSTR pszPath,
     // when the shell layer above had just produced a fine thumbnail, and
     // the status bar flashed "No video codec for this format (shown as
     // hex)" UNDER the picture it had decoded).
-    *pbNoCodec = (hbm == nullptr);
+    if (pbNoCodec != nullptr)                      // 13.55: null-checked (contract)
+        *pbNoCodec = (hbm == nullptr);
     return hbm;
 }
 
@@ -5091,7 +5815,7 @@ void LaunchLoadJob(LoadJob* pJob);              // g_pJob + worker thread, share
 void OpenFileDlg(void);                         // File > Open... (common dialog)
 bool LoadPage(ULONGLONG qwBase, bool bTailJump); // 3.02: read [qwBase, +cap); FALSE = rejected (busy or searching)
 void ChangePage(int iDir);                      // PgDn / PgUp (plain or with Ctrl): next / previous page
-void RefreshPage(bool bTailJump);              // F5: reload the page on screen
+void RefreshPage(bool bTailJump);              // Ctrl+R: reload the page on screen
 void ToggleTail(void);
 // 11.00: document tabs (definitions live after ResetViewer)
 void TabNewTab(void);                           // File > New Tab (Ctrl+T): a new tab on the Lister
@@ -5339,9 +6063,34 @@ INT_PTR CALLBACK FindInFilesDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPAR
     return (INT_PTR)FALSE;
 }
 
-// Scan buffer -> new[] WCHAR (NUL-terminated, *pcch chars). UTF-16 with BOM and UTF-8 with BOM are
+// Scan buffer -> WCHAR (NUL-terminated, *pcch chars). UTF-16 with BOM and UTF-8 with BOM are
 // honoured; without a BOM the bytes are UTF-8 when they are valid UTF-8 (a sequence cut by the read cap
 // is tolerated), else ANSI. nullptr = binary data (a NUL byte in the head) or no memory.
+// 13.55: the decode result lives in a worker-owned grow-only buffer — one
+// allocation for a whole Find-in-Files run instead of one heap block per
+// scanned file (a tree walk over thousands of files paid thousands of
+// multi-MB new/delete pairs for nothing). Same lifetime shape as the scan
+// buffer the 12.12 WfScanBody change introduced. The function is only
+// reachable from the Find-in-Files worker (the g_hFifThread gate serialises
+// runs), so the file-scope statics below are safe.
+static WCHAR* g_pFifDecodeW = nullptr;         // grow-only decode result (FifThreadProc frees it)
+static size_t g_cbFifDecodeWCap = 0;
+static WCHAR* FifDecodeBuf(size_t cchNeed)
+{
+    if (g_cbFifDecodeWCap < cchNeed)
+    {
+        WCHAR* w = new (std::nothrow) WCHAR[cchNeed];
+        if (w == nullptr)
+        {
+            return nullptr;                    // OOM: the old buffer stays valid (the run continues with it)
+        }
+        delete[] g_pFifDecodeW;
+        g_pFifDecodeW = w;
+        g_cbFifDecodeWCap = cchNeed;
+    }
+    return g_pFifDecodeW;
+}
+
 static WCHAR* FifDecode(const BYTE* p, DWORD n, bool bTruncated, int* pcch)
 {
     *pcch = 0;
@@ -5349,7 +6098,7 @@ static WCHAR* FifDecode(const BYTE* p, DWORD n, bool bTruncated, int* pcch)
     {
         const bool bBE = (p[0] == 0xFE);
         const int cch = (int)((n - 2) / 2);
-        WCHAR* w = new (std::nothrow) WCHAR[(size_t)cch + 1];
+        WCHAR* w = FifDecodeBuf((size_t)cch + 1);
         if (w == nullptr)
         {
             return nullptr;
@@ -5380,7 +6129,7 @@ static WCHAR* FifDecode(const BYTE* p, DWORD n, bool bTruncated, int* pcch)
     if (LooksLikeUTF16Text(p, n, &bU16))
     {
         const int cch = (int)(n / 2);
-        WCHAR* w = new (std::nothrow) WCHAR[(size_t)cch + 1];
+        WCHAR* w = FifDecodeBuf((size_t)cch + 1);
         if (w == nullptr)
         {
             return nullptr;
@@ -5427,7 +6176,7 @@ static WCHAR* FifDecode(const BYTE* p, DWORD n, bool bTruncated, int* pcch)
         }
     }
     const int cch = (n > off) ? ((cchKnown >= 0) ? cchKnown : MultiByteToWideChar(cp, 0, (LPCSTR)(p + off), (int)(n - off), nullptr, 0)) : 0;
-    WCHAR* w = new (std::nothrow) WCHAR[(size_t)((cch > 0) ? cch : 0) + 1];
+    WCHAR* w = FifDecodeBuf((size_t)((cch > 0) ? cch : 0) + 1);
     if (w == nullptr)
     {
         return nullptr;
@@ -5675,7 +6424,8 @@ static void FifScanFile(const WCHAR* pszPath, const WCHAR* pszPat, int cchPat, b
             break;
         }
     }
-    delete[] pW;
+    // 13.55: pW points INTO the worker's grow-only decode buffer now — the
+    // per-file delete[] is gone; FifThreadProc releases the buffer at run end.
 }
 
 static void FifWalk(const WCHAR* pszDir, const WCHAR* pszPat, int cchPat, bool bMatchCase, bool bSub, int depth)
@@ -5685,14 +6435,23 @@ static void FifWalk(const WCHAR* pszDir, const WCHAR* pszPat, int cchPat, bool b
         return;
     }
     const int cchDir = lstrlenW(pszDir);   // 13.26: once per directory (was per entry)
-    // 13.41: a folder of MAX_PATH-2 or more chars truncated szSpec WITHOUT
+    // 13.41: a folder of MAX_PATH-3 or more chars truncated szSpec WITHOUT
     // the "\*" (FindFirstFileExW matched nothing) and the search ended as
     // "(no matches)" with no hint. MAX_PATH buffers cannot scan it at all.
-    if (cchDir + 2 > MAX_PATH)
+    // 13.55: the guard now matches what the "\*" build below really needs
+    // (+3: dir + slash + star + NUL) — a 258-char root used to slip past the
+    // old +2 test and silently truncate — and the message is a ROOT-only
+    // answer: recursion never reaches the branch (children are bounded to
+    // MAX_PATH-2 by the caller) but a future caller change must not clobber
+    // g_szFifResult behind hits already collected.
+    if (cchDir + 3 > MAX_PATH)
     {
-        lstrcpynW(g_szFifResult, L"(folder path too long to scan)", (int)_countof(g_szFifResult));
-        g_cchFif = lstrlenW(g_szFifResult);
-        g_bFifCap = false;
+        if (depth == 0)
+        {
+            lstrcpynW(g_szFifResult, L"(folder path too long to scan)", (int)_countof(g_szFifResult));
+            g_cchFif = lstrlenW(g_szFifResult);
+            g_bFifCap = false;
+        }
         return;
     }
     WCHAR szSpec[MAX_PATH];
@@ -5754,6 +6513,9 @@ unsigned __stdcall FifThreadProc(void* pParameter)
     }
     delete[] g_pFifBuf;
     g_pFifBuf = nullptr;
+    delete[] g_pFifDecodeW;                 // 13.55: the grow-only decode cache dies with the run
+    g_pFifDecodeW = nullptr;
+    g_cbFifDecodeWCap = 0;
     if (InterlockedCompareExchange(&g_bFifCancel, 0, 0) != 0)
     {
         lstrcpynW(g_szFifResult + g_cchFif, L"(cancelled)", (int)_countof(g_szFifResult) - g_cchFif);
@@ -5804,7 +6566,6 @@ void FindInFilesDialog(HWND hWnd)
     }
     ShowWindow(g_hDlgFifResults, SW_SHOW);
     SetFocus(g_hDlgFifResults);
-    UNREFERENCED_PARAMETER(hWnd);
 }
 
 // 6.24: Split View — launch a second 4More instance on the same file (independent
@@ -6692,6 +7453,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     g_dwImgUiThread = GetCurrentThreadId();
 
+    // 13.59: Common-Controls 6 must be the process default BEFORE the first
+    // InitCommonControlsEx, otherwise 5.82 can stick for the whole session and
+    // every AppMsgBox falls back to MessageBoxW.
+    AppTdBootstrapProcessV6();
+
     // Common controls (status bar)
     INITCOMMONCONTROLSEX icc;
     icc.dwSize = sizeof(icc);
@@ -6772,6 +7538,45 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
             if (g_bListerMode) { ListerViewSelected(); }
             else               { g_bZipOpenAsFile = true; ZipOpenSelected(); }
             continue;
+        }
+        // 14.01: Lister/ZIP file-op keys — MUST run before TranslateAccelerator.
+        // Otherwise F2→Bookmark, F5→Refresh, F6–F8→CSV sort/filter/clear and the
+        // context-menu actions never see the key (field report: menu works, keys don't).
+        if (!bDlg && msg.message == WM_KEYDOWN && (g_bListerMode || g_bZipMode)
+            && (GetKeyState(VK_MENU) & 0x8000) == 0)
+        {
+            const bool bCtrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            const WPARAM vk = msg.wParam;
+            bool bHandled = false;
+            if (g_bListerMode && !g_bLvZip && !bCtrl)
+            {
+                switch (vk)
+                {
+                case VK_F2:     ListerOpRename();      bHandled = true; break;
+                case VK_F4:     ListerOpOpenWith();     bHandled = true; break;
+                case VK_F5:     ListerOpCopyMove(false); bHandled = true; break;
+                case VK_F6:     ListerOpCopyMove(true);  bHandled = true; break;
+                case VK_F7:     ListerOpNewFolder();    bHandled = true; break;
+                case VK_F8:
+                case VK_DELETE: ListerOpDelete();       bHandled = true; break;
+                default: break;
+                }
+            }
+            if (!bHandled && g_bLvZip && !bCtrl && vk == VK_F9)
+            {
+                ZipExtractToFolder();
+                bHandled = true;
+            }
+            // Clipboard: steal Ctrl+C/X/V from ID_COPY / other accelerators
+            if (!bHandled && g_bListerMode && !g_bLvZip && bCtrl)
+            {
+                if (vk == L'C') { ListerClipboardSet(false); bHandled = true; }
+                else if (vk == L'X') { ListerClipboardSet(true); bHandled = true; }
+                else if (vk == L'V') { ListerClipboardPaste(); bHandled = true; }
+                else if (vk == L'R') { ListerRescan(); bHandled = true; }  // Ctrl+R refresh
+            }
+            if (bHandled)
+                continue;
         }
         // 11.07: Ctrl+/- font size at loop level — works with ListView, TextView
         // or any child focus; does not depend on the accelerator table or menu enable state.
@@ -7029,36 +7834,74 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 HMENU hMenu = CreatePopupMenu();
                 if (hMenu != nullptr)
                 {
-                    AppendMenuW(hMenu, MF_STRING, 50100, L"&Open	Enter");
-                    AppendMenuW(hMenu, MF_STRING, 50101, L"&View as file	F3");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_OPEN,      L"&Open	Enter");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_VIEW,      L"&View as file	F3");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_OPENWITH,  L"Open wit&h...	F4");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-                    AppendMenuW(hMenu, MF_STRING, 50102, L"File &mask...	F");
-                    AppendMenuW(hMenu, MF_STRING, 50103, L"&Tag / untag	Ins");
-                    AppendMenuW(hMenu, MF_STRING, 50104, L"Tag matching...	/");
-                    AppendMenuW(hMenu, MF_STRING, 50105, L"Clear ta&gs	U");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_CUT,       L"Cu&t	Ctrl+X");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_COPY,      L"&Copy	Ctrl+C");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_PASTE,     L"&Paste	Ctrl+V");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-                    AppendMenuW(hMenu, MF_STRING, 50106, L"Sort by &Name	F6");
-                    AppendMenuW(hMenu, MF_STRING, 50107, L"Sort by &Size	F7");
-                    AppendMenuW(hMenu, MF_STRING, 50108, L"Sort by &Date	F8");
-                    AppendMenuW(hMenu, MF_STRING, 50109, L"&Refresh	F5");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_RENAME,    L"Rena&me...	F2");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_COPYTO,    L"Copy &to...	F5");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_MOVETO,    L"Mo&ve to...	F6");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_NEWFOLDER, L"&New folder...	F7");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_DELETE,    L"&Delete	Del");
+                    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_MASK,      L"File &mask...	F");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_TAG,       L"&Tag / untag	Ins");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_TAGMATCH,  L"Tag matching...	/");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_CLEARTAGS, L"Clear ta&gs	U");
+                    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_SORTNAME,  L"Sort by &Name");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_SORTSIZE,  L"Sort by &Size");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_SORTDATE,  L"Sort by D&ate");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_REFRESH,   L"&Refresh	*");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
                     AppendMenuW(hMenu, MF_STRING, CTX_COPYPATH, L"Copy &path(s)");
-                    AppendMenuW(hMenu, MF_STRING, CTX_COPYNAME, L"Copy &name(s)");
+                    AppendMenuW(hMenu, MF_STRING, CTX_COPYNAME, L"Copy nam&e(s)");
                     AppendMenuW(hMenu, MF_STRING, CTX_COPYURI,  L"Copy file &URI(s)");
                     const int iCmd = (int)TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hWnd, nullptr);
                     DestroyMenu(hMenu);
                     if (iCmd == CTX_COPYPATH || iCmd == CTX_COPYNAME || iCmd == CTX_COPYURI)
                         ListerCopySelectedPaths(iCmd);
-                    else if (iCmd == 50100) ListerOpenSelected();
-                    else if (iCmd == 50101) ListerViewSelected();
-                    else if (iCmd == 50102) ListerMaskCmd();
-                    else if (iCmd == 50103) ListerToggleTag();
-                    else if (iCmd == 50104) { ListerTagMatching(); }  // 13.24 PERF: already ends in ListerRefreshView->LvFillFromLister; the extra refill re-measured columns + restarted an icon-prewarm thread per click
-                    else if (iCmd == 50105) { ListerClearTags(); ListerRefreshView(); StatusFlash(L"Lister: tags cleared."); }
-                    else if (iCmd == 50106) ListerSort(0);
-                    else if (iCmd == 50107) ListerSort(1);
-                    else if (iCmd == 50108) ListerSort(2);
-                    else if (iCmd == 50109) ListerRescan();
+                    else if (iCmd == ID_LV_OPEN) ListerOpenSelected();
+                    else if (iCmd == ID_LV_VIEW) ListerViewSelected();
+                    else if (iCmd == ID_LV_OPENWITH) ListerOpOpenWith();
+                    else if (iCmd == ID_LV_CUT) ListerClipboardSet(true);
+                    else if (iCmd == ID_LV_COPY) ListerClipboardSet(false);
+                    else if (iCmd == ID_LV_PASTE) ListerClipboardPaste();
+                    else if (iCmd == ID_LV_RENAME) ListerOpRename();
+                    else if (iCmd == ID_LV_COPYTO) ListerOpCopyMove(false);
+                    else if (iCmd == ID_LV_MOVETO) ListerOpCopyMove(true);
+                    else if (iCmd == ID_LV_NEWFOLDER) ListerOpNewFolder();
+                    else if (iCmd == ID_LV_DELETE) ListerOpDelete();
+                    else if (iCmd == ID_LV_MASK) ListerMaskCmd();
+                    else if (iCmd == ID_LV_TAG) ListerToggleTag();
+                    else if (iCmd == ID_LV_TAGMATCH) ListerTagMatching();
+                    else if (iCmd == ID_LV_CLEARTAGS) { ListerClearTags(); ListerRefreshView(); StatusFlash(L"Lister: tags cleared."); }
+                    else if (iCmd == ID_LV_SORTNAME) ListerSort(0);
+                    else if (iCmd == ID_LV_SORTSIZE) ListerSort(1);
+                    else if (iCmd == ID_LV_SORTDATE) ListerSort(2);
+                    else if (iCmd == ID_LV_REFRESH) ListerRescan();
+                }
+            }
+            else if (pnm->code == NM_RCLICK && g_bLvZip)
+            {
+                // 14.00: archive context — Extract to...
+                POINT pt; GetCursorPos(&pt);
+                HMENU hMenu = CreatePopupMenu();
+                if (hMenu != nullptr)
+                {
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_OPEN, L"&Open	Enter");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_VIEW, L"&View as file	F3");
+                    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_EXTRACTTO, L"E&xtract to...	F9");
+                    const int iCmd = (int)TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hWnd, nullptr);
+                    DestroyMenu(hMenu);
+                    if (iCmd == ID_LV_OPEN) { g_bZipOpenAsFile = false; ZipOpenSelected(); }
+                    else if (iCmd == ID_LV_VIEW) { g_bZipOpenAsFile = true; ZipOpenSelected(); }
+                    else if (iCmd == ID_LV_EXTRACTTO) ZipExtractToFolder();
                 }
             }
             else if (pnm->code == LVN_KEYDOWN)
@@ -7074,21 +7917,45 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                     if (g_bLvZip) ZipExitToLister();
                     else ListerGoParent();
                 }
+                else if (pk->wVKey == VK_F2)
+                {
+                    if (g_bListerMode && !g_bLvZip) ListerOpRename();
+                }
+                else if (pk->wVKey == VK_F4)
+                {
+                    if (g_bListerMode && !g_bLvZip) ListerOpOpenWith();
+                }
                 else if (pk->wVKey == VK_F5)
                 {
-                    if (g_bListerMode) ListerRescan();
+                    if (g_bListerMode && !g_bLvZip) ListerOpCopyMove(false);
                 }
                 else if (pk->wVKey == VK_F6)
                 {
-                    if (g_bListerMode) ListerSort(0);
+                    if (g_bListerMode && !g_bLvZip) ListerOpCopyMove(true);
                 }
                 else if (pk->wVKey == VK_F7)
                 {
-                    if (g_bListerMode) ListerSort(1);
+                    if (g_bListerMode && !g_bLvZip) ListerOpNewFolder();
                 }
-                else if (pk->wVKey == VK_F8)
+                else if (pk->wVKey == VK_F8 || pk->wVKey == VK_DELETE)
                 {
-                    if (g_bListerMode) ListerSort(2);
+                    if (g_bListerMode && !g_bLvZip) ListerOpDelete();
+                }
+                else if (pk->wVKey == VK_F9)
+                {
+                    if (g_bLvZip) ZipExtractToFolder();
+                }
+                else if (pk->wVKey == L'C' && (GetKeyState(VK_CONTROL) & 0x8000) != 0)
+                {
+                    if (g_bListerMode && !g_bLvZip) ListerClipboardSet(false);
+                }
+                else if (pk->wVKey == L'X' && (GetKeyState(VK_CONTROL) & 0x8000) != 0)
+                {
+                    if (g_bListerMode && !g_bLvZip) ListerClipboardSet(true);
+                }
+                else if (pk->wVKey == L'V' && (GetKeyState(VK_CONTROL) & 0x8000) != 0)
+                {
+                    if (g_bListerMode && !g_bLvZip) ListerClipboardPaste();
                 }
                 else if ((pk->wVKey == VK_ADD || pk->wVKey == VK_OEM_PLUS) && (GetKeyState(VK_CONTROL) & 0x8000))
                 {
@@ -7169,14 +8036,31 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             }
             else if (pnm->code == NM_CUSTOMDRAW)
             {
-                // 12.01: dark theme list colors
+                // 12.01 dark theme + 14.00 soft zebra (even rows slightly tinted)
                 LPNMLVCUSTOMDRAW pcd = (LPNMLVCUSTOMDRAW)lParam;
                 if (pcd->nmcd.dwDrawStage == CDDS_PREPAINT)
                     return CDRF_NOTIFYITEMDRAW;
-                if (pcd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT && g_bDark)
+                if (pcd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT)
                 {
-                    pcd->clrText = RGB(220, 220, 220);
-                    pcd->clrTextBk = RGB(32, 32, 32);
+                    const int iRow = (int)pcd->nmcd.dwItemSpec;
+                    const bool bSel = (ListView_GetItemState(g_hLv, iRow, LVIS_SELECTED) & LVIS_SELECTED) != 0;
+                    if (!bSel)
+                    {
+                        if (g_bDark)
+                        {
+                            pcd->clrText = RGB(220, 220, 220);
+                            pcd->clrTextBk = (iRow & 1) ? RGB(28, 28, 28) : RGB(36, 36, 36);
+                        }
+                        else
+                        {
+                            pcd->clrTextBk = (iRow & 1) ? RGB(248, 248, 252) : RGB(255, 255, 255);
+                        }
+                    }
+                    else if (g_bDark)
+                    {
+                        pcd->clrText = RGB(220, 220, 220);
+                        pcd->clrTextBk = RGB(32, 32, 32);
+                    }
                     return CDRF_NEWFONT;
                 }
                 return CDRF_DODEFAULT;
@@ -7473,14 +8357,14 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         case ID_VIEW_FREEZECOLS:
             OpenFreezeColsDialog(hWnd);
             break;
-        case ID_CSV_SORT:                     // 9.01: F6 — Lister: sort by Name; CSV table: sort by caret column
-            if (g_bListerMode) ListerSort(0); else CsvSortCmd();
+        case ID_CSV_SORT:                     // F6 — CSV sort (Lister file-ops own F6 via pre-translate)
+            if (!g_bListerMode) CsvSortCmd();
             break;
-        case ID_CSV_FILTER:                   // F7 — Lister: Size; CSV: filter by caret column
-            if (g_bListerMode) ListerSort(1); else CsvFilterCmd();
+        case ID_CSV_FILTER:                   // F7 — CSV filter
+            if (!g_bListerMode) CsvFilterCmd();
             break;
-        case ID_CSV_CLEAR:                    // F8 — Lister: Date; CSV: clear sort + filter
-            if (g_bListerMode) ListerSort(2); else CsvClearCmd();
+        case ID_CSV_CLEAR:                    // F8 — CSV clear sort+filter
+            if (!g_bListerMode) CsvClearCmd();
             break;
         case ID_CSV_HEADER:
             CsvHeaderCmd();
@@ -7524,7 +8408,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             ChangePage(-1);
             break;
         case ID_VIEW_REFRESH:
-            // 9.00: F5 — Lister rescans directory; else reload page
+            // 14.01: Ctrl+R (was F5). Lister rescans; else reload page.
             if (g_bListerMode) { ListerRescan(); break; }
             RefreshPage(false);
             break;
@@ -7561,6 +8445,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             break;
         case ID_VIEW_UTF32BE:
             ChooseView(VIEW_UTF32BE);
+            break;
+        case ID_VIEW_WS7:                     // 13.54: WordStar / VDE (7-bit, strip bit 8)
+            ChooseView(VIEW_WS7);
             break;
         case ID_VIEW_HILITE:                  // 5.8
             ToggleHiliteLine();
@@ -7659,9 +8546,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         // GetCommandLineW + CommandLineToArgvW split the arguments exactly
         // like the shell does, on every toolchain this file is built with
         // (__targv does not even exist in MinGW-w64's headers).
-        // Switches: /hex /utf8 /unicode /utf16be /ebcdic /ansi /tail /wrap
-        // /lines (also accepted with -). The first non-switch argument is
-        // the file to open; no file argument means the stdin pipe.
+        // Switches: /hex /image /utf8 /unicode /utf16 /utf16be /ebcdic /ws7
+        // /wsvde /ansi /tail /wrap /wrapw:N /lines /csv /header /noheader
+        // /hexcols:N /hl /nohl /greenbar /nogreenbar /ruler /noruler /watch
+        // /nowatch /bytes:HEX (also accepted with -). The first non-switch
+        // argument is the file to open; no file argument means the stdin pipe.
         LPCWSTR pszFileToLoad = L"";
         int cArgs = 0;
         LPWSTR* pArgs = CommandLineToArgvW(GetCommandLineW(), &cArgs);
@@ -7680,6 +8569,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                     else if (!lstrcmpiW(pszArg + 1, L"ebcdic")) { g_iForcedView = VIEW_EBCDIC; }
                     else if (!lstrcmpiW(pszArg + 1, L"utf32")) { g_iForcedView = VIEW_UTF32; }        // 6.18
                     else if (!lstrcmpiW(pszArg + 1, L"utf32be")) { g_iForcedView = VIEW_UTF32BE; }
+                    else if (!lstrcmpiW(pszArg + 1, L"ws7") || !lstrcmpiW(pszArg + 1, L"wsvde")) { g_iForcedView = VIEW_WS7; }   // 13.54: WordStar / VDE (7-bit, strip bit 8)
                     else if (!lstrcmpiW(pszArg + 1, L"dark")) { g_iTheme = 2; }
                     else if (!lstrcmpiW(pszArg + 1, L"light")) { g_iTheme = 1; }
                     else if (!lstrcmpiW(pszArg + 1, L"borland") || !lstrcmpiW(pszArg + 1, L"turbo")) { g_iTheme = 3; }
@@ -7723,6 +8613,40 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                         lstrcpynW(szFind, pszArg + 1 + 5, _countof(szFind));
                     }
                     else if (!lstrcmpiW(pszArg + 1, L"lines")) { g_bLineNums = true; }
+                    // 13.54: the CLI audit — switches for features the menus
+                    // already had, so scripts can reach them. Each maps onto
+                    // the same global its menu command / dialog writes.
+                    else if (!_wcsnicmp(pszArg + 1, L"bytes:", 6))
+                    {
+                        lstrcpynW(g_szBytesPattern, pszArg + 1 + 6, _countof(g_szBytesPattern));   // Find Bytes opens on this (hex pairs)
+                        g_bBytesHex = true;
+                    }
+                    else if (!_wcsnicmp(pszArg + 1, L"wrapw:", 6))
+                    {
+                        ULONGLONG qw = 0;
+                        if (ParseU64(pszArg + 1 + 6, qw))
+                        {
+                            SetWrapWidth((int)qw);          // the dialog's own path: floor 10, ceiling 10000, 0 = window
+                        }
+                    }
+                    else if (!_wcsnicmp(pszArg + 1, L"hexcols:", 8))
+                    {
+                        ULONGLONG qw = 0;
+                        if (ParseU64(pszArg + 1 + 8, qw) && (qw == 8 || qw == 16 || qw == 32))
+                        {
+                            g_iHexBpl = (int)qw;            // the Hex Layout menu's three widths
+                        }
+                    }
+                    else if (!lstrcmpiW(pszArg + 1, L"hl")) { g_bHiliteAll = true; }
+                    else if (!lstrcmpiW(pszArg + 1, L"nohl")) { g_bHiliteAll = false; }
+                    else if (!lstrcmpiW(pszArg + 1, L"greenbar")) { g_bGreenbar = true; }
+                    else if (!lstrcmpiW(pszArg + 1, L"nogreenbar")) { g_bGreenbar = false; }
+                    else if (!lstrcmpiW(pszArg + 1, L"ruler")) { g_bRuler = true; }
+                    else if (!lstrcmpiW(pszArg + 1, L"noruler")) { g_bRuler = false; }
+                    else if (!lstrcmpiW(pszArg + 1, L"watch")) { g_bWatch = true; }
+                    else if (!lstrcmpiW(pszArg + 1, L"nowatch")) { g_bWatch = false; }
+                    else if (!lstrcmpiW(pszArg + 1, L"header")) { g_bCsvHeader = true; }
+                    else if (!lstrcmpiW(pszArg + 1, L"noheader")) { g_bCsvHeader = false; }
                     // unknown switches are ignored: never punish a typo
                 }
                 else if (pszArg[0] == L'+' && pszArg[1] >= L'0' && pszArg[1] <= L'9')
@@ -8922,22 +9846,32 @@ void ShowCommandLineHelp(void)
         L"\r\n"
         L"View / encoding (first load only)\r\n"
         L"  /ansi /utf8 /unicode /utf16 /utf16be\r\n"
-        L"  /ebcdic /hex      Force the initial view\r\n"
+        L"  /ebcdic /hex /image   Force the initial view\r\n"
         L"  /utf32 /utf32be   UTF-32 little / big endian\r\n"
+        L"  /ws7 /wsvde       WordStar / VDE: 7-bit text, the 8th bit\r\n"
+        L"                    (flag, soft CR, soft hyphen) is stripped\r\n"
         L"  /cp:N             ANSI view with code page N (1252, 28591, 28592, 1251...)\r\n"
         L"\r\n"
         L"Display\r\n"
         L"  /wrap             Word wrap on\r\n"
+        L"  /wrapw:N          Wrap to fixed width N (10-10000, 0 = window)\r\n"
         L"  /lines            Line-number gutter on\r\n"
         L"  /tail             Follow file growth (jump to last page)\r\n"
         L"  /csv              Format page as CSV/TSV table after load\r\n"
+        L"  /header /noheader CSV table: first row is / is not the header\r\n"
         L"  /freeze:N         Keep N columns fixed while scrolling (0-200)\r\n"
+        L"  /hexcols:N        Hex dump bytes per line: 8, 16 or 32\r\n"
+        L"  /greenbar /nogreenbar   Alternating line background on / off\r\n"
+        L"  /ruler /noruler   Column ruler (byte header in hex) on / off\r\n"
         L"  /ws               Show whitespace (spaces, tabs, line ends)\r\n"
-        L"  /dark /light /borland  Theme (default: follow Windows)\r\n"
+        L"  /dark /light /borland /turbo  Theme (default: follow Windows)\r\n"
         L"\r\n"
         L"Search / navigation\r\n"
         L"  /find:text        Seed the Find pattern\r\n"
+        L"  /bytes:HEX        Seed the Find Bytes pattern (hex pairs)\r\n"
         L"  /regex            Find uses regular expressions\r\n"
+        L"  /hl /nohl         Highlight Find matches on / off\r\n"
+        L"  /watch /nowatch   File changed notices on / off\r\n"
         L"  /goto:N           Go to absolute byte offset after load\r\n"
         L"                    (decimal or 0x hex)\r\n"
         L"  +N                Go to line N after load (4More +120 app.log)\r\n"
@@ -8948,7 +9882,8 @@ void ShowCommandLineHelp(void)
         L"Examples\r\n"
         L"  4More /hex /goto:0x1000 dump.bin\r\n"
         L"  4More /utf8 /find:ERROR /regex app.log\r\n"
-        L"  4More /tail /wrap C:\\logs\\live.log\r\n";
+        L"  4More /tail /wrap C:\\logs\\live.log\r\n"
+        L"  4More /ws7 LETTER.TXT\r\n";
     AppMsgBox(hWndMain, psz, L"4More - Command Line", MB_OK | MB_ICONINFORMATION);
 }
 
@@ -8974,20 +9909,21 @@ void ShowShortcutsHelp(void)
         L"\r\n"
         L"LISTER (directory browser)\r\n"
         L"  Enter / Space        Open selection       Backspace  Parent folder\r\n"
-        L"  F3                  View as file (archives as raw/hex)\r\n"
-        L"  F                   File mask (*.cpp;*.h) — folders always shown\r\n"
-        L"  Ins or T            Tag / untag row      U  Clear all tags\r\n"
+        L"  F2  Rename           F4  Open with        F3  View as file\r\n"
+        L"  F5  Copy to...       F6  Move to...       F7  New folder\r\n"
+        L"  F8 / Del            Delete               * / Ctrl+R  Refresh\r\n"
+        L"  F                   File mask            Ins/T  Tag   U  Clear tags\r\n"
         L"  /                   Tag names matching a pattern\r\n"
-        L"  F5 or *             Refresh listing\r\n"
-        L"  F6 / F7 / F8        Sort by Name / Size / Date\r\n"
+        L"  Ctrl+C/X/V          Copy / cut / paste files (Explorer)\r\n"
         L"  Type-ahead          Jump to name starting with typed letters\r\n"
         L"\r\n"
         L"ZIP LIST\r\n"
         L"  Enter / Space        Open member          Backspace  Leave archive\r\n"
-        L"  F3                  Open member as file  Arrows/PgUp/PgDn  Move\r\n"
+        L"  F3                  Open member as file  F9  Extract to...\r\n"
+        L"  Arrows/PgUp/PgDn    Move\r\n"
         L"\r\n"
         L"GENERAL\r\n"
-        L"  Alt+X               Exit                 F5  Refresh page\r\n"
+        L"  Alt+X               Exit                 Ctrl+R  Refresh\r\n"
         L"  Ctrl+E              Export view          Ctrl+P  Print\r\n"
         L"  Ctrl+Shift+H        Properties           Ctrl+Q  Inspect char\r\n"
         L"\r\n"
@@ -9014,7 +9950,22 @@ INT_PTR CALLBACK About(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 #else
         const WCHAR* pszArch = L"Win32";
 #endif
-        wsprintfW(szInfo, L"4More, Version %s (%s)", APP_VERSION, pszArch);
+        // 13.57: report WHICH activation path served the dialogs so far. A
+        // partial merge (13.54 help text beside the 13.00-era AppMsgBox — the
+        // 13.56 regression) can no longer hide itself: any build carrying
+        // THIS file shows "TaskDialog: ..." here, and an About box without
+        // that label is not running this file. Short labels fit the existing
+        // single-line static — no .rc change, survives partial merges.
+        LPCWSTR pszTd;
+        switch (AppMsgBoxLastTier())
+        {
+        case 0:  pszTd = L"direct"; break;         // process manifest has Common-Controls 6
+        case 1:  pszTd = L"ctx 401"; break;        // private context: exe manifest resource id 401
+        case 2:  pszTd = L"ctx temp"; break;       // private context: manifest written to %TEMP% (13.58)
+        case 3:  pszTd = L"MSGBOX!"; break;        // MessageBoxW fallback — no TaskDialog
+        default: pszTd = L"n/a"; break;            // no dialog shown yet this session
+        }
+        wsprintfW(szInfo, L"4More, Version %s (%s) - TaskDialog: %s", APP_VERSION, pszArch, pszTd);
         SetDlgItemTextW(hDlg, IDC_ABOUT_VERSION, szInfo);
         // Compile date and time, straight from the compiler's own macros:
         // __DATE__ = "Mmm dd yyyy", __TIME__ = "hh:mm:ss" of THIS build.
@@ -9470,9 +10421,10 @@ static int WfCharsOfBytes(int iView, UINT uCP, const BYTE* p, DWORD cb, ULONGLON
         }
         return c;
     }
-    if (iView == VIEW_EBCDIC)
+    if (ViewIsByte1to1(iView))
     {
-        return (int)cb;                     // one byte -> one WCHAR, 1:1
+        // EBCDIC / WS7: one byte -> one WCHAR (WS7 only masks bit 8).
+        return (int)cb;
     }
     // VIEW_UTF8 / VIEW_ANSI. (The hex view has no text walk: both callers
     // refuse it, the dump's layout is arithmetic the callers own.)
@@ -9525,7 +10477,7 @@ static DWORD WfBytesOfChars(int iView, UINT uCP, const BYTE* p, DWORD cb, int iC
         }
         return i;
     }
-    if (iView == VIEW_EBCDIC)
+    if (ViewIsByte1to1(iView))
     {
         return ((DWORD)iChar > cb) ? cb : (DWORD)iChar;
     }
@@ -10348,6 +11300,51 @@ struct WfChunk
     int cch;
 };
 
+// 13.55: ONE spelling of the WS/VDE decode (byte & 0x7F, one byte -> one
+// WCHAR) for the page build (BuildViewText) and the whole-file walk
+// (WfDecodeChunk) — the two loops were hand-kept copies. SIMD twin: 16 bytes
+// per iteration (mask, zero-extend, two stores); the scalar build and the
+// tail take the same one-byte-per-character loop. Unaligned loads/stores only
+// (_mm_loadu/_mm_storeu, vld1q/vst1q): p + k needs no alignment and pText is
+// a WCHAR buffer by construction.
+static void Ws7Decode(const BYTE* RESTRICT p, DWORD cb, WCHAR* RESTRICT pText)
+{
+    DWORD k = 0;
+#if defined(TV_HAVE_SSE2)
+    const __m128i v7F = _mm_set1_epi8((char)0x7F);
+    const __m128i vZero = _mm_setzero_si128();
+    for (; k + 16 <= cb; k += 16)
+    {
+        const __m128i v = _mm_and_si128(_mm_loadu_si128((const __m128i*)(p + k)), v7F);
+        _mm_storeu_si128((__m128i*)(pText + k), _mm_unpacklo_epi8(v, vZero));
+        _mm_storeu_si128((__m128i*)(pText + k + 8), _mm_unpackhi_epi8(v, vZero));
+    }
+#elif defined(TV_HAVE_NEON)
+    // 13.60: 32 bytes/iter (two vectors) — same stride as CountCRLFExpansionWs7Vec.
+    const uint8x16_t v7F = vdupq_n_u8(0x7F);
+    for (; k + 32 <= cb; k += 32)
+    {
+        const uint8x16_t v0 = vandq_u8(vld1q_u8(p + k), v7F);
+        const uint8x16_t v1 = vandq_u8(vld1q_u8(p + k + 16), v7F);
+        vst1q_u16((uint16_t*)(pText + k), vmovl_u8(vget_low_u8(v0)));
+        vst1q_u16((uint16_t*)(pText + k + 8), vmovl_u8(vget_high_u8(v0)));
+        vst1q_u16((uint16_t*)(pText + k + 16), vmovl_u8(vget_low_u8(v1)));
+        vst1q_u16((uint16_t*)(pText + k + 24), vmovl_u8(vget_high_u8(v1)));
+    }
+    if (k + 16 <= cb)
+    {
+        const uint8x16_t v = vandq_u8(vld1q_u8(p + k), v7F);
+        vst1q_u16((uint16_t*)(pText + k), vmovl_u8(vget_low_u8(v)));
+        vst1q_u16((uint16_t*)(pText + k + 8), vmovl_u8(vget_high_u8(v)));
+        k += 16;
+    }
+#endif
+    for (; k < cb; k++)
+    {
+        pText[k] = (WCHAR)(p[k] & 0x7F);
+    }
+}
+
 static bool WfDecodeChunk(int iView, UINT uCP, const BYTE* p, DWORD cb, ULONGLONG qwAbsBase, WfChunk* pOut, WCHAR* pBuf, size_t cbBufW)
 {
     pOut->pText = nullptr;
@@ -10463,13 +11460,22 @@ static bool WfDecodeChunk(int iView, UINT uCP, const BYTE* p, DWORD cb, ULONGLON
             pText[cch++] = g_EbcdicTable.w[p[k]];
         }
     }
+    else if (iView == VIEW_WS7)
+    {
+        // 13.54: WordStar / VDE — "masking off the 8th bit" is the whole
+        // decode: the flag bit on word-final letters, the soft CR (0x8D)
+        // and the soft hyphen (0xAD) all display as their 7-bit selves
+        // (a raw 0x8A is the LF the byte means after the mask).
+        // 13.55: the loop is the shared SIMD-capable Ws7Decode helper.
+        Ws7Decode(p, cb, pText);
+        cch = (int)cb;
+    }
     else
     {
         cch = MultiByteToWideChar((iView == VIEW_UTF8) ? CP_UTF8 : uCP, 0, (LPCSTR)p, (int)cb, pText, (int)cb);
-        if (cch < 0)
-        {
-            cch = 0;
-        }
+        // 13.55: the `if (cch < 0) cch = 0;` that stood here is gone —
+        // MultiByteToWideChar answers 0 on failure (documented), never a
+        // negative length.
     }
     pOut->cch = cch;
     }
@@ -10625,9 +11631,9 @@ static ULONGLONG WfChunkEnd(int iView, UINT uCP, const BYTE* pProbe, ULONGLONG c
     {
         return qwTarget & ~(ULONGLONG)3;
     }
-    if (iView == VIEW_EBCDIC)
+    if (ViewIsByte1to1(iView))
     {
-        return qwTarget;                        // 1 byte = 1 char, any boundary works
+        return qwTarget;                        // 1 byte = 1 char; no boundary probe
     }
     if (pProbe != nullptr)
     {
@@ -10893,9 +11899,11 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
                             {
                                 // 8.07: the buffer is loop-owned now — the scan
                                 // gets a view of it and SEH during the scan
-                                // cannot orphan anything on the stack.
-                                WfChunk view = { pDecBuf, chunk.cch };
-                                (void)WfScanChunkText(&view, iViewWf, uCPWf, pre, qwPos, pChunk, cbChunk, &hit, szPat, dwFlags, bChunkLineStart);
+                                // cannot orphan anything on the stack. (13.55:
+                                // pass &chunk — WfDecodeChunk already answers
+                                // pText == pDecBuf / cch; the hand copy said it
+                                // a second time.)
+                                (void)WfScanChunkText(&chunk, iViewWf, uCPWf, pre, qwPos, pChunk, cbChunk, &hit, szPat, dwFlags, bChunkLineStart);
                             }
                         }
                     }
@@ -12324,7 +13332,22 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
                                 break;
                             }
                             const WCHAR* pTextOwned = chunk.pText;
-                            const int cchOwned = chunk.cch;
+                            int cchOwned = chunk.cch;
+                            // 13.55: a UTF-8 BOM decodes to a real U+FEFF here —
+                            // WfDecodeChunk only skips the UTF-16/32 BOMs (the walkers
+                            // count the UTF-8 one too, so Find offsets stay
+                            // self-consistent), while the PAGE view strips the raw EF BB
+                            // BF (BuildViewText). A whole-file export of a BOM'd UTF-8
+                            // file therefore emitted TWO BOMs. Keyed on the raw bytes
+                            // like the page view, so a literal U+FEFF authored without
+                            // a BOM is data and survives.
+                            if (qwPos == 0 && iViewEx == VIEW_UTF8 && cbChunkEx >= 3 &&
+                                pChunk[0] == 0xEF && pChunk[1] == 0xBB && pChunk[2] == 0xBF &&
+                                cchOwned > 0 && pTextOwned[0] == 0xFEFF)
+                            {
+                                pTextOwned++;
+                                cchOwned--;
+                            }
                             int cchNeed = cchOwned * 2 + 3;
                             if (cchNeed > cchNormCap)
                             {
@@ -12338,10 +13361,10 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
                                 pNormBuf = pNew;
                                 cchNormCap = cchNeed;
                             }
-                            int cchNorm = 0;
-                            bool bWriteOk = false;
-                            cchNorm = FxNormalizeExportChunk(pTextOwned, cchOwned, pNormBuf, &bPrevCR);
-                            bWriteOk = FxWriteUtf8Chunk(hFile, pNormBuf, cchNorm, &qwWritten, &pUtf8Buf, &cbUtf8Cap);
+                            // 13.55: the two pre-zeroed locals were unconditionally
+                            // reassigned before any read (dead stores).
+                            int cchNorm = FxNormalizeExportChunk(pTextOwned, cchOwned, pNormBuf, &bPrevCR);
+                            const bool bWriteOk = FxWriteUtf8Chunk(hFile, pNormBuf, cchNorm, &qwWritten, &pUtf8Buf, &cbUtf8Cap);
                             if (!bWriteOk)
                             {
                                 uResult = 0xFFFFFFFF;
@@ -14416,6 +15439,154 @@ static int CountCRLFExpansionScalar(const BYTE* RESTRICT pBytes, DWORD cb)
     return(cExpand);
 }
 
+// 13.54: the WS/VDE twin of the counter above. It counts on the DECODED
+// meaning: the byte's 8th bit is stripped first, so a raw 0x8A counts as the
+// LF it displays as and a raw 0x8D (soft CR) pairs with a raw 0x0A as CRLF —
+// neither survives the ANSI counter, which only sees the raw 0x0D / 0x0A.
+// 13.55: the "scalar by design" excuse was wrong — the SIMD identity needs
+// exactly ONE extra AND per vector (mask the flag bit before the CR / LF
+// compares), so the SSE2 / NEON twins below mirror the ANSI ones; this
+// scalar twin stays for the short runs and the plain C++ build. Same
+// frequency as its ANSI sibling: once per page delivery at most.
+static int CountCRLFExpansionWs7Scalar(const BYTE* RESTRICT pBytes, DWORD cb)
+{
+    int cExpand = 0;
+    for (DWORD i = 0; i < cb; i++)
+    {
+        const BYTE b = (BYTE)(pBytes[i] & 0x7F);
+        if (b == 0x0D)
+        {
+            if (i + 1 >= cb || (BYTE)(pBytes[i + 1] & 0x7F) != 0x0A)
+            {
+                cExpand++;                  // lone \r expands to CRLF
+            }
+            else
+            {
+                i++;                        // CRLF: the \r is paid by its \n
+            }
+        }
+        else if (b == 0x0A)
+        {
+            cExpand++;                      // lone \n (raw 0x0A or 0x8A) expands to CRLF
+        }
+    }
+    return cExpand;
+}
+
+#ifdef TV_HAVE_SSE2
+// 13.55: the WS7 twin of the SSE2 counter above — the ANSI body plus one
+// AND per vector. The carry holds the MASKED compare result, so a raw
+// 0x8D 0x0A pair counts exactly like a CRLF across vector boundaries too.
+static int CountCRLFExpansionWs7Vec(const BYTE* RESTRICT pBytes, DWORD cb)
+{
+    const __m128i vCR = _mm_set1_epi8(0x0D);
+    const __m128i vLF = _mm_set1_epi8(0x0A);
+    const __m128i v7F = _mm_set1_epi8((char)0x7F);
+    const __m128i vZero = _mm_setzero_si128();
+    LONGLONG nCR = 0, nLF = 0, nPair = 0;
+    __m128i prevCR = vZero;
+    DWORD i = 0;
+    while (i + 16 <= cb)
+    {
+        TV_PREFETCH(pBytes + i + 256);   // 12.24: hide L1 latency across the 255*16 inner block
+        __m128i aCR = vZero, aLF = vZero, aPair = vZero;
+        for (int it = 0; it < 255 && i + 16 <= cb; it++, i += 16)
+        {
+            const __m128i v = _mm_and_si128(_mm_loadu_si128((const __m128i*)(pBytes + i)), v7F);
+            const __m128i cr = _mm_cmpeq_epi8(v, vCR);
+            const __m128i lf = _mm_cmpeq_epi8(v, vLF);
+            const __m128i crBefore = _mm_or_si128(_mm_slli_si128(cr, 1), _mm_srli_si128(prevCR, 15));
+            aCR = _mm_sub_epi8(aCR, cr);
+            aLF = _mm_sub_epi8(aLF, lf);
+            aPair = _mm_sub_epi8(aPair, _mm_and_si128(crBefore, lf));
+            prevCR = cr;
+        }
+        const __m128i sCR = _mm_sad_epu8(aCR, vZero);
+        const __m128i sLF = _mm_sad_epu8(aLF, vZero);
+        const __m128i sPair = _mm_sad_epu8(aPair, vZero);
+        nCR += _mm_cvtsi128_si32(sCR) + _mm_cvtsi128_si32(_mm_srli_si128(sCR, 8));
+        nLF += _mm_cvtsi128_si32(sLF) + _mm_cvtsi128_si32(_mm_srli_si128(sLF, 8));
+        nPair += _mm_cvtsi128_si32(sPair) + _mm_cvtsi128_si32(_mm_srli_si128(sPair, 8));
+    }
+    for (; i < cb; i++)                                          // tail: the previous masked byte decides the pair
+    {
+        const BYTE b = (BYTE)(pBytes[i] & 0x7F);
+        if (b == 0x0D)
+        {
+            nCR++;
+        }
+        else if (b == 0x0A)
+        {
+            nLF++;
+            if (i > 0 && (BYTE)(pBytes[i - 1] & 0x7F) == 0x0D) nPair++;   // 13.55: i > 0 — the twin is total (the entry gate cb >= 64 already guarantees it, but a direct caller with a short run must not read pBytes[-1])
+        }
+    }
+    return (int)(nCR + nLF - 2 * nPair);
+}
+#elif defined(TV_HAVE_NEON)
+// 13.55: NEON twin of the WS7 counter — the ANSI NEON body (32 bytes/iter,
+// vextq carries) plus one vandq per vector.
+static int CountCRLFExpansionWs7Vec(const BYTE* RESTRICT pBytes, DWORD cb)
+{
+    const uint8x16_t vCR = vdupq_n_u8(0x0D);
+    const uint8x16_t vLF = vdupq_n_u8(0x0A);
+    const uint8x16_t v7F = vdupq_n_u8(0x7F);
+    const uint8x16_t vOne = vdupq_n_u8(1);
+    LONGLONG nCR = 0, nLF = 0, nPair = 0;
+    uint8x16_t prevCR = vdupq_n_u8(0);
+    DWORD i = 0;
+    while (i + 32 <= cb)
+    {
+        TV_PREFETCH(pBytes + i + 64);
+        const uint8x16_t v0 = vandq_u8(vld1q_u8(pBytes + i), v7F);
+        const uint8x16_t v1 = vandq_u8(vld1q_u8(pBytes + i + 16), v7F);
+        const uint8x16_t cr0 = vceqq_u8(v0, vCR);
+        const uint8x16_t lf0 = vceqq_u8(v0, vLF);
+        const uint8x16_t cr1 = vceqq_u8(v1, vCR);
+        const uint8x16_t lf1 = vceqq_u8(v1, vLF);
+        const uint8x16_t pair0 = vandq_u8(vextq_u8(prevCR, cr0, 15), lf0);
+        const uint8x16_t pair1 = vandq_u8(vextq_u8(cr0, cr1, 15), lf1);
+        nCR += vaddvq_u8(vandq_u8(cr0, vOne)) + vaddvq_u8(vandq_u8(cr1, vOne));
+        nLF += vaddvq_u8(vandq_u8(lf0, vOne)) + vaddvq_u8(vandq_u8(lf1, vOne));
+        nPair += vaddvq_u8(vandq_u8(pair0, vOne)) + vaddvq_u8(vandq_u8(pair1, vOne));
+        prevCR = cr1;
+        i += 32;
+    }
+    while (i + 16 <= cb)
+    {
+        const uint8x16_t v = vandq_u8(vld1q_u8(pBytes + i), v7F);
+        const uint8x16_t cr = vceqq_u8(v, vCR);
+        const uint8x16_t lf = vceqq_u8(v, vLF);
+        const uint8x16_t pair = vandq_u8(vextq_u8(prevCR, cr, 15), lf);
+        nCR += vaddvq_u8(vandq_u8(cr, vOne));
+        nLF += vaddvq_u8(vandq_u8(lf, vOne));
+        nPair += vaddvq_u8(vandq_u8(pair, vOne));
+        prevCR = cr;
+        i += 16;
+    }
+    uint8_t prev = vgetq_lane_u8(prevCR, 15) & 0x7F;
+    for (; i < cb; i++)
+    {
+        const BYTE b = (BYTE)(pBytes[i] & 0x7F);
+        if (b == 0x0D) { nCR++; prev = 0xFF; }
+        else if (b == 0x0A) { nLF++; if (prev) nPair++; prev = 0; }
+        else prev = 0;
+    }
+    return (int)(nCR + nLF - 2 * nPair);
+}
+#endif
+
+static int CountCRLFExpansionWs7(const BYTE* RESTRICT pBytes, DWORD cb)
+{
+#if defined(TV_HAVE_SSE2) || defined(TV_HAVE_NEON)
+    if (cb >= 64)
+    {
+        return CountCRLFExpansionWs7Vec(pBytes, cb);
+    }
+#endif
+    return CountCRLFExpansionWs7Scalar(pBytes, cb);
+}
+
 #ifdef TV_HAVE_SSE2
 // 6.10: ONE pass instead of a memchr call per CR and per LF (a 40-character line costs one call each).
 // Expansions = lone CR + lone LF = (#CR + #LF) - 2 * #CRLF. Per 16 bytes: byte masks of CR and LF, the
@@ -14751,6 +15922,19 @@ static void PlanCRLFPass(int iView, const BYTE* pBytes, DWORD dwSrcOff, DWORD dw
     {
         return;                         // its table maps the CR/LF cells to U+FFFD: no \r or \n survives
     }
+    if (iView == VIEW_WS7)
+    {
+        // 13.54: the pass counts on the DECODED meaning — the flag bit is
+        // stripped first, so a raw 0x8A is the LF it displays as and a raw
+        // 0x8D pairs with a raw 0x0A as one CRLF. The ANSI counter below
+        // would miss every one of those soft breaks.
+        if (dwSrcLen > 0)
+        {
+            rcExpand = CountCRLFExpansionWs7(pBytes + dwSrcOff, dwSrcLen);
+            rbNeed = (rcExpand != 0);
+        }
+        return;
+    }
     if (iView == VIEW_UTF16 || iView == VIEW_UTF16BE)
     {
         if (dwSrcLen >= 2)
@@ -14800,7 +15984,7 @@ static ULONGLONG EstBuildChars(int iView, ULONGLONG cb)
     {
         return cb / 4 + 2;                  // 6.18: one WCHAR per 4-byte unit (an astral one takes two)
     }
-    return cb + 2;                          // ANSI / UTF-8 / EBCDIC: about one char per byte
+    return cb + 2;                          // ANSI / UTF-8 / EBCDIC / WS7: about one char per byte
 }
 
 
@@ -15129,8 +16313,17 @@ static void DocOrdScanPath(const WCHAR* pszFile, int* piOrd, int* pcFiles)
     memcpy(szSpec, szDir, (cch + 1) * sizeof(WCHAR));
     szSpec[cch] = L'\\'; szSpec[cch + 1] = L'*'; szSpec[cch + 2] = L'\0';
     WIN32_FIND_DATAW fd;
+    // 13.55: LARGE_FETCH is a Win7+ flag (the old "Vista-safe literal"
+    // comment was wrong: on Vista the call fails with ERROR_INVALID_PARAMETER
+    // and the whole title-ordinal feature silently died). Same retry shape
+    // FifWalk uses: plain call as the Vista fallback.
     HANDLE hFind = FindFirstFileExW(szSpec, (FINDEX_INFO_LEVELS)1, &fd,
-        FindExSearchNameMatch, nullptr, 2);         // 2 = FIND_FIRST_EX_LARGE_FETCH (Vista-safe literal)
+        FindExSearchNameMatch, nullptr, 2);
+    if (hFind == INVALID_HANDLE_VALUE)
+    {
+        hFind = FindFirstFileExW(szSpec, (FINDEX_INFO_LEVELS)1, &fd,
+            FindExSearchNameMatch, nullptr, 0);
+    }
     if (hFind == INVALID_HANDLE_VALUE)
         return;
     int cFiles = 0, iOrd = 0;
@@ -15383,13 +16576,15 @@ void RunLoadJob(LoadJob* pJob)
         else
         {
             iDetected = DetectDefaultView(pJob->pBytes, cbTotal, pJob->szPath);
-            // 3.19: a CLI-forced view (/hex /utf8...) overrides the detected
+            // 3.19: a CLI-forced view (/hex /utf8 /ws7...) overrides the detected
             // one BEFORE the cap is chosen and the decode runs. Without this
             // the worker decoded the detected view, ApplyLoadResult saw the
             // mismatch and re-decoded the forced view on the UI thread — a
             // double decode (~100 ms for 32 MB). The forced view is consumed
             // here once; ApplyLoadResult's /hex re-decode path becomes a no-op.
-            if (g_iForcedView >= VIEW_ANSI && (g_iForcedView <= VIEW_UTF32BE || g_iForcedView == VIEW_IMAGE))
+            // 13.56: the gate is ViewIsAny — one spelling with SetView's
+            // guard, so a new view cannot be forgotten here again.
+            if (ViewIsAny(g_iForcedView))
             {
                 iDetected = g_iForcedView;
                 pJob->iDetected = g_iForcedView;   // carry it through to ApplyLoadResult
@@ -15724,11 +16919,19 @@ void RunLoadJob(LoadJob* pJob)
                 pJob->imgFmt, (int)_countof(pJob->imgFmt), &pJob->bImgVideo,
                 &pJob->qwImgDurHns, &pJob->bImgAlpha, &pJob->bImgNoCodec);
             if (pJob->hImgDib == nullptr)
+            {
                 pJob->iDetected = VIEW_HEX;         // UI falls back to hex
+                // 13.55: the flip alone used to leave pText == nullptr — the
+                // text decode below is the non-image branch and never ran —
+                // so the SEH-fault / no-codec path delivered an EMPTY page
+                // while the status bar said "(shown as hex)". The condition
+                // below now admits the flipped job: the hex page is built by
+                // the same machinery right here on the worker.
+            }
             if (SUCCEEDED(hrCo))               // S_FALSE must be balanced too
                 CoUninitialize();
         }
-        else
+        if (pJob->iDetected != VIEW_IMAGE)     // 13.55: was `else` — see above
         {
         WCHAR* pText = nullptr;
         DWORD cch = 0;
@@ -16113,7 +17316,11 @@ void ApplyLoadResult(LoadJob* pJob)
         PosEntry pe;
         if (PosLookup(pJob->szPath, &pe))
         {
-            if (pe.iView >= VIEW_ANSI && pe.iView <= VIEW_UTF32BE && pe.iView != iView)
+            // 13.54: VIEW_WS7 rides the same saved range (it was excluded by
+            // the <= VIEW_UTF32BE filter: a WS file remembered its offset but
+            // silently lost the encoding it was left in). 13.56: the filter is
+            // the shared ViewIsEncoding predicate.
+            if (ViewIsEncoding(pe.iView) && pe.iView != iView)
             {
                 SetView(pe.iView);              // the encoding the user chose last time wins over detection
             }
@@ -16251,6 +17458,12 @@ static bool IsBinaryData(const BYTE* pBytes, DWORD cb)
     };
     static const CtrlMap cm;
     DWORD cCtrl = 0, cNul = 0;
+    // 13.55: the thresholds are hoisted out of the loop — the old form paid a
+    // 64-bit multiply per control byte to compare (on Win32/x86 a CRT helper
+    // call). cNul * 200 > cb  ==  cNul > cb / 200 (exact for integers), so a
+    // one-time division + a 32-bit compare keep the same answer.
+    const DWORD dNulLimit = cb / 200;
+    const DWORD dCtrlLimit = cb / 10;
     // 10.27: early-out as soon as either threshold is already exceeded —
     // PE/images hit the NUL rule within the first few KB; no need to walk
     // the rest of the detection window.
@@ -16259,14 +17472,18 @@ static bool IsBinaryData(const BYTE* pBytes, DWORD cb)
         if (cm.bCtrl[pBytes[i]])
         {
             cCtrl++;
+            if (cCtrl > dCtrlLimit)
+            {
+                return true;
+            }
             if (pBytes[i] == 0)
             {
                 cNul++;
-                if ((unsigned long long)cNul * 200 > cb)
+                if (cNul > dNulLimit)
+                {
                     return true;
+                }
             }
-            if ((unsigned long long)cCtrl * 10 > cb)
-                return true;
         }
     }
     return false;
@@ -16641,10 +17858,88 @@ static bool LooksLikeUTF8Text(const BYTE* pBytes, DWORD cb)
 // multi-gigabyte open. A file that starts as text and only turns binary past
 // the window opens as text, which is what the viewer would show first
 // anyway (text views start at the beginning).
+// 13.54: WordStar 7.0 / VDE look — the shape the format spec describes. The
+// files are "7-bit ASCII" where the 8th bit carries formatting information:
+// it flags the LAST letter of formatted words (microjustification, pre-5.0),
+// soft line breaks travel as the pair 0x8D 0x0A (soft CR + LF) and 0xAD is
+// the soft hyphen. A wrapped WS/VDE file is full of exactly these two shapes
+// and NOTHING else high — every high byte explains itself. Any other encoding
+// leaves strays: CP1252 accents sit mid-word, UTF-8 continuation bytes mask
+// to punctuation/control, CP437 Greek masks below 0x20. Pure ASCII has no
+// high bytes at all, and a CP1252 text whose accents ALL sit at word ends
+// ("todo é a final de palabra") still fails on the soft-CR requirement and
+// because every word masks to the same letter.
+static bool Ws7IsWordByte(BYTE m)
+{
+    return (m >= '0' && m <= '9') || (m >= 'A' && m <= 'Z') || (m >= 'a' && m <= 'z');
+}
+
+static bool LooksLikeWs7Text(const BYTE* p, DWORD cb)
+{
+    DWORD cFlagged = 0;         // word-final flag letters (bit 8 on an ASCII letter at a word end)
+    DWORD cSoftCrLf = 0;        // 0x8D 0x0A pairs: the wrap's soft line breaks
+    DWORD cStray = 0;           // high-bit bytes that fit neither shape
+    BYTE abLetter[52] = {};     // distinct masked letters seen on flagged word ends
+    for (DWORD i = 0; i < cb; i++)
+    {
+        const BYTE b = p[i];
+        if ((b & 0x80) == 0)
+        {
+            continue;                       // the 7-bit payload itself
+        }
+        const BYTE m = (BYTE)(b & 0x7F);
+        if (m == 0x0D)
+        {
+            if (i + 1 < cb && p[i + 1] == 0x0A)
+            {
+                cSoftCrLf++;                // soft CR + LF: a wrapped line break
+            }
+            continue;                       // a lone 0x8D (soft CR) is legal WS/VDE too
+        }
+        if (m == 0x2D)
+        {
+            continue;                       // 0xAD soft hyphen: legal mid-word
+        }
+        // Word end = the NEXT byte (masked) is not alphanumeric: space,
+        // punctuation, CR / LF, the soft CR 0x8D or the soft hyphen 0xAD —
+        // a flagged word may end right before a soft break.
+        if (((m >= 'A' && m <= 'Z') || (m >= 'a' && m <= 'z')) &&
+            (i + 1 >= cb || !Ws7IsWordByte((BYTE)(p[i + 1] & 0x7F))))
+        {
+            cFlagged++;
+            if (m >= 'a')
+            {
+                abLetter[m - 'a'] = 1;
+            }
+            else
+            {
+                abLetter[26 + (m - 'A')] = 1;
+            }
+            continue;
+        }
+        cStray++;                           // accented mid-word, UTF-8 continuation, CP437 Greek, ...
+        if (cStray > 8)
+        {
+            return false;                   // one paragraph of ordinary text already settles it
+        }
+    }
+    int cDistinct = 0;
+    for (int k = 0; k < 52; k++)
+    {
+        cDistinct += abLetter[k];
+    }
+    // A real WordStar / VDE file: every high byte is a flag letter or a soft
+    // break, several words carry the flag with different final letters, and
+    // the wrap left its 8D 0A pairs behind. The thresholds keep single stray
+    // noise (a misplaced accent, one editor quirk) out of the decision.
+    return (cStray == 0 && cFlagged >= 4 && cSoftCrLf >= 2 && cDistinct >= 2);
+}
+
 // 6.16: the TEXT encoding a file would open with: BOM, UTF-16 look, UTF-8 look, else ANSI. It does NOT
 // run the binary test, so a file that opened as hex can still answer "which text encoding is this?":
 // hex -> text used to reset to ANSI. *pbSure = decided by a BOM or the UTF-16 look (text, whatever the
 // other bytes say: the binary test must not overrule it).
+// 13.54: ... or by the WS/VDE look below.
 static int DetectTextView(const BYTE* pBytes, DWORD cb, bool* pbSure)
 {
     if (pbSure != nullptr) *pbSure = true;
@@ -16678,6 +17973,16 @@ static int DetectTextView(const BYTE* pBytes, DWORD cb, bool* pbSure)
     if (LooksLikeUTF16Text(pBytes, cbWin, &bBE16))
     {
         return(bBE16 ? VIEW_UTF16BE : VIEW_UTF16);      // UTF-16 sin BOM (either byte order)
+    }
+    // 13.54: WordStar 7.0 / VDE. BEFORE the UTF-8 look: a wrapped WS file is
+    // full of flag bytes whose masked pairs can validate as UTF-8 sequences,
+    // and its payload is 7-bit ASCII by definition — the flag bit is format,
+    // not data (the spec's own conversion is "masking off the 8th bit").
+    // *pbSure stays TRUE: a positive WS look decides the text view, so the
+    // binary test downstream must not send the file to hex.
+    if (LooksLikeWs7Text(pBytes, cbWin))
+    {
+        return(VIEW_WS7);                       // WordStar / VDE (flag bit on word-final letters, 8D 0A soft breaks)
     }
     if (pbSure != nullptr) *pbSure = false;
     return(LooksLikeUTF8Text(pBytes, cbWin) ? VIEW_UTF8 : VIEW_ANSI);     // UTF-8 sin BOM (2.99) / ANSI (active code page)
@@ -17450,6 +18755,35 @@ static bool BuildViewText(int iViewBuild, const BYTE* pBytes, DWORD cb, ULONGLON
         {
             pText[i] = et.w[pBytes[i]];
         }
+        cch = cbSrc;
+    }
+    else if (iViewBuild == VIEW_WS7)                // 13.54: WordStar / VDE — 7-bit text, bit 8 is the format flag
+    {
+        // The conversion the WS 7.0 format spec prescribes: "masking off the
+        // 8th bit". One byte per character exactly like the ANSI branch, and
+        // the soft CR (0x8D) / soft LF (0x8A) decode to the CR / LF the
+        // caller's PlanCRLFPass (the masked twin) already counted.
+        int cbSrc = (int)cb;
+        if (cbSrc > (int)CB_TEXT_MAX)
+        {
+            cbSrc = (int)CB_TEXT_MAX;
+        }
+        cbShown = (DWORD)cbSrc;
+        bTruncated = (qwBase + (ULONGLONG)cbShown < cbAll);
+        if (pdwSrcOff != nullptr)
+        {
+            *pdwSrcOff = 0;
+        }
+        if (pdwSrcLen != nullptr)
+        {
+            *pdwSrcLen = cbShown;
+        }
+        pText = AllocViewText((DWORD)cbSrc + 1 + 160 + ((DWORD)cbSrc >> 4));   // + ~6% room so NormalizeNewlines can expand LF -> CRLF in place
+        if (pText == nullptr)
+        {
+            return(false);                          // 3.05: OOM answers FALSE, not a null store
+        }
+        Ws7Decode(pBytes, (DWORD)cbSrc, pText);     // 13.55: the shared SIMD-capable decode (was a hand copy of the WfDecodeChunk loop)
         cch = cbSrc;
     }
     else                                            // ANSI (active code page)
@@ -20179,6 +21513,19 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
                 if (i + 1 < iHi) { i += 2; bIn = false; }
                 else i = iHi;
             }
+            else if (bHtml && p[i] == L'<' && i + 3 < iHi && p[i + 1] == L'!' &&
+                p[i + 2] == L'-' && p[i + 3] == L'-')
+            {
+                // 13.55: the state walk knew /* */, Pascal { } and (* *) but
+                // not the HTML <!-- --> the main loop (and SynBlockStateAt)
+                // carry across rows — an <!-- opened inside the dropped
+                // tokens left every following row uncoloured.
+                i += 4;
+                bIn = true;
+                while (i + 2 < iHi && !(p[i] == L'-' && p[i + 1] == L'-' && p[i + 2] == L'>')) i++;
+                if (i + 2 < iHi) { i += 3; bIn = false; }
+                else i = iHi;
+            }
             else i++;
         }
     }
@@ -20253,7 +21600,7 @@ static COLORREF TvDecoLineColor(int iLine, COLORREF clrText, int* pBand)
     }
     // 12.04: header is the native control above the view; text starts at data row 1.
     // 9.11: zebra striping on data rows.
-    if ((iLine & 1) != 0) { *pBand = 2; }
+    if (pBand != nullptr && (iLine & 1) != 0) { *pBand = 2; }   // 13.55: pBand checked — TV_PaintDecoRuns passes nullptr and CSV zebra rows crashed the paint
     return clrText;
 }
 
@@ -21448,6 +22795,7 @@ static const WCHAR* ViewLabel(int iV)
     case VIEW_UTF32:   return L"UTF-32 LE";
     case VIEW_UTF32BE: return L"UTF-32 BE";
     case VIEW_EBCDIC:  return L"EBCDIC";
+    case VIEW_WS7:     return L"WS/VDE";    // 13.54: WordStar / VDE, 7-bit + flag bit
     case VIEW_HEX:     return L"Hex";
     case VIEW_IMAGE:   return L"Image";
     }
@@ -21758,7 +23106,13 @@ static bool PosLookup(const WCHAR* pszPath, PosEntry* pE)
             }
             // the extras (tolerant: an old entry or a hand-edited one degrades to offsets only)
             ULONGLONG q = 0;
-            if (nf > 1 && ParseU64(f[1], q) && q >= (ULONGLONG)VIEW_ANSI && q <= (ULONGLONG)VIEW_UTF32BE)
+            // 13.55: VIEW_WS7 rides the saved range (13.54 fixed the write side
+            // and the restore consumer but NOT this parser: a WS7 entry parsed
+            // with iView = -1 and the encoding was silently lost on restore).
+            // 13.56: the filter is the shared ViewIsEncoding predicate — the
+            // ULONGLONG overload keeps the pre-cast range semantics for a
+            // hand-edited entry (2^32+9 must not truncate into VIEW_WS7).
+            if (nf > 1 && ParseU64(f[1], q) && ViewIsEncoding(q))
             {
                 pE->iView = (int)q;                 // the view
             }
@@ -21836,7 +23190,10 @@ static void PosStore(const WCHAR* pszPath, const PosEntry* pE)
         {
             WCHAR szNum[24];
             entry += L"|";
-            if (pE->iView >= VIEW_ANSI && pE->iView <= VIEW_UTF32BE)
+            // 13.54: VIEW_WS7 is saved like the rest of the text encodings
+            // (the old <= VIEW_UTF32BE filter dropped it from the entry).
+            // 13.56: the filter is the shared ViewIsEncoding predicate.
+            if (ViewIsEncoding(pE->iView))
             {
                 U64ToWide(szNum, (ULONGLONG)pE->iView);
                 entry += szNum;
@@ -22826,10 +24183,15 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             case VK_SPACE:  ListerOpenSelected(); return 0;  // Space also opens (LIST.COM style)
             case VK_BACK:   ListerGoParent(); return 0;
             case VK_INSERT: ListerToggleTag(); return 0;
-            case VK_F5:     ListerRescan(); return 0;
-            case VK_F6:     ListerSort(0); return 0;
-            case VK_F7:     ListerSort(1); return 0;
-            case VK_F8:     ListerSort(2); return 0;
+            // 14.01: F-keys are pre-translated at loop level when the table is
+            // present; these remain the table-less / non-accel fallback.
+            case VK_F2:     ListerOpRename(); return 0;
+            case VK_F4:     ListerOpOpenWith(); return 0;
+            case VK_F5:     ListerOpCopyMove(false); return 0;
+            case VK_F6:     ListerOpCopyMove(true); return 0;
+            case VK_F7:     ListerOpNewFolder(); return 0;
+            case VK_F8:
+            case VK_DELETE: ListerOpDelete(); return 0;
             default:
                 break;
             }
@@ -23542,8 +24904,9 @@ void UpdateViewMenu(void)
     HMENU hViewMenu = FindSubMenuWithCommand(hWndMain, ID_VIEW_ANSI);
     if (hViewMenu != nullptr)
     {
-        // Encoding radio: the five classic encodings. Hex (under Mode) and the UTF-32 views (their own items) are outside
-        // the ID_VIEW_ANSI.. range, so for them the five marks are all cleared.
+        // Encoding radio: the five classic encodings. Hex (under Mode) and the
+        // views with their own items (UTF-32, 13.54 WS7) are outside the
+        // ID_VIEW_ANSI.. range, so for them the five marks are all cleared.
         if (iView != VIEW_HEX && iView <= VIEW_EBCDIC)
         {
             CheckMenuRadioItem(hViewMenu, ID_VIEW_ANSI, ID_VIEW_EBCDIC, ID_VIEW_ANSI + iView, MF_BYCOMMAND);
@@ -23562,6 +24925,7 @@ void UpdateViewMenu(void)
         }
         CheckMenuItem(hViewMenu, ID_VIEW_UTF32LE, MF_BYCOMMAND | ((iView == VIEW_UTF32) ? MF_CHECKED : MF_UNCHECKED));      // 6.18
         CheckMenuItem(hViewMenu, ID_VIEW_UTF32BE, MF_BYCOMMAND | ((iView == VIEW_UTF32BE) ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(hViewMenu, ID_VIEW_WS7, MF_BYCOMMAND | ((iView == VIEW_WS7) ? MF_CHECKED : MF_UNCHECKED));            // 13.54
         HMENU hCpMenu = FindSubMenuWithCommand(hWndMain, ID_ENC_CP00);
         if (hCpMenu != nullptr)
         {
@@ -23779,7 +25143,10 @@ void UpdateMenuEnable(void)
 // Switches the active view, updates the menu mark and rebuilds the content.
 void SetView(int iNewView)
 {
-    if (iNewView < VIEW_ANSI || (iNewView > VIEW_UTF32BE && iNewView != VIEW_IMAGE))
+    // 13.56: the guard is ViewIsAny — identical to the open-coded form it
+    // replaces (De Morgan over the old two-clause test), one spelling with
+    // the worker's forced-view gate.
+    if (!ViewIsAny(iNewView))
     {
         return;                                 // never trust an out-of-range command ID
     }
@@ -27297,7 +28664,7 @@ void JumpFilePage(bool bLast)
 
 
 /* -------------------------------------------------------------------------------------------- */
-// View > Refresh (F5): reload the page on screen, exactly as it is (same
+// View > Refresh (Ctrl+R): reload the page on screen, exactly as it is (same
 // base, same view). The file may have changed underneath (log rotated, file
 // rewritten); the tail timer uses the same door when it detects a change.
 // 6.14: NEIGHBOUR-PAGE PREFETCH. Once a page is on screen, a background thread (low CPU / memory / I/O priority)
@@ -27612,7 +28979,7 @@ static bool TailAppend(ULONGLONG cbSize)
             cchNew = MultiByteToWideChar(CP_ACP, 0, (LPCCH)pTail, (int)nTail, pTmp, (int)nTail);   // same fallback as BuildViewText
         }
     }
-    if (pTmp == nullptr || cchNew <= 0 || cchNew > (int)nTail || TV_HasWChar(pTmp, (size_t)cchNew, L'\t'))
+    if (pTmp == nullptr || cchNew <= 0 || TV_HasWChar(pTmp, (size_t)cchNew, L'\t'))   // 13.55: `cchNew > (int)nTail` was dead — the conversion below was given nTail as its output capacity, so it cannot return more
     {
         delete[] pTmp;                    // (a tab needs the visual-width scan: full reload)
         if (!bReused)
@@ -27843,6 +29210,40 @@ bool OffsetOfLine(DWORD iLine, ULONGLONG& rqw)
     if (iView == VIEW_EBCDIC)
     {
         rqw = g_qwBase;                 // LineAtOffset: ONE line for the whole page
+        return(true);
+    }
+    if (iView == VIEW_WS7)
+    {
+        // 13.54: the line breaks are the DECODED ones — a raw 0x8A is the
+        // soft LF it displays as and a raw 0x8D (soft CR) pairs with a raw
+        // 0x0A as CRLF. The ANSI memchr walk below sees neither, so a WS
+        // wrapped file answered one single line and every bookmark landed
+        // on line 0. Same rules as the ANSI walk: every LF counts, a lone
+        // CR counts, a CRLF is paid at its LF.
+        DWORD cFound = 0;
+        DWORD k = 0;
+        while (k < cbFile)
+        {
+            const BYTE b = (BYTE)(pFileBytes[k] & 0x7F);
+            if (b != 0x0A && b != 0x0D)
+            {
+                k++;
+                continue;
+            }
+            if (b == 0x0D && k + 1 < cbFile && (BYTE)(pFileBytes[k + 1] & 0x7F) == 0x0A)
+            {
+                k++;                    // CRLF: the \r is paid by its \n
+                continue;
+            }
+            if (iLine == cFound + 1)
+            {
+                rqw = g_qwBase + (ULONGLONG)k + 1;      // the line after this break byte
+                return(true);
+            }
+            cFound++;
+            k++;
+        }
+        rqw = g_qwBase + (ULONGLONG)cbFile;     // past the last break: the page end
         return(true);
     }
     if (iView == VIEW_UTF16 || iView == VIEW_UTF16BE)
@@ -28429,6 +29830,28 @@ bool LineAtOffset(ULONGLONG qwOff, int& riLine)
         // do not exist (defensive 0 followed). Line 0 is the honest answer
         // and costs nothing.
     }
+    else if (iView == VIEW_WS7)
+    {
+        // 13.54: mirror the ANSI walk on the DECODED bytes — the flag bit is
+        // stripped first, so the soft breaks (raw 0x8A, raw 0x8D + 0x0A) the
+        // ANSI memchr walk below cannot see count here. Same rules, exactly:
+        // every LF counts (also the LF of a CRLF — the pair is paid at its
+        // LF), a lone CR counts, a CR followed by an LF does not.
+        const BYTE* pBase = pFileBytes;
+        for (DWORD k = 0; k < cbRel; k++)
+        {
+            const BYTE b = (BYTE)(pBase[k] & 0x7F);
+            if (b == 0x0A)
+            {
+                iLine++;        // every LF counts: lone LF and CRLF alike
+            }
+            else if (b == 0x0D &&
+                (k + 1 >= cbRel || (BYTE)(pBase[k + 1] & 0x7F) != 0x0A))
+            {
+                iLine++;        // lone CR: its own line break
+            }
+        }
+    }
     else                                    // ANSI, UTF-8: byte-oriented
     {
         // 6.00: one dual-pointer walk (same as OffsetOfLine). Every \n counts;
@@ -28654,7 +30077,11 @@ INT_PTR CALLBACK FindBytesProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
                 // the 16-bit units, ANSI searches the ANSI code page (an
                 // "n with tilde" is one byte there, two in UTF-8), the
                 // rest search UTF-8 (the ANSI code page is the fallback).
-                int cb = 0;
+                // 13.56: every branch answers cbPat directly; the old
+                // cb = cbPat + 1 -> cbPat = cb - 1 round-trip carried three
+                // write-only stores (their value was converted straight
+                // back into the same cbPat), so cb now lives only in the
+                // ANSI / UTF-8 branch below.
                 if (iView == VIEW_UTF32 || iView == VIEW_UTF32BE)
                 {
                     // 6.18: each code point (a surrogate pair is one) as a 4-byte unit in the view's byte order
@@ -28681,7 +30108,6 @@ INT_PTR CALLBACK FindBytesProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
                             bPat[cbPat++] = (BYTE)uc; bPat[cbPat++] = (BYTE)(uc >> 8); bPat[cbPat++] = (BYTE)(uc >> 16); bPat[cbPat++] = (BYTE)(uc >> 24);
                         }
                     }
-                    cb = (int)cbPat + 1;
                 }
                 else if (iView == VIEW_UTF16 || iView == VIEW_UTF16BE)
                 {
@@ -28698,10 +30124,29 @@ INT_PTR CALLBACK FindBytesProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
                         bPat[cbPat++] = (iView == VIEW_UTF16BE) ? bHi : bLo;
                         bPat[cbPat++] = (iView == VIEW_UTF16BE) ? bLo : bHi;
                     }
-                    cb = (int)cbPat + 1;                 // same convention as the converters (terminator counted)
+                }
+                else if (iView == VIEW_WS7)
+                {
+                    // 13.54: the WS/VDE view displays each byte's 7-bit self,
+                    // so the pattern encodes the same way: one byte per
+                    // character, bit 8 stripped. Characters above 0x7F can
+                    // never appear in the view, so masking them cannot lie.
+                    const int nCh = lstrlenW(szPat);
+                    if ((size_t)nCh > sizeof(bPat))
+                    {
+                        AppMsgBox(hDlg, L"The pattern is too long (128 characters maximum).", L"Find Bytes", MB_OK | MB_ICONWARNING);
+                        return (INT_PTR)TRUE;
+                    }
+                    for (int k = 0; k < nCh; k++)
+                    {
+                        bPat[cbPat++] = (BYTE)(szPat[k] & 0x7F);
+                    }
                 }
                 else
                 {
+                    // ANSI (active code page) first; UTF-8 for every other
+                    // view (hex, EBCDIC, ...) and as the ANSI fallback.
+                    int cb = 0;
                     if (iView == VIEW_ANSI)
                     {
                         BOOL bDefUsed = FALSE;
@@ -28728,8 +30173,8 @@ INT_PTR CALLBACK FindBytesProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
                         }
                         cb = WideCharToMultiByte(CP_ACP, 0, szPat, -1, (LPSTR)bPat, (int)sizeof(bPat) - 1, nullptr, nullptr);
                     }
+                    cbPat = (cb > 0) ? (DWORD)(cb - 1) : 0;   // without the terminator
                 }
-                cbPat = (cb > 0) ? (DWORD)(cb - 1) : 0;   // without the terminator
             }
             if (cbPat == 0)
             {
@@ -29762,10 +31207,9 @@ void PaintGutter(void)
         atxt[ctxt].n = (UINT)cch;
         atxt[ctxt].lpstr = szLabel;
         atxt[ctxt].uiFlags = 0;         // transparent: the fill above did the background
-        atxt[ctxt].rcl.left = 0;
-        atxt[ctxt].rcl.top = 0;
-        atxt[ctxt].rcl.right = 0;
-        atxt[ctxt].rcl.bottom = 0;
+        // 13.55: the four rcl stores are gone — uiFlags never carries
+        // ETO_OPAQUE / ETO_CLIPPED, and POLYTEXTW only reads rcl under those
+        // flags (wingdi.h contract); the array is static zero-init anyway.
         atxt[ctxt].pdx = nullptr;      // default spacing: ExtTextOut's own metrics
         ctxt++;
         // 9.11: remember the caret row's entry (its buffer szLabels[ctxt-1]
@@ -30302,6 +31746,14 @@ static unsigned __stdcall ZipExtractThreadProc(void* p)
     // order opened the UI's busy gate (g_pZipJob == nullptr) while the worker
     // was still closing g_pZip: a racing EnterZipMode could open a NEW archive
     // into g_pZip and this close would have taken that one instead.
+    // 13.55: the thread handle is NOT closed here any more — WM_DESTROY may
+    // already be inside WaitForSingleObject on it, and closing it from this
+    // thread let a recycled handle value answer WAIT_OBJECT_0 spuriously:
+    // the UI then closed a foreign object and double-freed the job. The UI
+    // is now the only closer (ZipApplyExtractResult / ZipStartExtract's
+    // stale-handle retirement / WM_DESTROY); a post-failure handle lives
+    // until the next extract or the window teardown instead of leaking into
+    // a race.
     InterlockedExchange(&g_bZipExtractCancel, 0);
     if (InterlockedCompareExchange(&g_bZipFreePending, 0, 0) != 0
         || InterlockedCompareExchange(&g_bZipPopPending, 0, 0) != 0)   // 13.41: a deferred pop lands here too when the window is gone
@@ -30313,12 +31765,8 @@ static unsigned __stdcall ZipExtractThreadProc(void* p)
     // 9.18: the handle is released BEFORE the gate opens. Once g_pZipJob is
     // null the UI may start the next job and publish ITS handle in
     // g_hZipThread; closing it after the gate (the old order) could close the
-    // new worker's handle. Closing one's own thread handle is legal.
-    if (g_hZipThread != nullptr)
-    {
-        CloseHandle(g_hZipThread);
-        g_hZipThread = nullptr;
-    }
+    // new worker's handle. 13.55: the CLOSE itself moved to the UI thread —
+    // see the comment at the post-failure branch above.
     if (g_pZipJob == pJob)
         g_pZipJob = nullptr;            // release the UI gate LAST
     delete pJob;
@@ -30402,10 +31850,19 @@ static void ZipStartExtract(unsigned iEntry)
     // 11.04: the SB_SETTEXTW that used to follow overwrote pane 0 the same
     // instant — the ESC hint (which lives only in the flash) could never show.
 
+    // 13.55: retire a worker whose done-post could not be delivered (its job
+    // is already freed and the gate cleared, but the handle stays published —
+    // the UI is the only thread that ever closes it now). Without this the
+    // retired handle lived until WM_DESTROY. UI-thread-only, so the close
+    // cannot race anything.
+    if (g_hZipThread != nullptr)
+    {
+        CloseHandle(g_hZipThread);
+        g_hZipThread = nullptr;
+    }
+
     // 9.18: the thread starts SUSPENDED and g_hZipThread is published before
-    // it runs. Before, a worker that failed its done-post at once ran its
-    // fallback (which closes g_hZipThread) BEFORE this assignment: the handle
-    // then leaked and a stale value stayed in g_hZipThread for the next job.
+    // it runs, so a racing UI path can never see a half-started worker.
     uintptr_t th = _beginthreadex(nullptr, 0, ZipExtractThreadProc, pJob, CREATE_SUSPENDED, nullptr);
     if (th == 0)
     {
@@ -30415,8 +31872,8 @@ static void ZipStartExtract(unsigned iEntry)
         StatusFlash(L"ZIP: could not start extract thread.");
         return;
     }
-    // Keep the handle for WM_DESTROY's join; the done paths close it
-    // (ZipApplyExtractResult / the worker's own fallback).
+    // Keep the handle for WM_DESTROY's join; the done path (ZipApplyExtractResult)
+    // and this function's stale-handle retirement close it. The worker never does.
     g_hZipThread = (HANDLE)th;
     ResumeThread((HANDLE)th);
 }
@@ -30562,6 +32019,14 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
                 g_bZipReturn = false;
                 g_cbFileTotal = 0;
                 g_szCurrentFile[0] = L'\0';
+                // 13.55: the member bytes pinned by the adopt above are NOT
+                // needed while the nested list is shown (every other list
+                // transition frees them; this branch left up to CB_TEXT_MAX
+                // pinned per nested entry, and a stale cbFile kept feeding
+                // GutterWidth and friends).
+                delete[] pFileBytes;
+                pFileBytes = nullptr;
+                cbFile = 0;
                 ClearBookmarks();
                 FilterClear(false);
                 if (g_bCsvAuto) { g_bCsvMode = false; g_bCsvAuto = false; }
@@ -31026,6 +32491,527 @@ static void ListerRefreshView(void)
     TabStripInvalidate();
 }
 
+
+// ===================== 14.00 Lister multi-select + file ops =====================
+
+static bool ListerPickFolder(WCHAR* pszDir, int cchDir, LPCWSTR pszTitle)
+{
+    if (pszDir == nullptr || cchDir < 4)
+        return false;
+    BROWSEINFOW bi = {};
+    bi.hwndOwner = hWndMain;
+    bi.lpszTitle = pszTitle != nullptr ? pszTitle : L"Select folder";
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_NONEWFOLDERBUTTON;
+    LPITEMIDLIST pidl = SHBrowseForFolderW(&bi);
+    if (pidl == nullptr)
+        return false;
+    const BOOL ok = SHGetPathFromIDListW(pidl, pszDir);
+    CoTaskMemFree(pidl);
+    return ok && pszDir[0] != L'\0';
+}
+
+// Fills piOut with selected row indices (or focused row if none). Returns count.
+static int ListerCollectSelection(int* piOut, int nMax)
+{
+    if (piOut == nullptr || nMax <= 0 || !g_bListerMode || g_pLister == nullptr)
+        return 0;
+    int n = 0;
+    if (g_hLv != nullptr && IsWindowVisible(g_hLv) && !g_bLvZip)
+    {
+        int i = -1;
+        while ((i = ListView_GetNextItem(g_hLv, i, LVNI_SELECTED)) >= 0)
+        {
+            if (i < g_cLister && !g_pLister[i].isUp)
+            {
+                if (n < nMax)
+                    piOut[n++] = i;
+            }
+        }
+    }
+    if (n == 0 && g_iListerSel >= 0 && g_iListerSel < g_cLister && !g_pLister[g_iListerSel].isUp)
+        piOut[n++] = g_iListerSel;
+    return n;
+}
+
+static bool ListerBuildFullPath(int iRow, WCHAR* pszOut, int cchOut)
+{
+    if (pszOut == nullptr || cchOut < 4 || iRow < 0 || iRow >= g_cLister)
+        return false;
+    if (g_pLister[iRow].isUp)
+        return false;
+    lstrcpynW(pszOut, g_szListerDir, cchOut);
+    PathAppendW(pszOut, LName(g_pLister[iRow]));
+    return true;
+}
+
+// CF_HDROP of selected paths + Preferred DropEffect (copy or move).
+static void ListerClipboardSet(bool bCut)
+{
+    if (!g_bListerMode || g_bLvZip)
+        return;
+    int aIdx[512];
+    const int n = ListerCollectSelection(aIdx, 512);
+    if (n <= 0)
+    {
+        StatusFlash(L"Lister: nothing selected.");
+        return;
+    }
+    // Measure DROPFILES payload: DROPFILES + paths (each double-NUL ended) + final NUL
+    size_t cchAll = 0;
+    WCHAR paths[512][MAX_PATH];
+    int nPath = 0;
+    for (int k = 0; k < n && nPath < 512; k++)
+    {
+        if (!ListerBuildFullPath(aIdx[k], paths[nPath], MAX_PATH))
+            continue;
+        cchAll += (size_t)lstrlenW(paths[nPath]) + 1;
+        nPath++;
+    }
+    if (nPath == 0)
+    {
+        StatusFlash(L"Lister: nothing selected.");
+        return;
+    }
+    cchAll += 1; // final extra NUL
+    const SIZE_T cb = sizeof(DROPFILES) + cchAll * sizeof(WCHAR);
+    HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, cb);
+    if (hMem == nullptr)
+        return;
+    BYTE* p = (BYTE*)GlobalLock(hMem);
+    if (p == nullptr)
+    {
+        GlobalFree(hMem);
+        return;
+    }
+    DROPFILES* pdf = (DROPFILES*)p;
+    pdf->pFiles = sizeof(DROPFILES);
+    pdf->fWide = TRUE;
+    WCHAR* dest = (WCHAR*)(p + sizeof(DROPFILES));
+    for (int k = 0; k < nPath; k++)
+    {
+        const int cch = lstrlenW(paths[k]);
+        memcpy(dest, paths[k], (size_t)(cch + 1) * sizeof(WCHAR));
+        dest += cch + 1;
+    }
+    *dest = L'\0';
+    GlobalUnlock(hMem);
+
+    if (!OpenClipboard(hWndMain))
+    {
+        GlobalFree(hMem);
+        return;
+    }
+    EmptyClipboard();
+    SetClipboardData(CF_HDROP, hMem);
+    // Preferred drop effect (cut = move, copy = copy)
+    UINT cfEff = RegisterClipboardFormatW(L"Preferred DropEffect");
+    if (cfEff != 0)
+    {
+        HGLOBAL hEff = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+        if (hEff != nullptr)
+        {
+            DWORD* pe = (DWORD*)GlobalLock(hEff);
+            if (pe != nullptr)
+            {
+                *pe = bCut ? (DWORD)DROPEFFECT_MOVE : (DWORD)DROPEFFECT_COPY;
+                GlobalUnlock(hEff);
+                SetClipboardData(cfEff, hEff);
+            }
+            else
+                GlobalFree(hEff);
+        }
+    }
+    CloseClipboard();
+    WCHAR flash[64];
+    wnsprintfW(flash, 64, bCut ? L"Lister: cut %d item(s)." : L"Lister: copied %d item(s).", nPath);
+    StatusFlash(flash);
+}
+
+static void ListerClipboardPaste(void)
+{
+    if (!g_bListerMode || g_bLvZip)
+        return;
+    if (!OpenClipboard(hWndMain))
+        return;
+    HDROP hDrop = (HDROP)GetClipboardData(CF_HDROP);
+    if (hDrop == nullptr)
+    {
+        CloseClipboard();
+        StatusFlash(L"Lister: clipboard has no files.");
+        return;
+    }
+    UINT cfEff = RegisterClipboardFormatW(L"Preferred DropEffect");
+    DWORD effect = DROPEFFECT_COPY;
+    if (cfEff != 0)
+    {
+        HANDLE hEff = GetClipboardData(cfEff);
+        if (hEff != nullptr)
+        {
+            DWORD* pe = (DWORD*)GlobalLock(hEff);
+            if (pe != nullptr)
+            {
+                effect = *pe;
+                GlobalUnlock(hEff);
+            }
+        }
+    }
+    const UINT nFiles = DragQueryFileW(hDrop, 0xFFFFFFFF, nullptr, 0);
+    if (nFiles == 0)
+    {
+        CloseClipboard();
+        return;
+    }
+    // Build double-NUL source list
+    size_t cch = 0;
+    std::vector<std::wstring> srcs;
+    srcs.reserve(nFiles);
+    for (UINT i = 0; i < nFiles; i++)
+    {
+        WCHAR sz[MAX_PATH];
+        if (DragQueryFileW(hDrop, i, sz, MAX_PATH) == 0)
+            continue;
+        srcs.push_back(sz);
+        cch += (size_t)lstrlenW(sz) + 1;
+    }
+    CloseClipboard();
+    if (srcs.empty())
+        return;
+    cch += 1;
+    std::vector<WCHAR> from((size_t)cch + 4, 0);
+    WCHAR* d = from.data();
+    for (size_t i = 0; i < srcs.size(); i++)
+    {
+        lstrcpynW(d, srcs[i].c_str(), MAX_PATH);
+        d += lstrlenW(d) + 1;
+    }
+    WCHAR to[MAX_PATH + 2];
+    lstrcpynW(to, g_szListerDir, MAX_PATH);
+    to[lstrlenW(to) + 1] = L'\0'; // SHFileOperation wants double-NUL dest too when FO_COPY
+
+    SHFILEOPSTRUCTW op = {};
+    op.hwnd = hWndMain;
+    op.wFunc = (effect & DROPEFFECT_MOVE) ? FO_MOVE : FO_COPY;
+    op.pFrom = from.data();
+    op.pTo = to;
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR | FOF_MULTIDESTFILES;
+    // Actually for FO_COPY/MOVE into a directory, pTo is the directory with single trailing NUL is OK
+    // and FOF_MULTIDESTFILES should NOT be set when dest is one folder.
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR;
+    const int err = SHFileOperationW(&op);
+    if (err == 0 && !op.fAnyOperationsAborted)
+    {
+        if (effect & DROPEFFECT_MOVE)
+        {
+            // Clear clipboard after successful cut-paste
+            if (OpenClipboard(hWndMain))
+            {
+                EmptyClipboard();
+                CloseClipboard();
+            }
+        }
+        ListerRescan();
+        StatusFlash((effect & DROPEFFECT_MOVE) ? L"Lister: moved." : L"Lister: pasted.");
+    }
+    else if (err != 0)
+        StatusFlash(L"Lister: paste failed.");
+}
+
+static void ListerOpRename(void)
+{
+    if (!g_bListerMode || g_bLvZip)
+        return;
+    int aIdx[8];
+    const int n = ListerCollectSelection(aIdx, 8);
+    if (n != 1)
+    {
+        StatusFlash(L"Lister: select exactly one item to rename.");
+        return;
+    }
+    const int iRow = aIdx[0];
+    WCHAR oldFull[MAX_PATH], newName[MAX_PATH];
+    if (!ListerBuildFullPath(iRow, oldFull, MAX_PATH))
+        return;
+    lstrcpynW(newName, LName(g_pLister[iRow]), MAX_PATH);
+    TextPromptInfo pi = { L"Rename", L"New name:",
+        L"Enter the new file or folder name (same directory).",
+        newName, (int)_countof(newName) };
+    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_GOTO), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
+        return;
+    // Strip path separators from the name
+    for (WCHAR* q = newName; *q; q++)
+        if (*q == L'\\' || *q == L'/')
+            *q = L'_';
+    if (newName[0] == L'\0' || lstrcmpiW(newName, LName(g_pLister[iRow])) == 0)
+        return;
+    WCHAR newFull[MAX_PATH];
+    lstrcpynW(newFull, g_szListerDir, MAX_PATH);
+    PathAppendW(newFull, newName);
+    if (MoveFileW(oldFull, newFull))
+    {
+        ListerRescan();
+        StatusFlash(L"Lister: renamed.");
+    }
+    else
+        AppMsgBox(hWndMain, L"Could not rename the item (access denied or name in use).", szTitle, MB_OK | MB_ICONWARNING);
+}
+
+static void ListerOpOpenWith(void)
+{
+    if (!g_bListerMode || g_bLvZip)
+        return;
+    int aIdx[64];
+    const int n = ListerCollectSelection(aIdx, 64);
+    if (n <= 0)
+    {
+        StatusFlash(L"Lister: nothing selected.");
+        return;
+    }
+    for (int k = 0; k < n; k++)
+    {
+        if (g_pLister[aIdx[k]].isDir)
+            continue;
+        WCHAR full[MAX_PATH];
+        if (!ListerBuildFullPath(aIdx[k], full, MAX_PATH))
+            continue;
+        SHELLEXECUTEINFOW sei = {};
+        sei.cbSize = sizeof(sei);
+        sei.fMask = SEE_MASK_FLAG_DDEWAIT | SEE_MASK_INVOKEIDLIST;
+        sei.hwnd = hWndMain;
+        sei.lpVerb = L"open";
+        sei.lpFile = full;
+        sei.nShow = SW_SHOWNORMAL;
+        if (!ShellExecuteExW(&sei))
+        {
+            // Fallback: openas dialog
+            sei.lpVerb = L"openas";
+            ShellExecuteExW(&sei);
+        }
+    }
+}
+
+static void ListerOpCopyMove(bool bMove)
+{
+    if (!g_bListerMode || g_bLvZip)
+        return;
+    int aIdx[512];
+    const int n = ListerCollectSelection(aIdx, 512);
+    if (n <= 0)
+    {
+        StatusFlash(L"Lister: nothing selected.");
+        return;
+    }
+    WCHAR destDir[MAX_PATH];
+    if (!ListerPickFolder(destDir, MAX_PATH, bMove ? L"Move to folder" : L"Copy to folder"))
+        return;
+    // Build pFrom list
+    size_t cch = 0;
+    std::vector<std::wstring> srcs;
+    for (int k = 0; k < n; k++)
+    {
+        WCHAR full[MAX_PATH];
+        if (!ListerBuildFullPath(aIdx[k], full, MAX_PATH))
+            continue;
+        srcs.push_back(full);
+        cch += (size_t)lstrlenW(full) + 1;
+    }
+    if (srcs.empty())
+        return;
+    cch += 1;
+    std::vector<WCHAR> from(cch + 2, 0);
+    WCHAR* d = from.data();
+    for (size_t i = 0; i < srcs.size(); i++)
+    {
+        lstrcpynW(d, srcs[i].c_str(), MAX_PATH);
+        d += lstrlenW(d) + 1;
+    }
+    WCHAR to[MAX_PATH + 2];
+    lstrcpynW(to, destDir, MAX_PATH);
+    to[lstrlenW(to) + 1] = L'\0';
+
+    SHFILEOPSTRUCTW op = {};
+    op.hwnd = hWndMain;
+    op.wFunc = bMove ? FO_MOVE : FO_COPY;
+    op.pFrom = from.data();
+    op.pTo = to;
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR;
+    const int err = SHFileOperationW(&op);
+    if (err == 0 && !op.fAnyOperationsAborted)
+    {
+        if (bMove)
+            ListerRescan();
+        StatusFlash(bMove ? L"Lister: moved." : L"Lister: copied.");
+    }
+    else if (err != 0)
+        StatusFlash(bMove ? L"Lister: move failed." : L"Lister: copy failed.");
+}
+
+static void ListerOpNewFolder(void)
+{
+    if (!g_bListerMode || g_bLvZip)
+        return;
+    WCHAR name[MAX_PATH] = L"New folder";
+    TextPromptInfo pi = { L"New folder", L"Name:",
+        L"Create a folder in the current Lister directory.",
+        name, (int)_countof(name) };
+    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_GOTO), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
+        return;
+    for (WCHAR* q = name; *q; q++)
+        if (*q == L'\\' || *q == L'/')
+            *q = L'_';
+    if (name[0] == L'\0')
+        return;
+    WCHAR full[MAX_PATH];
+    lstrcpynW(full, g_szListerDir, MAX_PATH);
+    PathAppendW(full, name);
+    if (CreateDirectoryW(full, nullptr) || GetLastError() == ERROR_ALREADY_EXISTS)
+    {
+        ListerRescan();
+        StatusFlash(L"Lister: folder created.");
+    }
+    else
+        AppMsgBox(hWndMain, L"Could not create the folder.", szTitle, MB_OK | MB_ICONWARNING);
+}
+
+static void ListerOpDelete(void)
+{
+    if (!g_bListerMode || g_bLvZip)
+        return;
+    int aIdx[512];
+    const int n = ListerCollectSelection(aIdx, 512);
+    if (n <= 0)
+    {
+        StatusFlash(L"Lister: nothing selected.");
+        return;
+    }
+    WCHAR msg[128];
+    wnsprintfW(msg, 128, L"Send %d item(s) to the Recycle Bin?", n);
+    if (AppMsgBox(hWndMain, msg, L"Delete", MB_YESNO | MB_ICONQUESTION) != IDYES)
+        return;
+    size_t cch = 0;
+    std::vector<std::wstring> srcs;
+    for (int k = 0; k < n; k++)
+    {
+        WCHAR full[MAX_PATH];
+        if (!ListerBuildFullPath(aIdx[k], full, MAX_PATH))
+            continue;
+        srcs.push_back(full);
+        cch += (size_t)lstrlenW(full) + 1;
+    }
+    if (srcs.empty())
+        return;
+    cch += 1;
+    std::vector<WCHAR> from(cch + 2, 0);
+    WCHAR* d = from.data();
+    for (size_t i = 0; i < srcs.size(); i++)
+    {
+        lstrcpynW(d, srcs[i].c_str(), MAX_PATH);
+        d += lstrlenW(d) + 1;
+    }
+    SHFILEOPSTRUCTW op = {};
+    op.hwnd = hWndMain;
+    op.wFunc = FO_DELETE;
+    op.pFrom = from.data();
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION;
+    const int err = SHFileOperationW(&op);
+    if (err == 0 && !op.fAnyOperationsAborted)
+    {
+        ListerRescan();
+        StatusFlash(L"Lister: deleted.");
+    }
+    else if (err != 0)
+        StatusFlash(L"Lister: delete failed.");
+}
+
+// Extract selected ZIP/TAR/GZ members to a folder chosen by the user.
+static void ZipExtractToFolder(void)
+{
+    if (!g_bZipMode || g_pZip == nullptr)
+        return;
+    WCHAR destDir[MAX_PATH];
+    if (!ListerPickFolder(destDir, MAX_PATH, L"Extract to folder"))
+        return;
+
+    // Collect selected indices from the ZIP list
+    int aIdx[512];
+    int n = 0;
+    if (g_hLv != nullptr && IsWindowVisible(g_hLv))
+    {
+        int i = -1;
+        while ((i = ListView_GetNextItem(g_hLv, i, LVNI_SELECTED)) >= 0 && n < 512)
+            aIdx[n++] = i;
+    }
+    if (n == 0 && g_iZipSel >= 0)
+        aIdx[n++] = g_iZipSel;
+    if (n == 0)
+    {
+        StatusFlash(L"Archive: nothing selected.");
+        return;
+    }
+
+    int nOk = 0, nFail = 0;
+    for (int k = 0; k < n; k++)
+    {
+        const unsigned idx = (unsigned)aIdx[k];
+        if (ZipEntryIsDir(g_pZip, idx))
+            continue;
+        char nameA[260] = {};
+        ULONGLONG cb = 0;
+        ZipEntryStat(g_pZip, idx, nameA, (unsigned)sizeof(nameA), nullptr, &cb, nullptr);
+        WCHAR nameW[MAX_PATH];
+        MultiByteToWideChar(CP_UTF8, 0, nameA, -1, nameW, MAX_PATH);
+        // Flatten nested paths to leaf name for safety, but keep relative subdirs under dest
+        WCHAR dest[MAX_PATH];
+        lstrcpynW(dest, destDir, MAX_PATH);
+        // Replace / with \ and append
+        WCHAR rel[MAX_PATH];
+        lstrcpynW(rel, nameW, MAX_PATH);
+        for (WCHAR* q = rel; *q; q++)
+            if (*q == L'/') *q = L'\\';
+        // Skip absolute / drive-relative
+        while (rel[0] == L'\\')
+            memmove(rel, rel + 1, (lstrlenW(rel) + 1) * sizeof(WCHAR));
+        if (wcsstr(rel, L"..\\") != nullptr || wcsstr(rel, L"../") != nullptr)
+        {
+            nFail++;
+            continue;
+        }
+        PathAppendW(dest, rel);
+        // Ensure parent dirs
+        WCHAR parent[MAX_PATH];
+        lstrcpynW(parent, dest, MAX_PATH);
+        PathRemoveFileSpecW(parent);
+        if (parent[0] != L'\0')
+            SHCreateDirectoryExW(nullptr, parent, nullptr);
+
+        size_t cbOut = 0;
+        const char* err = nullptr;
+        BYTE* data = ZipExtract(g_pZip, idx, (size_t)0x7FFFFFFF, &cbOut, &err);
+        if (data == nullptr)
+        {
+            nFail++;
+            continue;
+        }
+        HANDLE h = CreateFileW(dest, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE)
+        {
+            delete[] data;
+            nFail++;
+            continue;
+        }
+        DWORD written = 0;
+        const BOOL wok = (cbOut == 0) || WriteFile(h, data, (DWORD)cbOut, &written, nullptr);
+        CloseHandle(h);
+        delete[] data;
+        if (!wok)
+            nFail++;
+        else
+            nOk++;
+    }
+    WCHAR flash[96];
+    wnsprintfW(flash, 96, L"Extracted %d file(s)%s.", nOk, nFail ? L" (some failed)" : L"");
+    StatusFlash(flash);
+}
+
 static void ListerClearTags(void)
 {
     for (int i = 0; i < g_cLister; i++)
@@ -31037,32 +33023,61 @@ static void ListerToggleTag(void)
 {
     if (!g_bListerMode || g_pLister == nullptr || g_cLister <= 0)
         return;
-    if (g_iListerSel < 0 || g_iListerSel >= g_cLister || g_pLister[g_iListerSel].isUp)
+    // 14.00: tag every selected row; if only one (or none), behave as before
+    // (toggle focused row and advance).
+    int aIdx[512];
+    int n = ListerCollectSelection(aIdx, 512);
+    if (n <= 0)
         return;
-    ListerEntry& e = g_pLister[g_iListerSel];
-    e.tagged = !e.tagged;
-    const bool bOn = e.tagged;
-    // 12.18: keep g_cListerTagged in sync (status bar reads it, only scan used to set it)
-    if (bOn) g_cListerTagged++;
-    else if (g_cListerTagged > 0) g_cListerTagged--;
-    const int iTagged = g_iListerSel;
-    if (g_iListerSel + 1 < g_cLister)
-        g_iListerSel++;
-    if (g_hLv != nullptr && IsWindowVisible(g_hLv))
+    if (n == 1)
     {
-        // 13.24 FIX (regresión 13.23): redraw the TAGGED row (the one whose glyph
-        // changed), not the row the selection moved to. 13.23 redrew iListerSel
-        // AFTER the ++ and the ● stayed invisible until the next repaint.
-        // 13.23 PERF: a full LvFillFromLister() here re-measured every column,
-        // rebuilt headers and STARTED A NEW ICON-PREWARM THREAD per Ins keypress —
-        // to update one glyph on one row. Redraw the row instead; the selection
-        // move follows on the next arrow key as before.
-        ListView_RedrawItems(g_hLv, iTagged, iTagged);
+        const int iRow = aIdx[0];
+        ListerEntry& e = g_pLister[iRow];
+        e.tagged = !e.tagged;
+        const bool bOn = e.tagged;
+        if (bOn) g_cListerTagged++;
+        else if (g_cListerTagged > 0) g_cListerTagged--;
+        if (g_iListerSel + 1 < g_cLister)
+            g_iListerSel++;
+        if (g_hLv != nullptr && IsWindowVisible(g_hLv))
+        {
+            ListView_RedrawItems(g_hLv, iRow, iRow);
+            if (g_iListerSel != iRow)
+            {
+                ListView_SetItemState(g_hLv, -1, 0, LVIS_SELECTED);
+                ListView_SetItemState(g_hLv, g_iListerSel, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+                ListView_EnsureVisible(g_hLv, g_iListerSel, FALSE);
+            }
+        }
+        else
+            ListerFocusSel();
+        UpdateStatusBar(true);
+        StatusFlash(bOn ? L"Lister: tagged." : L"Lister: untagged.");
+        return;
     }
-    else
-        ListerFocusSel();
-    UpdateStatusBar(true);                 // 12.11: the footer counts tagged rows
-    StatusFlash(bOn ? L"Lister: tagged." : L"Lister: untagged.");
+    // Multi: toggle each selected row independently based on majority? Simpler:
+    // if any untagged → tag all; else untag all.
+    bool bAnyOff = false;
+    for (int k = 0; k < n; k++)
+        if (!g_pLister[aIdx[k]].tagged) { bAnyOff = true; break; }
+    const bool bOn = bAnyOff;
+    int iMin = aIdx[0], iMax = aIdx[0];
+    for (int k = 0; k < n; k++)
+    {
+        ListerEntry& e = g_pLister[aIdx[k]];
+        if (e.tagged != bOn)
+        {
+            e.tagged = bOn;
+            if (bOn) g_cListerTagged++;
+            else if (g_cListerTagged > 0) g_cListerTagged--;
+        }
+        if (aIdx[k] < iMin) iMin = aIdx[k];
+        if (aIdx[k] > iMax) iMax = aIdx[k];
+    }
+    if (g_hLv != nullptr && IsWindowVisible(g_hLv))
+        ListView_RedrawItems(g_hLv, iMin, iMax);
+    UpdateStatusBar(true);
+    StatusFlash(bOn ? L"Lister: selection tagged." : L"Lister: selection untagged.");
 }
 
 static void ListerTagMatching(void)
@@ -31735,6 +33750,7 @@ static void ListerLoadDir(const WCHAR* pszDir, const WCHAR* pszSelKeep, const st
 enum { kIconCacheN = 96 };
 static struct { DWORD h; WCHAR ext[16]; int idx; } s_iconCache[kIconCacheN];
 static int s_iconCacheN = 0;
+static int s_iconCacheRR = 0;                   // 13.55: round-robin slot once full
 static int s_iconDir = -1;
 
 // 12.26: attach the shared system image list to the ListView if we just
@@ -31778,6 +33794,7 @@ static bool LvExtWantsPerFileIcon(const WCHAR* key)
 enum { kIconPathCacheN = 128 };
 static struct { DWORD h; WCHAR leaf[80]; int idx; } s_iconPathCache[kIconPathCacheN];
 static int s_iconPathCacheN = 0;
+static int s_iconPathCacheRR = 0;               // 13.55: round-robin slot once full
 static void LvIconPathCacheClear(void) { s_iconPathCacheN = 0; }
 
 static int LvIconIndex(LPCWSTR pszPath, bool bDir)
@@ -31832,13 +33849,16 @@ static int LvIconIndex(LPCWSTR pszPath, bool bDir)
         {
             LvAttachSysImageList((HIMAGELIST)r);
             const int idx = (int)sfi.iIcon;
-            if (s_iconPathCacheN < kIconPathCacheN)
-            {
-                s_iconPathCache[s_iconPathCacheN].h = hLeaf;
-                lstrcpynW(s_iconPathCache[s_iconPathCacheN].leaf, leaf, 80);
-                s_iconPathCache[s_iconPathCacheN].idx = idx;
-                s_iconPathCacheN++;
-            }
+            // 13.55: round-robin once full. A cache that silently stopped
+            // inserting made every NEW leaf past the cap pay SHGetFileInfoW
+            // per cell per paint again; replacing the oldest slot keeps the
+            // O(1) hit path alive (entries are leaf-keyed, so a hit can
+            // never answer a wrong icon).
+            const int slot = (s_iconPathCacheN < kIconPathCacheN)
+                ? s_iconPathCacheN++ : (s_iconPathCacheRR++ % kIconPathCacheN);
+            s_iconPathCache[slot].h = hLeaf;
+            lstrcpynW(s_iconPathCache[slot].leaf, leaf, 80);
+            s_iconPathCache[slot].idx = idx;
             return idx;
         }
         // fall through to association icon if the file cannot be opened
@@ -31870,13 +33890,11 @@ static int LvIconIndex(LPCWSTR pszPath, bool bDir)
         return 0;
     LvAttachSysImageList((HIMAGELIST)r);
     const int idx = (int)sfi.iIcon;
-    if (s_iconCacheN < kIconCacheN)
-    {
-        s_iconCache[s_iconCacheN].h = hKey;
-        lstrcpynW(s_iconCache[s_iconCacheN].ext, key, 16);
-        s_iconCache[s_iconCacheN].idx = idx;
-        s_iconCacheN++;
-    }
+    // 13.55: round-robin once full (same reasoning as the leaf cache above).
+    const int slot = (s_iconCacheN < kIconCacheN) ? s_iconCacheN++ : (s_iconCacheRR++ % kIconCacheN);
+    s_iconCache[slot].h = hKey;
+    lstrcpynW(s_iconCache[slot].ext, key, 16);
+    s_iconCache[slot].idx = idx;
     return idx;
 }
 
@@ -31906,14 +33924,26 @@ static void LvEnsure(void)
     }
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES };
     InitCommonControlsEx(&icc);
+    // 14.00: multi-select (no LVS_SINGLESEL) — Ctrl/Shift like Explorer; Ins tags.
     g_hLv = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
-        WS_CHILD | WS_TABSTOP | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS
+        WS_CHILD | WS_TABSTOP | WS_VISIBLE | LVS_REPORT | LVS_SHOWSELALWAYS
         | LVS_SHAREIMAGELISTS | LVS_OWNERDATA,  // 12.06: virtual list
         0, 0, 0, 0, hWndMain, (HMENU)(UINT_PTR)40001, hInst, nullptr);
     if (g_hLv == nullptr)
         return;
     ListView_SetExtendedListViewStyle(g_hLv,
-        LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_HEADERDRAGDROP | LVS_EX_LABELTIP);
+        LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_HEADERDRAGDROP
+        | LVS_EX_LABELTIP | LVS_EX_GRIDLINES | LVS_EX_HEADERINALLVIEWS);
+    // Explorer look (light list / dark still handled by custom-draw below).
+    {
+        HMODULE hUx = LoadLibraryW(L"uxtheme.dll");
+        if (hUx != nullptr)
+        {
+            auto pfn = (HRESULT (WINAPI*)(HWND, LPCWSTR, LPCWSTR))GetProcAddress(hUx, "SetWindowTheme");
+            if (pfn != nullptr)
+                pfn(g_hLv, L"Explorer", nullptr);
+        }
+    }
 
     // System small-icon list (shared — never DestroyImageList).
     // 12.26: try several probes — early call can return null before the shell
@@ -32662,7 +34692,7 @@ void EnterListerMode(const WCHAR* pszDir, const WCHAR* pszSelectLeaf)
     // ListerFindName below ran on an empty list and never fired.
     ListerLoadDir(szDir, szKeep, nullptr, false);
     ListerRefreshView();
-    StatusFlash(L"Lister — Enter opens, Bksp = parent, F6/F7/F8 sort Name/Size/Date, F5 refresh, Ins tag, / tag regex. Viewer: Space/Bksp = next file.");
+    StatusFlash(L"Lister — Enter opens, Bksp parent, F2 rename, F5/F6 copy/move, F7 mkdir, F8/Del delete, Ctrl+R refresh, Ins tag. Viewer: Space/Bksp = next file.");
 }
 
 

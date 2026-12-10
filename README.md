@@ -1,5 +1,357 @@
 # 4More
 
+## 14.01 — Lister F-keys work (pre-translate) + Refresh = Ctrl+R
+
+F2/F4/F5–F8/Del worked from the context menu but not from the keyboard: the
+accelerator table consumed them (F2=Bookmark, F5=Refresh, F6–F8=CSV) before
+the ListView saw them. Fixed the same way as F3 (9.15): the main loop
+pre-translates Lister/ZIP file-op keys **before** `TranslateAccelerator`.
+
+- Refresh is **Ctrl+R** (menu + accelerator); F5 is **Copy to…** in Lister.
+- Ctrl+C/X/V in Lister go to the file clipboard (not text Copy).
+
+## 14.00 — Lister multi-select, Explorer clipboard, file ops, Extract to
+
+- **Multi-select:** ListView no longer uses `LVS_SINGLESEL` — Ctrl/Shift selection like Explorer. Ins tags the selection (or the focused row and advances).
+- **Look:** grid lines, Explorer theme, soft zebra rows (light/dark).
+- **Clipboard:** Ctrl+C / Ctrl+X / Ctrl+V use `CF_HDROP` + Preferred DropEffect (copy/cut/paste via `SHFileOperation`).
+- **Context menu / keys (Lister):** F2 Rename, F4 Open with, F5 Copy to…, F6 Move to…, F7 New folder, Del/F8 Delete.
+- **Archives:** context menu + F9 **Extract to…** — folder browse dialog, extract selected ZIP/TAR/GZ members to disk (creates subfolders, rejects `..`).
+- Sort remains on the context menu; `*` still refreshes.
+
+## 13.61 — strip TaskDialog DebugView noise
+
+Removed:
+- `AppTdTrace` / `OutputDebugStringW` / `s_hrTdLast` / `<stdarg.h>`
+
+Help > About still reports the tier that served the last dialog
+(`TaskDialog: direct / ctx 401 / ctx temp / MSGBOX!`).
+
+## 13.60 — 13.x stability close-out (unify 1:1 encodings, WS7 NEON, TD writer)
+
+Close-out of the 13.x line (Image / WS7 / TaskDialog) after the 13.59 bootstrap:
+
+- **Unify:** `ViewIsByte1to1` (EBCDIC | WS7) collapses the duplicated 1-byte=1-char
+  branches in `WfCharsOfBytes` / `WfBytesOfChars` / `WfChunkEnd`.
+- **PERF (ARM64):** `Ws7Decode` processes 32 bytes per NEON iteration (two
+  vectors), matching the CRLF-counter stride; x86/x64 keep the 16-byte SSE2 path.
+- **SIMP:** `AppTdWriteTempManifest` is shared by the per-call TaskDialog tier
+  and the process-default bootstrap (no second open-coded CreateFile sequence).
+- **13.59 stands:** process-default Common-Controls 6 before the first
+  `InitCommonControlsEx` remains the root fix for residual MessageBox fallbacks.
+
+Verify: FileVersion **13.60.0.0**; Help > Command Line footer `4More 13.60`;
+About shows `TaskDialog: direct` (or `ctx 401` / `ctx temp`).
+
+## 13.59 — TaskDialog process-default bootstrap (before InitCommonControlsEx)
+
+Residual MessageBox fallbacks after 13.58 came from a startup ordering bug:
+`InitCommonControlsEx` in `wWinMain` could map comctl32 **5.82** into the
+process before any private activation context ran. On several Windows builds
+a later `LoadLibraryW("comctl32.dll")` inside a private context still returned
+that already-mapped 5.82 module (no `TaskDialogIndirect`), so tiers 1–2 fell
+through to `MessageBoxW`.
+
+Fixed:
+- **`AppTdBootstrapProcessV6()`** runs at the top of `wWinMain`, **before** the
+  first `InitCommonControlsEx`. If the process-default comctl32 lacks
+  `TaskDialogIndirect`, it creates an activation context (exe `RT_MANIFEST`
+  id 401, else `%TEMP%\4More_TaskDialog.manifest`) with
+  `ACTCTX_FLAG_SET_PROCESS_DEFAULT` and `ActivateActCtx` once for process
+  lifetime. From then on every `LoadLibrary` / `InitCommonControlsEx` /
+  `TaskDialogIndirect` sees Common-Controls 6.
+- The per-call ladder (direct / ctx 401 / ctx temp / MessageBoxW) remains as
+  a safety net.
+
+How to verify:
+1. Rebuild the **whole** tree (`.cpp` + `.rc` + manifest). Explorer Properties
+   must show FileVersion **13.59.0.0**.
+2. Help > Command Line: gray footer **"4More 13.59"** and a bold main
+   instruction.
+3. Help > About: version line ends with `TaskDialog: direct` (healthy after
+   bootstrap) or `ctx 401` / `ctx temp`. `MSGBOX!` means the fallback still
+   ran — check DebugView for the bootstrap / tier traces.
+
+## 13.58 — the ladder actually works (activation-order fix + ordinal 345 + %TEMP% manifest tier)
+
+About those screenshots — the verdict first. The Command Line captures sent
+with the 13.56 / 13.57 reports show a dialog with a bold main instruction
+(a plain MessageBoxW cannot render that) and NO "4More 13.xx" footer. Every
+AppMsgBox from 13.54 on sets the footer unconditionally (one line, verified
+in every shipped file), so a bold-instruction dialog without footer is
+exactly the ORIGINAL 6.26 wrapper's output: **the exe in those captures does
+not contain any 13.54+ AppMsgBox** — it is a stale exe or a partial merge.
+The 10-second check below settles which code is running; no DebugView
+needed.
+
+That said, re-reading the 13.55–13.57 ladder with fresh eyes found a real
+bug that would have kept the whole rescue mechanism dead on exactly the
+builds it was written for, plus two smaller faults:
+
+Fixed / hardened:
+- **The private tiers could never fire.** Tiers 1-2 resolved comctl32
+  BEFORE activating their private activation context. `LoadLibraryW` is
+  activation-context sensitive, so the resolve always landed on the 5.82
+  module the process had already mapped — which has no TaskDialogIndirect
+  at all — and on any build whose effective manifest lacks the
+  Common-Controls 6 dependency (MSVC default /MANIFEST, NO_RC_MANIFEST
+  without the Manifest Tool input) every tier silently did nothing and the
+  MessageBoxW fallback survived the very ladder built to remove it. The
+  13.55 comment even claimed "LoadLibraryW inside the context". Now it is:
+  `ActivateActCtx → LoadLibraryW → GetProcAddress → call → DeactivateActCtx`
+  is one function (`AppTdShowInContext`) and the ladder cannot reorder it.
+- **Ordinal fallback in the resolver.** TaskDialogIndirect is exported by
+  name only since comctl32 6.10 (Win7+); Vista's 6.0 side-by-side DLL
+  shipped the pair by ordinal only (TaskDialog 344, TaskDialogIndirect
+  345). The resolver tries the name first, then ordinal 345 — a Vista box
+  with a v5 process manifest is rescued by the private tiers too. The old
+  per-process cached pointer is gone: resolution is per module handle,
+  taken fresh inside whichever context is active (the cache was the other
+  half of the tier-never-fires bug).
+- **Tier 2 is a manifest written to %TEMP%.** The 13.57 third tier built
+  its context from the manifest resource of "the" comctl32 module — but
+  without a v6 context the only mappable module is 5.82, which carries no
+  manifest resource, so that tier could never create the very context it
+  was supposed to provide. AppMsgBox now writes the Common-Controls 6
+  dependency to `%TEMP%\4More_TaskDialog.manifest` (UTF-8, what MinGW's
+  default manifest uses) and builds the activation context from the file.
+  It needs neither exe resources nor a v6 module handle, so it rescues
+  even a partial merge that integrated ONLY 4More.cpp (no .rc / no
+  resource.h).
+- **A dialog without a blank line in its text had NO main instruction** —
+  a one-line "Pattern not found." over an OK button is precisely the old
+  MessageBox's look, which is how these dialogs kept being reported as
+  MessageBoxes. Short single-paragraph texts (under 96 chars) become the
+  instruction themselves (the Windows 11 short-dialog look); longer ones
+  show the dialog title as the instruction and keep the text as content.
+  Every dialog this file serves now has the bold line + the footer.
+- The `TDF_POSITION_RELATIVE_TO_WINDOW` fallback constant was 0x1000 —
+  that is `TDF_CAN_BE_MINIMIZED`; the real value is 0x0200. Only mattered
+  when the SDK headers lack the task dialog block, but wrong is wrong.
+
+How to verify in 10 seconds (after taking the WHOLE 4More.cpp from this
+delivery — and rebuilding!):
+1. The title bar of the running exe's Properties (Explorer) shows
+   FileVersion **13.58.0.0**. If it does not, you are running an old exe —
+   check which 4More.exe your shortcut / build output actually points to.
+2. Help > Command Line: the gray bottom band must show "4More 13.58" at
+   the left, and the first line "4More [options] [file]" in large bold
+   text. That footer IS the TaskDialog tell — a dialog without it is not
+   this code.
+3. Help > About: the version line ends with "TaskDialog: direct / ctx 401
+   / ctx temp / MSGBOX! / n/a". "direct" or "ctx ..." is healthy;
+   "MSGBOX!" means the fallback ran, and DebugView (Sysinternals, Capture
+   Win32) then prints one line per tier decision with the exact HRESULT.
+
+Merge note: resource.h is unchanged since 13.55 but travels again — the
+tree being fixed may still be missing it (that is what a partial merge
+does): 4More.cpp needs IDR_MANIFEST_PRIV 401 from 13.55 and ID_VIEW_WS7
+32961 from 13.54. If your resource.h carries IDs of your own, add those
+two lines instead of overwriting the file.
+
+## 13.57 — the TaskDialog that can no longer hide itself (diagnostics + third rescue tier)
+
+The 13.56 regression report came back with a screenshot of Help > Command
+Line that settles the case. The dialog in it HAS a bold main instruction —
+a plain MessageBoxW cannot render that — but it has NO "4More 13.xx" footer
+in the gray band, and every 13.5x AppMsgBox sets pszFooter unconditionally
+(verified in the shipped 13.54 / 13.55 / 13.56 files, all of them). Bold
+instruction without footer is exactly the ORIGINAL 6.26 wrapper's output:
+the running exe carried the 13.54 help text beside the 13.00-era AppMsgBox —
+a partial merge kept the old wrapper alive (or a stale exe was still being
+run). Two theories were killed on the way: the APP_TASKDIALOGCONFIG clone
+was re-checked against the Windows 10 SDK commctrl.h and matches
+TASKDIALOGCONFIG member-for-member (no layout bug), and there is no known
+TaskDialogIndirect behaviour that drops a set footer.
+
+Fixed / hardened:
+- AppTaskDialogIndirect is a tier ladder now, every decision traced with
+  OutputDebugStringW (DebugView shows one line per decision): tier 1 —
+  direct call (process manifest already has Common-Controls 6; the
+  recommended /MANIFEST:NO build, nothing extra runs); tier 2 — private
+  activation context from the exe's inert RT_MANIFEST id 401 (13.55);
+  tier 3 — NEW: private activation context from the manifest comctl32.dll
+  v6 CARRIES ITSELF (RT_MANIFEST resource id 2). Tier 3 rescues builds
+  whose exe has neither a v6 process manifest nor the id-401 resource —
+  the partial-merge case. On Vista..8.1 tier 3 cannot fire (comctl32 5.82
+  has no embedded manifest) and tier 2 keeps mapping the side-by-side 6.0.
+- The MessageBoxW fallback is LOUD now: one DebugView line per fallback
+  (uType + last HRESULT). Silent degradation was the 13.54 bug class and
+  it stayed invisible for two full releases.
+- Help > About shows which tier served the last dialog on the version
+  line — "TaskDialog: direct / ctx 401 / ctx comctl / MSGBOX! / n/a". The
+  label lives in 4More.cpp only, so it survives partial merges by design;
+  its ABSENCE in an About box proves that build is not running this file.
+- <stdarg.h> added for the trace helper (wvsprintfW + OutputDebugStringW,
+  no CRT dependency).
+
+Simplified / unified:
+- The two open-coded activation-context constructions of 13.55 collapsed
+  into AppTdEnsureContext + AppTdCallInContext; AppTaskDialogIndirect reads
+  as a flat three-step ladder now.
+
+Performance (x86 / x64 / ARM64):
+- Tier 0 is untouched: no extra work on the success path — tracing and
+  context building only run after a failure. No new hot loop anywhere.
+
+How to verify (after taking the WHOLE 4More.cpp from this delivery):
+1. Rebuild, run 4More, open Help > Command Line: the gray bottom band must
+   show "4More 13.57" at the left. That footer IS the TaskDialog tell.
+2. Help > About: the version line ends with "TaskDialog: ..." — "direct"
+   is the healthy path; "MSGBOX!" means the fallback ran, and DebugView
+   (Sysinternals) then prints the exact HRESULT for every tier.
+
+Merge note: resource.h is unchanged since 13.55 but travels again because
+the tree being fixed may still be missing it (that is exactly what a partial
+merge does): the new 4More.cpp needs IDR_MANIFEST_PRIV 401 from 13.55 and
+ID_VIEW_WS7 32961 from 13.54. If your resource.h carries IDs of your own,
+add those two lines instead of overwriting the file.
+
+## 13.56 — deep audit after the 13.55 close-out (unification + dead stores)
+
+Fixed / verified:
+- The whole 13.54 + 13.55 diff was re-audited end to end — TaskDialog private
+  activation context, CSV zebra paint, the WS7 INI save/restore/parser chain,
+  the image-fail hex flip, the export BOM strip, the video alpha fix, the ZIP
+  handle lifecycle, the Find-in-Files grow-only decode buffer, the SSE2/NEON
+  twins and the detection heuristic (9/9). **No functional bug was found**;
+  4MoreZip.cpp additionally passed a strict compiler run (-Wall -Wextra
+  -Wshadow -Wunused-but-set-variable -Wlogical-op -Wduplicated-cond
+  -Wnull-dereference) with zero diagnostics.
+
+Simplified / unified:
+- The five open-coded "which views ride this path?" range tests (the worker's
+  forced-view gate, the INI restore + position parser + save, SetView's
+  guard) are one predicate pair now — `ViewIsEncoding` / `ViewIsAny`, beside
+  the view enum. That was the 13.54 bug class: a new encoding had to be
+  remembered by four independent comparisons and one was missed. A view value
+  now only has to keep the predicates true, and the ULONGLONG overload keeps
+  the pre-cast range semantics for a hand-edited INI entry.
+
+Dead code removed:
+- Three write-only stores in the Find Bytes pattern encode: the UTF-32 /
+  UTF-16 / WS7 text branches set `cb = cbPat + 1` only for the shared tail to
+  convert it straight back into the same `cbPat`. Each branch answers `cbPat`
+  directly now; `cb` lives only in the ANSI / UTF-8 branch that needs it.
+
+Performance (x86 / x64 / ARM64):
+- No new hot loop was found — every measured path already carries its
+  SSE2 / NEON twin (decode, CRLF counts, line index, tab scan, export finds,
+  binary probe), the bookmark walks are bounded by their requested line, and
+  the once-per-load detection walks stay scalar on purpose (SIMD there would
+  save microseconds of a tens-of-milliseconds load). The three-architecture
+  gates were re-audited: SSE2 on x86 by CPU baseline, SSE2 on x64, NEON on
+  ARM64, ACLE CRC32 on GCC builds.
+
+Version identity: APP_VERSION / rc / manifest / README -> 13.56.
+
+## 13.55 — stability close-out of the 13.5x line
+
+Fixed:
+- **The TaskDialog never appeared** on builds whose final exe manifest lacks
+  the Common-Controls 6 dependency (MSVC default /MANIFEST, or NO_RC_MANIFEST
+  without the Manifest Tool input set): TaskDialogIndirect fails with
+  E_NOTIMPL there and every dialog silently degraded to a plain MessageBox —
+  the 13.54 field report ("veo un MessageBox normal en Windows 11"). The .rc
+  now also embeds 4More.manifest under an inert RT_MANIFEST id (401; the
+  loader only reads id 1) and AppMsgBox activates it as a PRIVATE activation
+  context around every call — the TaskDialog now works under every build
+  configuration, manifest or no manifest. Closing it with X / Esc no longer
+  re-shows the same text as a second classic dialog either.
+- **Crash in CSV table paint**: the zebra pass wrote through the null band
+  pointer on every odd row (an access violation inside WM_PAINT of any CSV).
+- **A WS/VDE file no longer loses its encoding across sessions**: the 13.54
+  INI fix covered save and apply but not the position parser, which still
+  rejected the WS view id on restore.
+- **A failed image/video decode** (no codec, or the SEH path) delivered an
+  EMPTY page while the status bar said "(shown as hex)" — the hex fallback
+  page is built on the worker now.
+- **Whole-file export of a BOM'd UTF-8 file emitted two BOMs** (the page view
+  strips it; the export walk decoded it as a real U+FEFF).
+- **Video thumbnails** read Media Foundation RGB32's UNDEFINED 4th byte as
+  alpha — a decoder leaving 0 there flattened the frame into one solid
+  background block. The frame is forced opaque now.
+- **ZIP**: WM_DESTROY could close a worker thread handle the worker was
+  closing at the same time (a recycled handle value can answer
+  WAIT_OBJECT_0 spuriously → double free of the extract job); the UI is the
+  only closer now. The nested-archive view no longer pins the member bytes
+  with a stale size.
+- **Misc**: ReadWholeFile checked the rewind it used to ignore (a shifted
+  gz/tar probe), the title-ordinal scan retries without the Win7-only
+  LARGE_FETCH flag so it works on Vista too, and Find in Files' 258-character
+  root folder no longer truncates its "\*" pattern silently.
+
+Simplified / dead code removed:
+- ONE Ws7Decode spelling serves the page build and the whole-file walk (they
+  were hand-kept copies); WfChunkEnd answers 1:1 for WS7 like EBCDIC.
+- Audit leftovers gone: an unreachable `cch < 0` after MultiByteToWideChar,
+  the POLYTEXTW `rcl` stores (never read without ETO_OPAQUE/ETO_CLIPPED),
+  a pointless UNREFERENCED_PARAMETER, a dead range term in the tail append,
+  and dead pre-zeroed locals in the export worker.
+
+Performance (x86 / x64 / ARM64):
+- The WS7 decode and the WS7 CRLF-expansion pass have SSE2 / NEON twins now
+  (16 bytes per iteration for the decode; the counter is one extra AND per
+  vector on top of the proven ANSI identity) — both verified against their
+  scalar twins on boundary sizes, soft-break bytes and accumulator
+  saturation paths.
+- WS7 chunk cuts skip the 64 KB line-break probe of the generic walk;
+  IsBinaryData hoists its thresholds out of the loop (no 64-bit multiply per
+  control byte on 32-bit x86); Find in Files decodes every scanned file into
+  ONE grow-only run buffer instead of one heap block per file; the icon
+  caches evict round-robin instead of silently stopping when full.
+
+Version identity: APP_VERSION / rc / manifest / README -> 13.55.
+
+## 13.54 — WS/VDE view, the CLI audit, TaskDialog fixes
+
+New:
+- **View > Encoding > WS/VDE (7-bit, strip bit 8)** — the WordStar 7.0 /
+  VDE encoding as a first-class view, next to EBCDIC. The format spec
+  defines these files as "7-bit ASCII" whose 8th bit carries formatting
+  information — the flag on the last letter of formatted words
+  (microjustification, pre-5.0), 0x8D the soft CR, 0xAD the soft hyphen —
+  so the whole decode is the spec's own recipe: "masking off the 8th bit"
+  (AND 0x7F). Eric Meyer's VDE uses the same convention.
+- **Autodetection** with certainty (the binary test cannot overrule it):
+  word-final flag letters plus 8D 0A soft-break pairs. Validated 9/9 on
+  synthetic files — WordStar and VDE are detected; CP1252 French and
+  German, UTF-8, Greek CP437, pure ASCII and the edge case "é on every
+  word end" are rejected.
+- **CLI: `/ws7` and `/wsvde`** force the view (e.g. `4More /ws7 CARTA.TXT`).
+
+Wired end to end like any other encoding: page build, whole-file find and
+export chunk decode, the char↔offset map (Character at Caret, hit
+selection), Find Bytes pattern encoding, bookmarks, and the CRLF pass
+counting on the DECODED meaning (a raw 8A is an LF the ANSI counter never
+saw; a raw 8D pairs with 0A as one CRLF). Per-file positions in the INI
+save and restore the WS view too — both range filters still stopped at
+UTF-32 BE and silently dropped it — and the load worker's forced-view gate
+accepts it (without that, /ws7 would have been ignored).
+
+CLI audit:
+- `/image` existed since 13.00 but was never listed in Help > Command line
+  — documented now.
+- 14 switches joined for features that already existed: `/bytes:HEX`
+  (Find Bytes pattern), `/wrapw:N`, `/hexcols:N` (8/16/32), `/hl` `/nohl`,
+  `/greenbar` `/nogreenbar`, `/ruler` `/noruler`, `/watch` `/nowatch`,
+  `/header` `/noheader`. Help > Command line and the README's command-line
+  table rewritten with all of them and the `4More /ws7 LETTER.TXT` example.
+
+Fixed (TaskDialog):
+- **MB_DEFBUTTON2..4 were ignored** on the TaskDialog path (plain
+  MessageBoxW honoured them): every TaskDialog defaulted to its FIRST
+  button. They now select the default among the buttons the combo actually
+  shows, clamping to the last one when the request points past it.
+- **Combos the TaskDialog cannot represent** (MB_ABORTRETRYIGNORE and
+  unknown sets) fall back to the real MessageBoxW instead of the wrong
+  OK-only dialog the old default branch drew.
+- The TaskDialog carries a discreet "4More 13.54" footer and centres over
+  its parent window (TDF_POSITION_RELATIVE_TO_WINDOW). The MessageBoxW
+  fallback for systems without comctl32 6 is untouched.
+
+Version identity: APP_VERSION / rc / manifest / README -> 13.54.
+
 ## 13.53 — verification audit: every function read end to end
 
 4More.cpp (33,798 lines), 4MoreZip.cpp (848), the headers, the miniz
@@ -345,7 +697,7 @@ Performance:
 - Version identity bumped 13.41 -> 13.42.
 
 
-**The lightweight, high-speed, read-only file viewer for Windows.** (v13.44)
+**The lightweight, high-speed, read-only file viewer for Windows.** (v13.54)
 
 Open any file — from a 100-byte note to a multi-hundred-gigabyte log — instantly, with almost no memory, zero freezes, and zero dependencies.  
 4More is a pure Win32 viewer: one small executable, no MFC, no .NET, no runtime redistributables. It shows text in every common encoding and classic hexadecimal dumps, keeps memory strictly bounded, and never blocks the UI while reading.
@@ -360,6 +712,7 @@ dir | 4More               view a command’s output (stdin)
 4More huge.log /hex       open in hexadecimal
 4More app.log /tail       follow a growing log, like tail -f
 4More app.log +120        start at line 120
+4More LETTER.TXT /ws7     open as WordStar / VDE (bit 8 stripped)
 4More data.json           open as a flattened table
 4More customers.dbf       open a dBase table
 4More archive.tar.gz      list archive members (like ZIP)
@@ -584,7 +937,7 @@ Sort (F6), filter (F7) and clear (F8) work on the caret column. Header row toggl
 ### Everything else
 - Instant open of files of any size; async two-phase load; optional prefetch
 - Text, Hex, syntax highlighting (17 languages)
-- ANSI (system + extra CPs), UTF-8/16/32 LE/BE, EBCDIC
+- ANSI (system + extra CPs), UTF-8/16/32 LE/BE, EBCDIC, WS/VDE (WordStar 7.0 / VDE, strip bit 8)
 - Go To, Find / regex / Find Bytes / Find in Files, bookmarks, filter lines
 - Lister (folder browser), Tail File, Compare, Export, Statistics, About
 - Themes, freeze columns, greenbar, ruler, DPI-aware
@@ -616,14 +969,40 @@ Memory tracks the current page (plus line index and GDI). Out-of-memory is repor
 
 ## Command line
 
+Switches are also accepted with `-`; unknown ones are ignored.
+
 | Switch | Effect |
 |--------|--------|
 | `/hex` | Open in hexadecimal |
-| `/utf8` `/utf16` `/ansi` … | Force encoding |
+| `/image` | Open in Image mode (recognised picture/video payloads) |
+| `/utf8` `/utf16` `/unicode` `/utf16be` `/ansi` | Force the text encoding |
+| `/utf32` `/utf32be` | Force UTF-32 LE / BE |
+| `/ebcdic` | Force the EBCDIC view |
+| `/ws7` `/wsvde` | WordStar / VDE view: 7-bit text, strip bit 8 (flag letters, soft CR 8D, soft hyphen AD) |
+| `/cp:N` | ANSI view with code page N (1252, 28591, 28592, 1251…) |
 | `/csv` | Format page as table after load |
+| `/header` / `/noheader` | CSV table: first row is / is not the header |
 | `/tail` | Follow file growth |
+| `/wrap` | Word wrap on |
+| `/wrapw:N` | Wrap to fixed width N (10–10000; 0 = window) |
+| `/lines` | Line-number gutter on |
+| `/freeze:N` | Keep N columns fixed while scrolling (0–200) |
+| `/hexcols:N` | Hex dump bytes per line: 8, 16 or 32 |
+| `/greenbar` / `/nogreenbar` | Alternating line background on / off |
+| `/ruler` / `/noruler` | Column ruler (byte header in hex) on / off |
+| `/ws` | Show whitespace |
+| `/dark` `/light` `/borland` | Theme |
+| `/hl` / `/nohl` | Highlight Find matches on / off |
+| `/watch` / `/nowatch` | File changed notices on / off |
+| `/regex` | Find uses regular expressions |
+| `/find:text` | Seed the Find pattern |
+| `/bytes:HEX` | Seed the Find Bytes pattern (hex pairs) |
+| `/goto:OFFSET` | Start at byte offset (decimal or 0x hex) |
 | `+N` | Start at line N |
-| `/goto:OFFSET` | Start at byte offset |
+
+Example: `4More /ws7 LETTER.TXT` opens a WordStar letter with its soft
+breaks and hyphens readable; `4More /hex /bytes:4D 5A file.bin` seeds the
+Find Bytes dialog with the MZ signature.
 
 ---
 

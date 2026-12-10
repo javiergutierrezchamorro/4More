@@ -4,6 +4,15 @@
 // 4More Build 13.44
 //
 #define IDS_APP_TITLE                   103
+
+// 13.55: the SAME 4More.manifest is embedded a second time under this inert
+// id. The loader only reads RT_MANIFEST id 1 (id 401 is ignored by every
+// loader rule), but AppMsgBox turns it into a PRIVATE activation context at
+// run time (CreateActCtxW + ActivateActCtx around TaskDialogIndirect), so
+// the TaskDialog works even when the exe's effective process manifest lacks
+// the Common-Controls 6 dependency (MSVC default /MANIFEST build, or
+// NO_RC_MANIFEST without the Manifest Tool input set). See 4More.cpp.
+#define IDR_MANIFEST_PRIV               401
 #define IDD_ABOUTBOX                    103
 #define IDD_GOTO                        129
 #define IDD_FINDBYTES                   130
@@ -244,6 +253,7 @@
 #define ID_PREF_MINTOTRAY               1148    // Minimize to system tray
 #define ID_TRAY_OPEN                    32950   // tray context: Open (not in ID_SYN_* range)
 #define ID_TRAY_EXIT                    32951   // tray context: Exit
+#define ID_VIEW_WS7                     32961   // 13.54: View > Encoding > WS/VDE (7-bit, strip bit 8) — own ID like the UTF-32 views (the ANSI..EBCDIC block is full)
 #define ID_PREF_CLRWINDOW               1142    // colors page pickers
 #define ID_PREF_CLRTEXT                 1143
 #define ID_PREF_CLRGREEN                1144
@@ -255,7 +265,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NO_MFC                     1
 #define _APS_NEXT_RESOURCE_VALUE        142
-#define _APS_NEXT_COMMAND_VALUE         32961
+#define _APS_NEXT_COMMAND_VALUE         32962
 #define _APS_NEXT_CONTROL_VALUE         1149
 #define _APS_NEXT_SYMED_VALUE           110
 #endif

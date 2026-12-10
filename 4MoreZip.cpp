@@ -443,7 +443,16 @@ static BYTE* ReadWholeFile(HANDLE h, size_t* pLen, size_t maxBytes, const char**
         return NULL;
     }
     LARGE_INTEGER zero; zero.QuadPart = 0;
-    SetFilePointerEx(h, zero, NULL, FILE_BEGIN);
+    // 13.55: the seek is now checked. Callers (ZipOpen's gz/tar branch, the
+    // TAR probe) have already read an 8-byte header from this handle; a
+    // failed rewind used to feed the loop bytes SHIFTED by those 8 — a wrong
+    // buffer that parsed as a (corrupt) archive instead of failing.
+    if (!SetFilePointerEx(h, zero, NULL, FILE_BEGIN))
+    {
+        delete[] buf;
+        if (pErr) *pErr = "read failed";
+        return NULL;
+    }
     size_t got = 0;
     while (got < n)
     {

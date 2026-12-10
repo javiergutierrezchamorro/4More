@@ -1,5 +1,98 @@
 # 4More
 
+## 13.46 — video thumbnails (the image pipeline, one frame deep)
+
+New:
+- Recognised video containers — MP4 / MOV / MKV / WebM / AVI / WMV / ASF /
+  FLV / MPG / 3GP, by MAGIC (ftyp brands, EBML, RIFF/AVI, the ASF header
+  GUID, FLV, MPEG-PS/ES start codes) AND extension — now open as a
+  first-frame THUMBNAIL in Image view: same zoom / pan / alpha handling as
+  pictures, no codec install needed for the common ones.
+- Layer 1: Media Foundation SourceReader. mfplat.dll / mfreadwrite.dll load
+  DYNAMICALLY (Vista has no mfreadwrite.dll — a static import would stop
+  the process cold). It decodes the in-memory buffer, so stdin and zip
+  members work, and hands out the native first frame as RGB32 (BGRA — the
+  same layout as the image DIBs) plus the presentation duration
+  (MF_PD_DURATION, from mfidl.h).
+- Layer 2: the Explorer thumbnail factory — IShellItemImageFactory::GetImage,
+  the exact call behind Explorer's previews — when MF is absent or cannot
+  decode (FLV, MPEG-2, codecs the shell handles but MF does not). It needs a
+  real file path (stdin / zip members skip it) and returns the largest
+  thumbnail the handler offers (requested 4096). Duration comes from
+  System.Media.Duration (PKEY_Media_Duration, copied from propkey.h —
+  mingw's libpropsys does not export the data symbol).
+- Status bar: "MP4  |  1920 × 1080  |  32 bpp  |  1:23  |  75%" — the
+  duration sits BEFORE the zoom level. Frames were the alternative; they are
+  not queryable without a full decode pass, duration is, so duration won.
+
+Behaviour:
+- Both layers failing is the usual hex fallback with a status note that now
+  says "No video codec for this format (shown as hex)." (audio-only ASF/WMA
+  included — it classifies as WMV and falls back honestly).
+- kImgMaxPixels (64 Mpx) caps both layers; stride sign (top-down /
+  bottom-up RGB32) is honoured on the frame copy; the RGB32 request is
+  verified before the sample copy (a YUV sample misread as BGRA would be
+  garbage).
+
+Cleanup:
+- ImageGuessFormat's ftyp block maps every brand to its label in one table
+  (HEIF/AVIF/MP4/MOV/3GP); video magic joins the same sniffer.
+- Version identity: .cpp header changelog / APP_VERSION / rc VERSIONINFO /
+  README -> 13.46. Built clean (0 errors / 0 warnings) on MinGW-w64 GCC 14
+  for x64 and x86. New link requirement: -lmfuuid (GUID data only; the MF
+  DLLs stay runtime-loaded).
+
+MSVC build fixes:
+- mfreadwrite.h (IMFSourceReader, MF_SOURCE_READER_*) is gated on
+  _WIN32_WINNT >= 0x0601 in the Microsoft SDK — the Source Reader is a
+  Windows 7 API — and the project baseline is Vista (0x0600 in the
+  .vcxproj), which made the whole video thumbnail TU fail to compile ("uso
+  del tipo IMFSourceReader sin definir"; the const bRgb error was cascade).
+  4More.cpp now raises the gate for its own translation unit before
+  windows.h; the MinGW build is unaffected (mingw never gated it). No new
+  static imports, so Vista keeps booting with the hex fallback.
+- mfuuid.lib (GUID data: MFVideoFormat_RGB32, MF_MT_SUBTYPE / FRAME_SIZE /
+  DEFAULT_STRIDE, MF_PD_DURATION) added to the six .vcxproj
+  AdditionalDependencies — without it the MSVC link fails right after the
+  compile fix. mfplat.lib / mfreadwrite.lib are NOT needed: every MF call
+  goes through LoadLibrary.
+
+## 13.45 — image classification fix (WebP/HEIF/AVIF open as images again)
+
+Errors:
+- WebP and HEIF files NEVER opened as images, on any machine: the two
+  container GUIDs of the optional-codec probe were corrupted by hand.
+  WebP read {E094166E-6B4D-4EF8-8A81-A766AEB1ACC7} instead of the canonical
+  GUID_ContainerFormatWebp {E094B0E2-67F2-45B3-B0EA-115337CA7CF3} (only the
+  E094 prefix survived), and HEIF's last two data4 bytes were 77/3E instead
+  of 76/3F. The probe therefore failed EVERYWHERE — including machines where
+  Explorer previews the very same file — and the payload fell through to
+  text/hex. A valid .webp now classifies as an image and decodes.
+
+Simplification (the GUID gate is gone):
+- ImageProbeOptionalCodecs / ImageHaveCodec / IMG_CODEC_* removed (~30 lines
+  and one first-load COM probe pass). Classification is content-based now:
+  any payload the magic sniffer recognises (WebP/HEIF/AVIF included) is an
+  image candidate, and the worker's CreateDecoderFromStream — the same
+  content-sniffing call Explorer makes — is the real decider. AVIF
+  (ftyp avif/avis) gains a label; .webp/.heic/.heif/.hif/.avif join the
+  extension candidate list. The corrected GUID constants survive only to
+  label the container a decoder reports (ImageFormatFromGuid).
+
+Behaviour when the codec is genuinely missing:
+- The WIC open HRESULT travels out (ImageOpenConverter -> ImageDecodeDib ->
+  ImageLoadFromMemory/ImageApply -> LoadJob::bImgNoCodec). A machine without
+  the codec still falls back to hex exactly as before, but the status bar
+  now says "No image codec for this format (shown as hex)." instead of
+  flipping silently — the load path flashes it after the flow's
+  UpdateStatusBar calls, and View > Image does the same right after its
+  fallback.
+
+Cleanup:
+- Version identity: .cpp header changelog / APP_VERSION / rc VERSIONINFO /
+  README -> 13.45. Built clean (0 errors / 0 warnings) on MinGW-w64 GCC 14
+  for x64 and x86.
+
 ## 13.44 — fourth sweep (icon unification + write-only cleanup)
 
 Icons:

@@ -1,5 +1,58 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
+   Build 13.46 (video thumbnails — the image pipeline, one frame deep):
+   - NEW: recognised video containers (MP4/MOV/MKV/WebM/AVI/WMV/FLV/MPG/3GP,
+     by magic AND extension) open as a first-frame THUMBNAIL in Image view.
+     Layer 1: Media Foundation SourceReader — mfplat/mfreadwrite load
+     dynamically (Vista-safe), decodes the in-memory buffer (stdin / zip
+     members work) and hands out the native first frame as RGB32 plus the
+     presentation duration. Layer 2: the Explorer thumbnail factory
+     (IShellItemImageFactory::GetImage — the exact call behind Explorer's
+     previews) when MF is absent or cannot decode; it needs a real file path.
+     Both layers failing is the usual hex fallback, now with a status note
+     that says "video".
+   - STATUS: video entries show "MP4 | 1920 x 1080 | 32 bpp | 1:23 | 75%" —
+     the duration sits BEFORE the zoom level (frames are not reliably
+     queryable without a full decode pass; duration is, so that is the pick).
+   - SIMP: ImageGuessFormat's ftyp block now maps every brand to its label in
+     one table (HEIF/AVIF/MP4/MOV/3GP); video magic (EBML, ASF, FLV, MPEG-PS,
+     RIFF/AVI ) joins the same sniffer.
+   - Notes: WMA/ASF audio classifies as WMV and falls back to hex with the
+     note (no video stream); MF's RGB32 conversion handles YUV decoders;
+     kImgMaxPixels (64 Mpx) caps both layers.
+   - FIX (MSVC): the Microsoft SDK gates mfreadwrite.h — IMFSourceReader and
+     the MF_SOURCE_READER_* constants — behind _WIN32_WINNT >= 0x0601 (the
+     Source Reader is a Windows 7 API) while the project baseline is Vista;
+     4More.cpp raises the gate for its own translation unit before windows.h
+     loads. No new static imports (mfplat/mfreadwrite stay runtime-loaded),
+     so Vista still boots and videos fall back to hex there. Link: mfuuid.lib
+     (GUID data only) added to the .vcxproj.
+   - Version identity: APP_VERSION / rc / README -> 13.46.
+
+   Build 13.45 (image classification fix: WebP/HEIF/AVIF + probe removal):
+   - FIX: WebP (and HEIF) never opened as images on ANY machine: the two
+     container GUIDs of the optional-codec probe were corrupted by hand
+     (WebP kept only the E094 prefix of {E094B0E2-67F2-45B3-B0EA-115337CA7CF3};
+     HEIF's last two data4 bytes were 77/3E instead of 76/3F), so the probe
+     failed everywhere and a valid .webp fell through to hex even where
+     Explorer showed a preview.
+   - SIMP: the GUID probe is GONE (ImageProbeOptionalCodecs / ImageHaveCodec
+     / IMG_CODEC_* removed). Classification is content-based now: any magic
+     the sniff recognises is an image candidate and the worker's
+     CreateDecoderFromStream — the same content-sniffing call Explorer makes
+     — is the decider. One less COM probe pass at first load. AVIF
+     (ftyp avif/avis) gains a label; .webp/.heic/.heif/.hif/.avif join the
+     extension candidate list.
+   - FIX: a machine WITHOUT the codec for a classified image no longer lands
+     in hex silently: the open HRESULT travels out (ImageOpenConverter ->
+     ImageDecodeDib -> ImageLoadFromMemory/ImageApply -> LoadJob::bImgNoCodec)
+     and the status bar says "No image codec for this format (shown as hex)."
+     — the load path flashes it after the flow's UpdateStatusBar calls, and
+     View > Image does the same right after its hex fallback.
+   - The corrected GUID constants survive only to label the container a
+     decoder reports (ImageFormatFromGuid) — values copied from wincodec.h.
+   - Version identity: APP_VERSION / rc / README -> 13.45.
+
    Build 13.44 (fourth sweep: icon unification + write-only cleanup):
    - ICON: one icon resource — IDI_SMALL/"small.ico" removed (the old
      design); every load (class big/small, About, tray) uses IDI_MY4MORE,
@@ -2078,9 +2131,24 @@
 
 
 
+// 13.46: the MF Source Reader (mfreadwrite.h) is a Windows 7 API — the
+// Microsoft SDK hides the whole declaration block (IMFSourceReader, the
+// MF_SOURCE_READER_* constants) below _WIN32_WINNT 0x0601, and the project
+// baseline is Vista (0x0600 in the .vcxproj). Raise it for THIS translation
+// unit only, before windows.h loads. Nothing new is statically imported:
+// mfplat/mfreadwrite still load at runtime through LoadLibrary, so Vista
+// keeps booting and videos simply fall back to hex there.
+#if !defined(_WIN32_WINNT) || (_WIN32_WINNT < 0x0601)
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601
+#endif
 #include "4More.h"
 #include "4MoreZip.h"
 #include <wincodec.h>          // 13.00: WIC image decode
+#include <mfapi.h>             // 13.46: video thumbnails — Media Foundation first frame
+#include <mfobjects.h>
+#include <mfidl.h>             // MF_PD_DURATION
+#include <mfreadwrite.h>       // IMFSourceReader (mfplat/mfreadwrite DLLs load dynamically)
 
 // 6.10: x64 builds scan with SSE2 (part of the x64 baseline: no CPU check, no dispatch). Every use has a
 // plain C++ twin in the #else branch, so x86 / ARM64 builds are unchanged. Measured on 64 M characters /
@@ -2473,7 +2541,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"13.44"
+#define APP_VERSION L"13.46"
 
 // Context-menu command IDs (view + Lister). Defined early: WndProc RCLICK uses them.
 #define CTX_COPYPATH   50004
@@ -3395,6 +3463,9 @@ struct LoadJob
     bool   bReadError = false;                  // ReadFile failed midway (partial content shown)
     bool   bStreamTruncated = false;            // stdin stream longer than the view cap
     bool   bOOM = false;                        // out of memory while reading or decoding
+    bool   bImgNoCodec = false;                 // 13.45: no WIC codec for this image container (hex fallback explains why)
+    bool   bImgVideo = false;                   // 13.46: the image attempt was a video thumbnail
+    ULONGLONG qwImgDurHns = 0;                  // 13.46: video duration (100 ns) for the status bar
     ULONGLONG qwBase = 0;                       // file offset of the first byte to read (paged view)
     bool   bKeepView = false;                   // page navigation: keep the view on screen (no re-detection)
     bool   bTailJump = false;                   // scroll to the end once the page is applied (tail mode)
@@ -3592,6 +3663,8 @@ struct ImageState
     int     dragX, dragY, pan0X, pan0Y;
     bool    active;
     bool    bAlpha;     // some pixel was not opaque: flattened over the theme colour (redone on a theme change)
+    bool    bVideo;     // 13.46: the DIB is a video thumbnail (first frame)
+    ULONGLONG qwDurHns; // 13.46: video duration in 100 ns units (0 = unknown)
 };
 
 static ImageState g_img = {};
@@ -3607,11 +3680,19 @@ enum { IDT_IMG_HQ = 97 };               // short idle timer → high-quality str
 
 static DWORD g_dwImgUiThread = 0;       // the only thread that may use the cached WIC factory
 
-// GUID_ContainerFormatWebp / Heif (Win10+; probe fails cleanly if absent)
+// GUID_ContainerFormatWebp / GUID_ContainerFormatHeif, copied from wincodec.h.
+// 13.45 FIX: the hand-transcribed values were corrupted byte-wise (WebP kept
+// only the E094 prefix of {E094B0E2-67F2-45B3-B0EA-115337CA7CF3}; HEIF's last
+// two data4 bytes were 77/3E instead of 76/3F), so the old
+// CreateDecoder-by-GUID probe NEVER matched an installed codec — WebP / HEIF
+// fell through to hex even where Explorer showed a preview. The probe is gone
+// (classification is content-based now; CreateDecoderFromStream — the same
+// content-sniffing call Explorer makes — is the decider). These constants
+// survive only to label the container a decoder reports.
 static const GUID kImgGuidWebP =
-{ 0xE094166E, 0x6B4D, 0x4EF8, { 0x8A, 0x81, 0xA7, 0x66, 0xAE, 0xB1, 0xAC, 0xC7 } };
+{ 0xE094B0E2, 0x67F2, 0x45B3, { 0xB0, 0xEA, 0x11, 0x53, 0x37, 0xCA, 0x7C, 0xF3 } };
 static const GUID kImgGuidHeif =
-{ 0xE1E62521, 0x6787, 0x405B, { 0xA3, 0x39, 0x50, 0x07, 0x15, 0xB5, 0x77, 0x3E } };
+{ 0xE1E62521, 0x6787, 0x405B, { 0xA3, 0x39, 0x50, 0x07, 0x15, 0xB5, 0x76, 0x3F } };
 
 // Drop the source DIB. Keeps the source DC (reselected on next bind) and the
 // present buffer so the next image avoids CreateCompatibleDC / full-screen alloc.
@@ -3630,6 +3711,8 @@ static void ImageFreeDib(void)
     g_img.cx = g_img.cy = 0;
     g_img.bppSrc = 0;
     g_img.szFmt[0] = 0;
+    g_img.bVideo = false;
+    g_img.qwDurHns = 0;
     g_img.zoom = 1.0;
     g_img.panX = g_img.panY = 0;
     g_img.bDrag = false;
@@ -3703,51 +3786,19 @@ static bool ImageFactoryCreate(IWICImagingFactory** pp)
     return true;
 }
 
-// Optional decoders (WebP / HEIF), probed the first time a file needs the answer.
-// Callable from any thread: COM is initialised here for workers that have none
-// (the UI thread answers RPC_E_CHANGED_MODE and keeps its apartment).
-enum { IMG_CODEC_WEBP = 1, IMG_CODEC_HEIF = 2 };
-
-static unsigned ImageProbeOptionalCodecs(void)
-{
-    unsigned u = 0;
-    const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    IWICImagingFactory* f = nullptr;
-    if (ImageFactoryCreate(&f))
-    {
-        IWICBitmapDecoder* d = nullptr;
-        if (SUCCEEDED(f->CreateDecoder(kImgGuidWebP, nullptr, &d)) && d)
-        { u |= IMG_CODEC_WEBP; d->Release(); d = nullptr; }
-        if (SUCCEEDED(f->CreateDecoder(kImgGuidHeif, nullptr, &d)) && d)
-        { u |= IMG_CODEC_HEIF; d->Release(); }
-        f->Release();
-    }
-    if (SUCCEEDED(hrCo))
-        CoUninitialize();
-    return u;
-}
-
-static bool ImageHaveCodec(unsigned uCodec)
-{
-    static const unsigned s_uCodecs = ImageProbeOptionalCodecs();   // thread-safe, runs once
-    return (s_uCodecs & uCodec) != 0;
-}
-
 static const WCHAR* ImageGuessFormat(const BYTE* p, DWORD cb);
 
 static bool ImageLooksLikeImage(const BYTE* p, DWORD cb, LPCWSTR pszPath)
 {
-    if (p != nullptr && cb >= 4)
-    {
-        const WCHAR* fmt = ImageGuessFormat(p, cb);
-        if (lstrcmpW(fmt, L"Image") != 0)
-        {
-            // WebP/HEIF only if a decoder is installed (probed on first use).
-            if (lstrcmpW(fmt, L"WebP") == 0) { if (ImageHaveCodec(IMG_CODEC_WEBP)) return true; }
-            else if (lstrcmpW(fmt, L"HEIF") == 0) { if (ImageHaveCodec(IMG_CODEC_HEIF)) return true; }
-            else return true;
-        }
-    }
+    // 13.45: classification no longer gates on a codec probe — the old gate
+    // was built on corrupted GUIDs and silently turned WebP / HEIF into hex
+    // on machines where the codec was actually installed. ANY payload the
+    // magic sniff recognises is an image candidate; the worker's
+    // CreateDecoderFromStream (content-sniffing, the same call Explorer
+    // makes) is the real decider. A machine without the codec falls back to
+    // hex exactly as before, now with a status note explaining why.
+    if (p != nullptr && cb >= 4 && lstrcmpW(ImageGuessFormat(p, cb), L"Image") != 0)
+        return true;
     if (pszPath != nullptr && pszPath[0] != L'\0')
     {
         const WCHAR* ext = PathFindExtensionW(pszPath);
@@ -3757,18 +3808,49 @@ static bool ImageLooksLikeImage(const BYTE* p, DWORD cb, LPCWSTR pszPath)
                 L".png", L".jpg", L".jpeg", L".jpe", L".jfif", L".jif",
                 L".gif", L".bmp", L".dib", L".rle",
                 L".tif", L".tiff", L".ico", L".cur",
-                L".jxr", L".wdp", L".hdp", nullptr
+                L".jxr", L".wdp", L".hdp",
+                L".webp", L".heic", L".heif", L".hif", L".avif",
+                // 13.46: video containers are image candidates too — the
+                // thumbnail pipeline decides (MF first frame / shell factory).
+                L".mp4", L".m4v", L".mov", L".mkv", L".webm",
+                L".avi", L".wmv", L".asf", L".flv", L".mpg", L".mpeg", L".mpe",
+                L".3gp", L".3g2", nullptr
             };
             for (int i = 0; kExts[i]; i++)
                 if (lstrcmpiW(ext, kExts[i]) == 0) return true;
-            if (lstrcmpiW(ext, L".webp") == 0 && ImageHaveCodec(IMG_CODEC_WEBP)) return true;
-            if ((lstrcmpiW(ext, L".heic") == 0
-                || lstrcmpiW(ext, L".heif") == 0 || lstrcmpiW(ext, L".hif") == 0) && ImageHaveCodec(IMG_CODEC_HEIF))
-                return true;
         }
     }
     return false;
 }
+
+// 13.46: video containers produce these labels in ImageGuessFormat — they
+// open as a first-frame thumbnail (VideoThumbDib), not through WIC.
+static bool ImageFmtIsVideo(const WCHAR* pszFmt)
+{
+    static const WCHAR* const kVideo[] = {
+        L"AVI", L"MKV", L"WebM", L"MP4", L"MOV", L"3GP", L"WMV", L"FLV", L"MPG", nullptr
+    };
+    for (int i = 0; kVideo[i]; i++)
+        if (lstrcmpW(pszFmt, kVideo[i]) == 0) return true;
+    return false;
+}
+
+// Video duration (100 ns units) -> "h:mm:ss" / "m:ss" for the status bar.
+// Bounded by construction: the largest representable span is ~ 12 chars.
+static void FmtVideoDuration(WCHAR* d, ULONGLONG qwDurHns)
+{
+    const ULONGLONG t = qwDurHns / 10000000ull;      // whole seconds
+    if (t >= 3600ull)
+        wsprintfW(d, L"%u:%02u:%02u", (UINT)(t / 3600ull), (UINT)((t / 60ull) % 60ull), (UINT)(t % 60ull));
+    else
+        wsprintfW(d, L"%u:%02u", (UINT)(t / 60ull), (UINT)(t % 60ull));
+}
+
+// 13.46: PKEY_Media_Duration, copied from propkey.h — mingw's libpropsys does
+// not carry the data symbol, so the key is defined locally (13.45 lesson: the
+// value comes from the printed header, not from memory).
+static const PROPERTYKEY kPkeyMediaDuration =
+{ { 0x64440490, 0x4c8b, 0x11d1, { 0x8b, 0x70, 0x08, 0x00, 0x36, 0xb1, 0x1a, 0x03 } }, 3 };
 
 static int ImageBppFromFormat(const WICPixelFormatGUID& fmt)
 {
@@ -3805,14 +3887,40 @@ static const WCHAR* ImageGuessFormat(const BYTE* p, DWORD cb)
     if (cb >= 6 && p[0] == 0x00 && p[1] == 0x00 && (p[2] == 0x01 || p[2] == 0x02) && p[3] == 0x00 && (p[4] | p[5]) != 0)
         return (p[2] == 0x01) ? L"ICO" : L"CUR";
     if (p[0] == 0x49 && p[1] == 0x49 && p[2] == 0xBC && p[3] == 0x01) return L"JXR";
-    if (cb >= 12 && p[0] == 'R' && p[1] == 'I' && p[2] == 'F' && p[3] == 'F'
-        && p[8] == 'W' && p[9] == 'E' && p[10] == 'B' && p[11] == 'P') return L"WebP";
+    if (cb >= 12 && p[0] == 'R' && p[1] == 'I' && p[2] == 'F' && p[3] == 'F')
+    {
+        if (p[8] == 'W' && p[9] == 'E' && p[10] == 'B' && p[11] == 'P') return L"WebP";
+        if (p[8] == 'A' && p[9] == 'V' && p[10] == 'I' && p[11] == ' ') return L"AVI";   // 13.46: video
+    }
+    if (cb >= 4 && p[0] == 0x1A && p[1] == 0x45 && p[2] == 0xDF && p[3] == 0xA3)
+    {   // 13.46: EBML — Matroska / WebM (the DocType string rides the first bytes)
+        for (DWORD i = 4; i + 4 <= cb && i < 48; i++)
+            if (p[i] == 'w' && p[i + 1] == 'e' && p[i + 2] == 'b' && p[i + 3] == 'm') return L"WebM";
+        return L"MKV";
+    }
+    // 13.46: ASF header GUID (75B22630-668E-11CF-A6D9-00AA0062CE6C) — WMV/ASF.
+    // A WMA audio carries the same container; the thumbnail then fails and the
+    // file falls back to hex with the status note.
+    if (cb >= 16 && memcmp(p, "\x30\x26\xB2\x75\x8E\x66\xCF\x11\xA6\xD9\x00\xAA\x00\x62\xCE\x6C", 16) == 0)
+        return L"WMV";
+    if (cb >= 4 && p[0] == 'F' && p[1] == 'L' && p[2] == 'V' && p[3] == 0x01) return L"FLV";
+    if (cb >= 4 && p[0] == 0 && p[1] == 0 && p[2] == 1 && (p[3] == 0xBA || p[3] == 0xB3)) return L"MPG";
     if (cb >= 12 && memcmp(p + 4, "ftyp", 4) == 0)
     {
-        // HEIF/HEIC brands only: an MP4 / MOV / AVIF also carries "ftyp" and no WIC decoder opens it as a picture
-        static const char kBrands[][5] = { "heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs", "mif1", "msf1" };
+        // Image and video container brands: the label is only a hint — the
+        // decoder behind it decides (13.45 images, 13.46 videos).
+        static const struct { const char b[5]; const WCHAR* w; } kBrands[] = {
+            { "heic", L"HEIF" }, { "heix", L"HEIF" }, { "hevc", L"HEIF" }, { "hevx", L"HEIF" },
+            { "heim", L"HEIF" }, { "heis", L"HEIF" }, { "hevm", L"HEIF" }, { "hevs", L"HEIF" },
+            { "mif1", L"HEIF" }, { "msf1", L"HEIF" },
+            { "avif", L"AVIF" }, { "avis", L"AVIF" },
+            { "qt  ", L"MOV" },
+            { "isom", L"MP4" }, { "iso2", L"MP4" }, { "mp41", L"MP4" }, { "mp42", L"MP4" },
+            { "avc1", L"MP4" }, { "m4v ", L"MP4" }, { "mp71", L"MP4" }, { "msnv", L"MP4" },
+            { "3gp ", L"3GP" }, { "3gpp", L"3GP" }, { "3gp2", L"3GP" }, { "3ggp", L"3GP" }, { "3gp5", L"3GP" },
+        };
         for (int i = 0; i < (int)_countof(kBrands); i++)
-            if (memcmp(p + 8, kBrands[i], 4) == 0) return L"HEIF";
+            if (memcmp(p + 8, kBrands[i].b, 4) == 0) return kBrands[i].w;
     }
     return L"Image";
 }
@@ -3838,12 +3946,13 @@ static bool ImageOpenConverter(const BYTE* p, DWORD cb,
     IWICImagingFactory** ppFactory, IWICStream** ppStream,
     IWICBitmapDecoder** ppDecoder, IWICBitmapFrameDecode** ppFrame,
     IWICFormatConverter** ppConv, UINT* pW, UINT* pH, int* pBpp,
-    WCHAR* pszFmt = nullptr, int cchFmt = 0)
+    WCHAR* pszFmt = nullptr, int cchFmt = 0, HRESULT* pHrOpen = nullptr)
 {
     *ppFactory = nullptr; *ppStream = nullptr; *ppDecoder = nullptr;
     *ppFrame = nullptr; *ppConv = nullptr;
     *pW = *pH = 0;
     if (pBpp) *pBpp = 32;
+    if (pHrOpen) *pHrOpen = S_OK;
     if (pszFmt && cchFmt > 0)
         lstrcpynW(pszFmt, ImageGuessFormat(p, cb), cchFmt);
     if (p == nullptr || cb == 0) return false;
@@ -3855,7 +3964,14 @@ static bool ImageOpenConverter(const BYTE* p, DWORD cb,
     if (FAILED(hr)) return false;
     hr = (*ppFactory)->CreateDecoderFromStream(*ppStream, nullptr,
         WICDecodeMetadataCacheOnDemand, ppDecoder);
-    if (FAILED(hr) || !*ppDecoder) return false;
+    if (FAILED(hr) || !*ppDecoder)
+    {
+        // 13.45: report WHY the open failed — WINCODEC_ERR_COMPONENTNOTFOUND
+        // means this Windows has no codec for the container, and the UI can
+        // say so instead of silently landing in hex.
+        if (pHrOpen) *pHrOpen = hr;
+        return false;
+    }
     if (pszFmt && cchFmt > 0)
     {
         GUID cg = {};
@@ -4135,7 +4251,8 @@ static HBITMAP ImageCreateDib32(int cx, int cy, void** ppBits)
 // WIC decodes straight into a new top-down 32bpp DIB section (no intermediate copy).
 // Safe on any thread; the caller owns the returned bitmap.
 static HBITMAP ImageDecodeDib(const BYTE* p, DWORD cb, void** ppBits,
-    int* pCx, int* pCy, int* pBpp, WCHAR* pszFmt, int cchFmt)
+    int* pCx, int* pCy, int* pBpp, WCHAR* pszFmt, int cchFmt,
+    HRESULT* pHrOpen = nullptr)
 {
     *ppBits = nullptr;
     *pCx = *pCy = *pBpp = 0;
@@ -4147,7 +4264,7 @@ static HBITMAP ImageDecodeDib(const BYTE* p, DWORD cb, void** ppBits,
     UINT w = 0, h = 0;
     int bpp = 32;
     HBITMAP hbm = nullptr;
-    if (ImageOpenConverter(p, cb, &fac, &stream, &dec, &frame, &conv, &w, &h, &bpp, pszFmt, cchFmt))
+    if (ImageOpenConverter(p, cb, &fac, &stream, &dec, &frame, &conv, &w, &h, &bpp, pszFmt, cchFmt, pHrOpen))
     {
         void* bits = nullptr;
         hbm = ImageCreateDib32((int)w, (int)h, &bits);
@@ -4172,21 +4289,256 @@ static HBITMAP ImageDecodeDib(const BYTE* p, DWORD cb, void** ppBits,
     return hbm;
 }
 
+// --------------------------------------------------------------------------------------------
+// 13.46: video thumbnails — the image pipeline, one frame deep.
+// Layer 1: Media Foundation SourceReader (system decoders; reads the in-memory
+// buffer, so stdin and zip members work too; returns the native first frame as
+// RGB32 — BGRA, the same layout as the image DIBs — plus the presentation
+// duration). mfplat.dll / mfreadwrite.dll load DYNAMICALLY: Vista has no
+// mfreadwrite.dll and a static import would stop the process cold.
+// Safe on the worker thread (COM MTA is initialised by the caller).
+// --------------------------------------------------------------------------------------------
+static HBITMAP VideoThumbMf(const BYTE* p, DWORD cb, LPCWSTR pszPath,
+    ULONGLONG* pqwDurHns, void** ppBits, int* pCx, int* pCy, int* pBpp)
+{
+    *ppBits = nullptr;
+    *pCx = *pCy = *pBpp = 0;
+    HBITMAP hbm = nullptr;
+
+    HMODULE hMfPlat = LoadLibraryW(L"mfplat.dll");
+    HMODULE hMfRw = (hMfPlat != nullptr) ? LoadLibraryW(L"mfreadwrite.dll") : nullptr;
+    if (hMfPlat != nullptr && hMfRw != nullptr)
+    {
+        typedef HRESULT (WINAPI *PFN_MFStartup)(ULONG, DWORD);
+        typedef HRESULT (WINAPI *PFN_MFShutdown)(void);
+        typedef HRESULT (WINAPI *PFN_MFCreateSourceReaderFromURL)(LPCWSTR, IMFAttributes*, IMFSourceReader**);
+        typedef HRESULT (WINAPI *PFN_MFCreateSourceReaderFromByteStream)(IUnknown*, IMFAttributes*, IMFSourceReader**);
+        typedef HRESULT (WINAPI *PFN_MFCreateMFByteStreamOnStream)(IStream*, IMFByteStream**);
+        const PFN_MFStartup pStart = (PFN_MFStartup)(void*)GetProcAddress(hMfPlat, "MFStartup");
+        const PFN_MFShutdown pShut = (PFN_MFShutdown)(void*)GetProcAddress(hMfPlat, "MFShutdown");
+        const PFN_MFCreateMFByteStreamOnStream pBsOnStream =
+            (PFN_MFCreateMFByteStreamOnStream)(void*)GetProcAddress(hMfPlat, "MFCreateMFByteStreamOnStream");
+        const PFN_MFCreateSourceReaderFromURL pFromUrl =
+            (PFN_MFCreateSourceReaderFromURL)(void*)GetProcAddress(hMfRw, "MFCreateSourceReaderFromURL");
+        const PFN_MFCreateSourceReaderFromByteStream pFromBs =
+            (PFN_MFCreateSourceReaderFromByteStream)(void*)GetProcAddress(hMfRw, "MFCreateSourceReaderFromByteStream");
+        if (pStart != nullptr && pShut != nullptr && pFromUrl != nullptr && pFromBs != nullptr
+            && SUCCEEDED(pStart(MF_VERSION, MFSTARTUP_NOSOCKET)))
+        {
+            IMFSourceReader* reader = nullptr;
+            // URL first (the decoder reads the file directly); memory covers
+            // stdin / zip members and paths that do not resolve.
+            if (pszPath != nullptr && pszPath[0] != L'\0')
+                pFromUrl(pszPath, nullptr, &reader);
+            if (reader == nullptr && pBsOnStream != nullptr)
+            {
+                IStream* pstm = SHCreateMemStream(p, cb);
+                if (pstm != nullptr)
+                {
+                    IMFByteStream* pby = nullptr;
+                    if (SUCCEEDED(pBsOnStream(pstm, &pby)) && pby != nullptr)
+                    {
+                        pFromBs(pby, nullptr, &reader);
+                        pby->Release();
+                    }
+                    pstm->Release();
+                }
+            }
+            if (reader != nullptr)
+            {
+                reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
+                // No video stream (audio-only containers) fails here cleanly.
+                if (SUCCEEDED(reader->SetStreamSelection(MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE)))
+                {
+                    PROPVARIANT var = {};
+                    if (pqwDurHns != nullptr && SUCCEEDED(reader->GetPresentationAttribute(
+                            MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &var)))
+                    {
+                        if (var.vt == VT_UI8)
+                            *pqwDurHns = var.uhVal.QuadPart;
+                        PropVariantClear(&var);
+                    }
+                    IMFMediaType* pmt = nullptr;
+                    if (SUCCEEDED(reader->GetCurrentMediaType(
+                            MF_SOURCE_READER_FIRST_VIDEO_STREAM, &pmt)) && pmt != nullptr)
+                    {
+                        pmt->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+                        // Only read when the reader accepted RGB32 — otherwise
+                        // the sample bytes would be YUV misread as BGRA.
+                        const bool bRgb = SUCCEEDED(reader->SetCurrentMediaType(
+                            MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, pmt));
+                        pmt->Release();
+                        pmt = nullptr;
+                        if (bRgb)
+                        {
+                            IMFSample* psample = nullptr;
+                            DWORD dwFlags = 0;
+                            if (SUCCEEDED(reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0,
+                                    nullptr, &dwFlags, nullptr, &psample)) && psample != nullptr
+                                && (dwFlags & MF_SOURCE_READERF_ENDOFSTREAM) == 0)
+                            {
+                                IMFMediaType* pmtOut = nullptr;
+                                UINT32 w = 0, h = 0;
+                                if (SUCCEEDED(reader->GetCurrentMediaType(
+                                        MF_SOURCE_READER_FIRST_VIDEO_STREAM, &pmtOut)) && pmtOut != nullptr)
+                                {
+                                    MFGetAttributeSize(pmtOut, MF_MT_FRAME_SIZE, &w, &h);
+                                    // RGB32 default stride; negative = bottom-up rows.
+                                    const LONG lStride = (LONG)MFGetAttributeUINT32(pmtOut, MF_MT_DEFAULT_STRIDE, w * 4);
+                                    pmtOut->Release();
+                                    pmtOut = nullptr;
+                                    IMFMediaBuffer* pbuf = nullptr;
+                                    if (w > 0 && h > 0 && (ULONGLONG)w * (ULONGLONG)h <= (ULONGLONG)kImgMaxPixels
+                                        && SUCCEEDED(psample->ConvertToContiguousBuffer(&pbuf)) && pbuf != nullptr)
+                                    {
+                                        BYTE* psrc = nullptr;
+                                        DWORD cbsrc = 0;
+                                        if (SUCCEEDED(pbuf->Lock(&psrc, nullptr, &cbsrc)) && psrc != nullptr)
+                                        {
+                                            const DWORD cbRow = w * 4;
+                                            const bool bBottomUp = (lStride < 0);
+                                            const DWORD cbStrideAbs = (DWORD)(bBottomUp ? -(LONG)lStride
+                                                : (lStride >= (LONG)cbRow ? lStride : (LONG)cbRow));
+                                            if ((ULONGLONG)cbStrideAbs * h <= (ULONGLONG)cbsrc)
+                                            {
+                                                void* bits = nullptr;
+                                                HBITMAP hbmF = ImageCreateDib32((int)w, (int)h, &bits);
+                                                if (hbmF != nullptr && bits != nullptr)
+                                                {
+                                                    for (UINT y = 0; y < h; y++)
+                                                    {
+                                                        const BYTE* row = psrc + (size_t)cbStrideAbs
+                                                            * (bBottomUp ? (h - 1 - y) : y);
+                                                        memcpy((BYTE*)bits + (size_t)cbRow * y, row, cbRow);
+                                                    }
+                                                    hbm = hbmF;
+                                                    *ppBits = bits;
+                                                    *pCx = (int)w;
+                                                    *pCy = (int)h;
+                                                    *pBpp = 32;
+                                                }
+                                            }
+                                            pbuf->Unlock();
+                                        }
+                                        pbuf->Release();
+                                    }
+                                }
+                            }
+                            if (psample != nullptr)
+                                psample->Release();
+                        }
+                    }
+                }
+                reader->Release();
+            }
+            pShut();
+        }
+    }
+    if (hMfRw != nullptr) FreeLibrary(hMfRw);
+    if (hMfPlat != nullptr) FreeLibrary(hMfPlat);
+    return hbm;
+}
+
+// The one video-thumbnail entry: MF first frame, then the Explorer thumbnail
+// factory as fallback. pszPath is the real file path ("" = memory only).
+// pbNoCodec reports "no decoder available" so the hex fallback can say why.
+// Layer 2 is the exact call behind Explorer's previews, so whatever codec the
+// shell handles works here too — it needs a real file path and may block a
+// moment while the handler runs.
+static HBITMAP VideoThumbDib(const BYTE* p, DWORD cb, LPCWSTR pszPath,
+    ULONGLONG* pqwDurHns, void** ppBits, int* pCx, int* pCy, int* pBpp,
+    bool* pbNoCodec)
+{
+    *pbNoCodec = false;
+    HBITMAP hbm = VideoThumbMf(p, cb, pszPath, pqwDurHns, ppBits, pCx, pCy, pBpp);
+    if (hbm != nullptr)
+        return hbm;
+
+    if (pszPath != nullptr && pszPath[0] != L'\0')
+    {
+        IShellItemImageFactory* pfct = nullptr;
+        if (SUCCEEDED(SHCreateItemFromParsingName(pszPath, nullptr, IID_PPV_ARGS(&pfct)))
+            && pfct != nullptr)
+        {
+            HBITMAP hbmTh = nullptr;
+            const SIZE siz = { 4096, 4096 };
+            if (SUCCEEDED(pfct->GetImage(siz, 0, &hbmTh)) && hbmTh != nullptr)
+            {
+                BITMAP bm = {};
+                if (GetObject(hbmTh, sizeof(bm), &bm) != 0 && bm.bmWidth > 0 && bm.bmHeight > 0
+                    && (ULONGLONG)bm.bmWidth * (ULONGLONG)bm.bmHeight <= (ULONGLONG)kImgMaxPixels)
+                {
+                    void* bits = nullptr;
+                    HBITMAP hbm32 = ImageCreateDib32(bm.bmWidth, bm.bmHeight, &bits);
+                    if (hbm32 != nullptr && bits != nullptr)
+                    {
+                        BITMAPINFO bi = {};
+                        bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                        bi.bmiHeader.biWidth = bm.bmWidth;
+                        bi.bmiHeader.biHeight = -bm.bmHeight;      // top-down target
+                        bi.bmiHeader.biPlanes = 1;
+                        bi.bmiHeader.biBitCount = 32;
+                        bi.bmiHeader.biCompression = BI_RGB;
+                        HDC hdc = CreateCompatibleDC(nullptr);
+                        // GetDIBits requires the bitmap NOT selected into hdc.
+                        if (hdc != nullptr
+                            && GetDIBits(hdc, hbmTh, 0, (UINT)bm.bmHeight, bits, &bi, DIB_RGB_COLORS) != 0)
+                        {
+                            hbm = hbm32;
+                            *ppBits = bits;
+                            *pCx = bm.bmWidth;
+                            *pCy = bm.bmHeight;
+                            *pBpp = 32;
+                        }
+                        else
+                        {
+                            DeleteObject(hbm32);
+                        }
+                        if (hdc != nullptr) DeleteDC(hdc);
+                    }
+                }
+                DeleteObject(hbmTh);
+            }
+            if (*pqwDurHns == 0)
+            {
+                IShellItem2* psi2 = nullptr;
+                if (SUCCEEDED(pfct->QueryInterface(IID_PPV_ARGS(&psi2))) && psi2 != nullptr)
+                {
+                    ULONGLONG dur = 0;
+                    // GetUInt64 (not GetInt64): mingw's IShellItem2 lacks the
+                    // signed variant, and System.Media.Duration is UInt64.
+                    if (SUCCEEDED(psi2->GetUInt64(kPkeyMediaDuration, &dur)) && dur > 0)
+                        *pqwDurHns = dur;
+                    psi2->Release();
+                }
+            }
+            pfct->Release();
+        }
+    }
+    // Anything that gets here failed at both layers: report it (the caller
+    // falls back to hex and says why on the status bar).
+    *pbNoCodec = true;
+    return hbm;
+}
+
 // UI thread: replace the shown image with a decoded DIB (takes ownership).
-static void ImageAdoptDib(HBITMAP hbm, void* pBits, int cx, int cy, int bppSrc, const WCHAR* pszFmt)
+static void ImageAdoptDib(HBITMAP hbm, void* pBits, int cx, int cy, int bppSrc, const WCHAR* pszFmt,
+    bool bVideo = false, ULONGLONG qwDurHns = 0)
 {
     ImageFreeDib();
     ImageSetActive(hbm, pBits, cx, cy, bppSrc);
     lstrcpynW(g_img.szFmt, (pszFmt && pszFmt[0]) ? pszFmt : L"Image", (int)_countof(g_img.szFmt));
+    g_img.bVideo = bVideo;
+    g_img.qwDurHns = qwDurHns;
 }
 
 // Decodes first and swaps afterwards: a failed decode leaves the current image alone.
-static bool ImageLoadFromMemory(const BYTE* p, DWORD cb)
+static bool ImageLoadFromMemory(const BYTE* p, DWORD cb, HRESULT* pHrOpen = nullptr)
 {
     void* bits = nullptr;
     int cx = 0, cy = 0, bpp = 0;
     WCHAR szFmt[12] = {};
-    HBITMAP hbm = ImageDecodeDib(p, cb, &bits, &cx, &cy, &bpp, szFmt, (int)_countof(szFmt));
+    HBITMAP hbm = ImageDecodeDib(p, cb, &bits, &cx, &cy, &bpp, szFmt, (int)_countof(szFmt), pHrOpen);
     if (hbm == nullptr)
         return false;
     ImageAdoptDib(hbm, bits, cx, cy, bpp, szFmt);
@@ -4387,18 +4739,45 @@ static void ImageSettleHQ(HWND hWnd)
     }
 }
 
-static bool ImageApply(void)
+static bool ImageApply(bool* pbNoCodec = nullptr)
 {
+    if (pbNoCodec) *pbNoCodec = false;
     if (pFileBytes == nullptr || cbFile == 0)
     {
         ImageFree();
         return false;
     }
     HCURSOR hcurOld = SetCursor(LoadCursor(nullptr, IDC_WAIT));
-    const bool ok = ImageLoadFromMemory(pFileBytes, cbFile);
+    bool ok = false;
+    bool bNoCodec = false;
+    const WCHAR* pszFmt0 = ImageGuessFormat(pFileBytes, cbFile);
+    if (ImageFmtIsVideo(pszFmt0))
+    {
+        // 13.46: View > Image on a video — the same thumbnail as at load time
+        // (MF first frame, Explorer shell factory as fallback).
+        ULONGLONG qwDur = 0;
+        void* bits = nullptr;
+        int cx = 0, cy = 0, bpp = 32;
+        HBITMAP hbm = VideoThumbDib(pFileBytes, cbFile, g_szCurrentFile,
+            &qwDur, &bits, &cx, &cy, &bpp, &bNoCodec);
+        if (hbm != nullptr)
+        {
+            ImageAdoptDib(hbm, bits, cx, cy, bpp, pszFmt0, true, qwDur);
+            ok = true;
+        }
+    }
+    else
+    {
+        HRESULT hrOpen = S_OK;
+        ok = ImageLoadFromMemory(pFileBytes, cbFile, &hrOpen);
+        bNoCodec = (hrOpen == WINCODEC_ERR_COMPONENTNOTFOUND);
+    }
     SetCursor(hcurOld);
     if (!ok)
     {
+        // 13.45/13.46: a caller that falls back to hex can at least say WHY.
+        if (pbNoCodec)
+            *pbNoCodec = bNoCodec;
         ImageFree();
         return false;
     }
@@ -14826,10 +15205,34 @@ void RunLoadJob(LoadJob* pJob)
             pJob->cchText = 0;
             // COM for WIC on this worker (UI already inited apartment for the process).
             const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-            pJob->hImgDib = ImageDecodeDib(pJob->pBytes, pJob->cbFile, &pJob->pImgBits,
-                &pJob->imgCx, &pJob->imgCy, &pJob->imgBpp, pJob->imgFmt, (int)_countof(pJob->imgFmt));
-            if (pJob->hImgDib == nullptr)
-                pJob->iDetected = VIEW_HEX;     // UI falls back to hex
+            const WCHAR* pszFmt0 = ImageGuessFormat(pJob->pBytes, pJob->cbFile);
+            if (ImageFmtIsVideo(pszFmt0))
+            {
+                // 13.46: video thumbnail — MF first frame, Explorer shell
+                // factory as fallback; the duration rides along for the status
+                // bar. Works from the in-memory bytes (stdin / zip members).
+                bool bNoVid = false;
+                lstrcpynW(pJob->imgFmt, pszFmt0, (int)_countof(pJob->imgFmt));
+                pJob->bImgVideo = true;
+                pJob->hImgDib = VideoThumbDib(pJob->pBytes, pJob->cbFile, pJob->szPath,
+                    &pJob->qwImgDurHns, &pJob->pImgBits, &pJob->imgCx, &pJob->imgCy, &pJob->imgBpp, &bNoVid);
+                if (pJob->hImgDib == nullptr)
+                {
+                    pJob->iDetected = VIEW_HEX;     // UI falls back to hex
+                    pJob->bImgNoCodec = bNoVid;
+                }
+            }
+            else
+            {
+                HRESULT hrOpen = S_OK;
+                pJob->hImgDib = ImageDecodeDib(pJob->pBytes, pJob->cbFile, &pJob->pImgBits,
+                    &pJob->imgCx, &pJob->imgCy, &pJob->imgBpp, pJob->imgFmt, (int)_countof(pJob->imgFmt), &hrOpen);
+                if (pJob->hImgDib == nullptr)
+                {
+                    pJob->iDetected = VIEW_HEX;     // UI falls back to hex
+                    pJob->bImgNoCodec = (hrOpen == WINCODEC_ERR_COMPONENTNOTFOUND);
+                }
+            }
             if (SUCCEEDED(hrCo))               // S_FALSE must be balanced too
                 CoUninitialize();
         }
@@ -15050,7 +15453,8 @@ void ApplyLoadResult(LoadJob* pJob)
         bool ok = false;
         if (pJob->hImgDib != nullptr)
         {
-            ImageAdoptDib(pJob->hImgDib, pJob->pImgBits, pJob->imgCx, pJob->imgCy, pJob->imgBpp, pJob->imgFmt);
+            ImageAdoptDib(pJob->hImgDib, pJob->pImgBits, pJob->imgCx, pJob->imgCy, pJob->imgBpp, pJob->imgFmt,
+                pJob->bImgVideo, pJob->qwImgDurHns);
             pJob->hImgDib = nullptr;        // owned by g_img now
             ok = true;
             ImagePresent();                 // fit + layout + first paint
@@ -15250,6 +15654,13 @@ void ApplyLoadResult(LoadJob* pJob)
     }
     ApplyPendingBookmarks();            // 6.22: a restore's bookmarks rebind on their page's landing
     SessionRestoreStep(pJob);           // 11.01: the session queue advances when a file lands
+    // 13.45: every UpdateStatusBar of the load flow has already run, so the
+    // flash stays visible. A missing codec is not an error — the bytes are
+    // on screen in hex — the note just explains WHY it is not a picture.
+    if (pJob->bImgNoCodec)
+        StatusFlash(ImageFmtIsVideo(pJob->imgFmt)
+            ? L"No video codec for this format (shown as hex)."
+            : L"No image codec for this format (shown as hex).");
     delete pJob;
 }
 
@@ -22992,7 +23403,8 @@ void ApplyView(void)
     // 13.00: Image mode — WIC decode, no text buffer.
     if (iView == VIEW_IMAGE)
     {
-        if (ImageApply())
+        bool bImgNoCodec = false;
+        if (ImageApply(&bImgNoCodec))
         {
             LayoutEdit();
             UpdateStatusBar();
@@ -23001,6 +23413,8 @@ void ApplyView(void)
         // Decode failed: fall back to hex so the bytes stay visible.
         iView = VIEW_HEX;
         UpdateViewMenu();
+        if (bImgNoCodec)                    // 13.45: say why, don't just flip to hex
+            StatusFlash(L"No image codec for this format (shown as hex).");
     }
     else
     {
@@ -23653,12 +24067,22 @@ void UpdateStatusBar(bool bForce)
     // No Line/Column/percent: those belong to text/hex views only.
     if (iView == VIEW_IMAGE && g_img.active)
     {
-        WCHAR szPos[200], szZoom[24];
+        WCHAR szPos[200], szZoom[24], szDur[24];
         const WCHAR* pszFmt = (g_img.szFmt[0] != 0) ? g_img.szFmt : L"Image";
         wsprintfW(szZoom, L"%d%%", (int)(g_img.zoom * 100.0 + 0.5));
-        // Part 0: PNG | 1920 × 1080 | 24 bpp | 75%
-        wsprintfW(szPos, L"%s  |  %d × %d  |  %d bpp  |  %s",
-            pszFmt, g_img.cx, g_img.cy, g_img.bppSrc, szZoom);
+        // Part 0: MP4 | 1920 × 1080 | 32 bpp | 1:23 | 75% — the video duration
+        // sits before the zoom level when the DIB is a video thumbnail (13.46).
+        if (g_img.bVideo && g_img.qwDurHns != 0)
+        {
+            FmtVideoDuration(szDur, g_img.qwDurHns);
+            wsprintfW(szPos, L"%s  |  %d × %d  |  %d bpp  |  %s  |  %s",
+                pszFmt, g_img.cx, g_img.cy, g_img.bppSrc, szDur, szZoom);
+        }
+        else
+        {
+            wsprintfW(szPos, L"%s  |  %d × %d  |  %d bpp  |  %s",
+                pszFmt, g_img.cx, g_img.cy, g_img.bppSrc, szZoom);
+        }
         SendMessage(hStatusBar, SB_SETTEXT, 0, (LPARAM)szPos);
         // Part 1: decoded (BGRA DIB) size + on-disk file size
         const ULONGLONG cbDecoded = (ULONGLONG)g_img.cx * (ULONGLONG)g_img.cy * 4ull;

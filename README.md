@@ -1,5 +1,164 @@
 # 4More
 
+## 13.53 — verification audit: every function read end to end
+
+4More.cpp (33,798 lines), 4MoreZip.cpp (848), the headers, the miniz
+wrapper and the resource scripts were read function by function, plus a
+strict-warning pass (-Wshadow, -Wlogical-op, -Wduplicated-cond,
+-Wduplicated-branches, -Wnull-dereference, -Wdouble-promotion,
+-Wformat=2, -Wcast-align, -Wstrict-overflow=2) on both architectures.
+Result:
+
+- No functional bug found. The 13.41-13.52 audit history had already
+  covered ownership, SEH jackets, generation gates, torn-read rules,
+  caps, UTF-8/DBCS boundary walks and zip-nesting lifetimes; the
+  strict pass reports only style (casts that are useful on the 32-bit
+  build, intentional Wf* parameter shadowing).
+- One write-only variable removed: TV_PaintDecoRuns reserved a local
+  for TvDecoLineColor's band answer and never read it (the band is
+  painted by TV_PaintChunkText, which asks for the answer itself) —
+  no compiler flags it, because its address is taken as an out
+  parameter. The out parameter is now optional (nullptr = colour
+  only).
+- miniz_config.h now names the real target set (x86 / x64 / ARM64,
+  all little-endian; the memcpy-unaligned choice is the safe one on
+  ARM64 too).
+
+## 13.52 — audit: image/video pipeline + recent builds (2 fixes, 3 perf, dead params)
+
+Fixed:
+- One press of '+'/'-' zoomed TWICE (1.10 x 1.10 = 1.21x). The main loop's
+  TranslateMessage delivers both the WM_KEYDOWN (VK_ADD / VK_OEM_PLUS / …)
+  and its translated WM_CHAR, and both the keydown and the char branch
+  zoomed. The zoom now lives only in the WM_CHAR branch (which keeps its
+  original purpose — layouts without VK_ADD / VK_OEM_PLUS — and the
+  auto-repeat), and that branch also gained the missing
+  ImageMarkInteractive (COLORONCOLOR while held, HALFTONE once settled).
+- A video MF could not decode but the shell factory COULD showed the
+  thumbnail fine and flashed "No video codec for this format (shown as
+  hex)" under it: VideoThumbDib set the no-codec flag unconditionally on
+  the fall-through. It is now set only when both layers failed.
+
+Faster:
+- The folder-ordinal scan (the title's "(3 / 5000 files)") walked the
+  folder on EVERY load; a Space-walk through a large folder paid a full
+  FindFirstFileEx pass per hop. The last folder's file names are now
+  cached, validated by the directory's write time — the next hop in the
+  same folder is one linear name compare. Folders above 20000 entries
+  are not cached (bounded memory).
+- mfplat / mfreadwrite load ONCE for the process and MFStartup runs once
+  (the per-video LoadLibrary pair + MFStartup/MFShutdown added 10-40 ms
+  to every video flip). Process teardown releases everything, exactly
+  like Explorer.
+- One magic sniff per image load (the decode entry wrote the label and
+  the WIC open re-wrote the same guess before the decoder's GUID refined
+  it; the redundant pass is gone).
+
+Cleaner:
+- The ppBits out-parameters of the decode chain were dead — all three
+  callers allocated a pixel pointer nobody ever read. Signatures lost a
+  parameter each; the alpha flatten now gets the pixels from the DIB
+  itself (GetObject / DIBSECTION).
+- Manifest was still 13.44.0.0 while the rc was at 13.51 — both are
+  13.52.0.0 now.
+
+## 13.51 — fix: the real "holding Space through images dings"
+
+Fixed:
+- Holding Space (or Backspace) while flipping through a folder of images
+  beeped from time to time; text/CSV folders did not. The sibling-walk
+  function judged the identity of the file on screen (clipboard/stdin
+  check → beep) BEFORE its busy guard — and during the flight of every
+  load the current-file path is already cleared (the job carries it until
+  the view lands), so each auto-repeated key that arrived mid-flight
+  beeped on the "empty file" branch. Text loads are 1-10 ms (the repeat
+  rate almost never falls inside), image loads 50-500 ms (2-15 dings per
+  file). The busy guard now comes first: mid-flight keys just flash
+  "Busy" on the status bar, silently, and the walk resumes on landing.
+
+## 13.50 — fix: holding Space through a folder of images dinged
+
+Fixed:
+- Browsing a folder with Space / Backspace could play the system "ding"
+  from time to time: a file that failed to load opened a modal error box,
+  and the held-key auto-repeat dismissed it before it could be seen —
+  only the sound remained. Sibling-walk loads now report on the status
+  bar and the walk continues past the failed file. Deliberate loads
+  (menu, drop, CLI) keep their dialog.
+- The same walk could also reach LoadFile's "Still loading or
+  extracting…" modal during a ZIP member extraction (the busy guard of
+  ViewSiblingFile missed g_pZipJob). The guard now matches LoadFile's.
+
+## 13.49 — audit: image/video pipeline unified, flatten off the UI thread
+
+Changed:
+- `ImageDecodeAny` is now the ONE decode entry — the video-or-image
+  decision, the WIC / Media Foundation / shell decode and the alpha
+  flatten. The load worker, View > Image and the theme re-flatten all
+  share it; the old hand-maintained twin blocks and `ImageLoadFromMemory`
+  are gone.
+- The alpha flatten (a full pixel pass, up to 256 MB at the 64 Mpx cap,
+  SSE2/NEON fast paths) now runs on the load WORKER instead of the UI
+  thread — opening an image no longer walks its pixels on the GUI thread;
+  the UI only blits the ready DIB. The flatten answer rides the load job.
+- `pImgBits` and the `pBits` parameters died: the DIB section owns its
+  pixels, and the only reader of the pointer moved into the shared decode.
+- Dead-code sweep over all 625 file-scope statics: no dead function and
+  no write-only global survived.
+
+Fixed:
+- ImageReflatten (theme change) re-decoded through the WIC-only path —
+  an alpha-carrying shell video thumbnail came back BLANK, with the video
+  flag and duration lost. The re-flatten now uses the shared video-aware
+  decode and keeps zoom/pan either way.
+
+## 13.48 — the title ordinal works for drop, session restore and tabs
+
+Fixed:
+- "(3 / 186 files)" used to appear only for files opened from the Lister.
+  A file DRAGGED from an Explorer folder (text, hex, CSV, image or video),
+  opened via the dialog / recent menu / command line, or RESTORED from the
+  last session now carries the ordinal too: the load worker scans the
+  file's folder (one pass, overlapping the file read) and the title shows
+  the file's position among the folder's FILES, name order.
+- Tabs: the ordinal is now part of the tab state — switching between open
+  tabs keeps each document's own count instead of dropping it or showing
+  the previous tab's number.
+- The count is FILES-only everywhere (folders and the ".." row never
+  count; archive members skip dir entries as well), so the number matches
+  the Lister footer's "N files" and is the same whichever way the file was
+  opened. Files opened from the Lister still use the exact table answer
+  (its mask and group -> size/date -> name display order).
+
+## 13.47 — file ordinal in the title + Fit to Window enlarges (viewer audit)
+
+New:
+- The title bar shows where the viewed file sits in the list it was opened
+  from — "(3 / 186 files)". From the Lister: the row ordinal, snapped at
+  open time; the Lister table stays live while the file is viewed, and the
+  Space / Backspace sibling walk refreshes the ordinal per hop. Inside an
+  archive: the member's live position over the FULL member table (not the
+  capped list view). Clipboard / STDIN / plain dialog opens show no
+  ordinal — there is no list to count.
+- Fit to Window now enlarges as well as shrinks: the largest size that
+  keeps the aspect ratio, capped at 16x (beyond that a tiny icon would
+  only turn into blur; manual zoom still reaches 32x). It is also the
+  DEFAULT view: every image / video open runs through the fit, so small
+  pictures and video thumbnails fill the window on arrival.
+- All title writes now go through the one composer (UpdateTitleForDoc):
+  the load-done, clipboard-adopt and ResetViewer call sites kept their own
+  formats and would have missed the ordinal.
+
+Audit / performance:
+- The Explorer shell thumbnail ask drops from 4096x4096 to 3840x2160 —
+  the shell decodes and scales to the requested size, so the square ask
+  paid twice the pixels for a picture that only ever gets fitted down.
+- End-to-end sweep of the image/video viewer confirmed: no leaks in the
+  WIC open chain, worker COM init balanced (including S_FALSE),
+  MFStartup/MFShutdown paired, PropVariantClear type-agnostic, shell
+  HBITMAP deleted on every path. ImageBindSrcDc's twin rebind branches
+  collapsed into one (ImageFreeDib always nulls the old handle first).
+
 ## 13.46 — video thumbnails (the image pipeline, one frame deep)
 
 New:

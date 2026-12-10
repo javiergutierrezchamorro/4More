@@ -1,5 +1,187 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
+   Build 13.53 (verification audit: every function read end to end):
+   - AUDIT: 4More.cpp (33,798 lines) and 4MoreZip.cpp (848) read function
+     by function, plus the headers, the miniz wrapper and the resource
+     scripts; the strict-warning pass (-Wshadow -Wlogical-op
+     -Wduplicated-cond -Wduplicated-branches -Wnull-dereference
+     -Wdouble-promotion -Wformat=2 -Wcast-align -Wstrict-overflow=2 over
+     both architectures) reports only style (casts that are useful on the
+     32-bit build, intentional Wf* parameter shadowing). NO functional bug
+     was found: the 13.41-13.52 audit history had already covered every
+     path (ownership, SEH jackets, generation gates, torn-read rules,
+     caps, UTF-8/DBCS boundary walks, zip-nesting lifetimes).
+   - DEAD: TV_PaintDecoRuns reserved a local "bBand" for TvDecoLineColor's
+     band answer and never read it (the band is painted by
+     TV_PaintChunkText, which asks for the answer itself) — a write-only
+     variable no compiler flags, because its ADDRESS is taken. The out
+     parameter of TvDecoLineColor is now optional (nullptr = colour only)
+     and the dead local is gone.
+   - DOC: miniz_config.h claimed a "Visual C on Windows x86/x64" target
+     while the project also builds ARM64 (little-endian like the others;
+     the memcpy-unaligned choice is the safe one there too) — the comment
+     now names all three.
+   - Version identity: APP_VERSION / rc / manifest / README -> 13.53.
+
+   Build 13.52 (audit: image/video pipeline + recent builds — 2 fixes, 3 perf, dead params):
+   - FIX: one press of '+'/'-' zoomed TWICE. The main loop's TranslateMessage
+     delivers BOTH the WM_KEYDOWN (VK_ADD / VK_OEM_PLUS / VK_OEM_MINUS /
+     VK_SUBTRACT) and its translated WM_CHAR, and both the keydown and the
+     char branch zoomed — a single press stepped 1.10 x 1.10 = 1.21x. The
+     zoom now lives ONLY in the WM_CHAR branch (which keeps its original
+     purpose: layouts that do not produce VK_ADD / VK_OEM_PLUS for the plus
+     key; auto-repeat keeps working — every repeated WM_KEYDOWN re-translates
+     its char). The char branch also gained the missing ImageMarkInteractive,
+     so a char-path zoom paints COLORONCOLOR while held and settles HALFTONE.
+     All architecture-neutral; VK_MULTIPLY (100%) stays on WM_KEYDOWN (the
+     '*' char belongs to the Lister).
+   - FIX: a video that MF could not decode but the shell factory COULD
+     (explorer-previewed codecs) showed the thumbnail fine — and flashed
+     "No video codec for this format (shown as hex)" under it: VideoThumbDib
+     set *pbNoCodec unconditionally on the fall-through. It is now set only
+     when both layers failed, so the note appears exactly when the viewer
+     really landed in hex.
+   - PERF: the folder-ordinal scan (13.48's title "(3 / 5000 files)") walked
+     the folder on EVERY load — a Space-walk through a large photo folder
+     paid a full FindFirstFileEx pass per hop. The walk now caches the last
+     folder's file names, validated by the directory's write time: the next
+     hop in the same folder is one linear name compare, no OS enumeration.
+     Loads are strictly serial (one job at a time; the synchronous fallback
+     replaces the worker), so the static cache needs no lock. Folders above
+     20000 entries are not cached (bounded memory) and answer directly.
+   - PERF: mfplat / mfreadwrite load ONCE for the process and MFStartup
+     runs once (the per-video LoadLibrary x2 + MFStartup/MFShutdown pair
+     added 10-40 ms to every video flip). MFShutdown is deliberately not
+     called at exit — process teardown releases everything, exactly like
+     Explorer, which keeps MF started for its life.
+   - PERF: one magic sniff per image load — ImageDecodeAny writes the label
+     and ImageOpenConverter re-wrote the SAME guess before the decoder's
+     GUID refined it; the redundant pass is gone.
+   - DEAD: the ppBits out-parameters of ImageDecodeAny / ImageDecodeDib /
+     VideoThumbMf / VideoThumbDib — all three callers allocated a pixel
+     pointer nobody ever read (a 13.49 leftover: "the DIB section owns its
+     pixels", but the out-params survived). The flatten now gets the pixels
+     from the DIB itself (GetObject / DIBSECTION) and the signatures lose a
+     parameter each.
+   - VERSIONS: manifest was still 13.44.0.0 (rc was ahead) -> 13.52.0.0;
+     APP_VERSION / rc / README -> 13.52.
+
+   Build 13.51 (fix: the real "holding Space through images dings" — busy guard order):
+   - FIX (the one the field kept hitting after 13.50): ViewSiblingFile judged
+     the IDENTITY of the file on screen (clipboard/stdin check → MessageBeep)
+     BEFORE the busy guard. During the flight of a load, BeginLoadJob's
+     ResetViewer has already cleared g_szCurrentFile — the job carries the
+     path and ApplyLoadResult restores it on landing — so every
+     auto-repeated Space/Backspace that arrived inside the flight saw an
+     EMPTY current file and beeped on the clipboard/stdin branch, never
+     reaching the silent "Busy" flash. A text/CSV load is 1-10 ms (the
+     ~33 ms repeat almost never falls inside it — "text does not do it"),
+     an image load is 50-500 ms (2-15 dings per file). The busy guard is now
+     the FIRST check: during any in-flight load the key just flashes "Busy"
+     — no sound, and the walk resumes on the next repeat.
+   - Version identity: APP_VERSION / rc / README -> 13.51.
+
+   Build 13.50 (fix: holding Space through a folder of images dinged):
+   - FIX: the sibling walk (Space / Backspace through a folder) could open
+     a MODAL error box — a file that failed to open (locked by another
+     process, a cloud placeholder, a read error) raised AppMsgBox, and the
+     held-key auto-repeat that drives the walk dismissed it on the very
+     next repeat: the box appeared and closed itself between two repaints,
+     leaving only the system "ding". Field report: "holding Space while
+     browsing images of a folder makes a sound from time to time". A
+     sibling-walk load now reports on the STATUS BAR (StatusFlash) and the
+     walk continues past the failed file; deliberate loads (menu, drop,
+     CLI) keep the modal box. The nav flag is a one-shot consumed at
+     LoadFile's single entry — the archive auto-enter and the too-long-path
+     return forget it, same as the 9.08 g_bZipEnterBackwards pattern — and
+     rides the job (LoadJob::bNav -> StartAsyncLoad).
+   - FIX: ViewSiblingFile's busy guard missed g_pZipJob — an auto-repeating
+     Space during a member extraction slipped through to LoadFile's modal
+     "Still loading or extracting…", which the repeat key itself dismissed
+     with the same invisible ding. The guard now matches LoadFile's own
+     (g_pJob || g_pZipJob || byte search) and flashes "Busy" instead.
+   - Version identity: APP_VERSION / rc / README -> 13.50.
+
+   Build 13.49 (audit: image/video pipeline unified, flatten off the UI thread):
+   - SIMP: ImageDecodeAny is the ONE decode entry — video-or-image decision,
+     WIC / MF / shell decode, alpha flatten. The load worker, View > Image
+     and the theme re-flatten all share it; the worker and ImageApply used
+     to carry hand-maintained twin blocks and ImageLoadFromMemory is gone.
+   - FIX: ImageReflatten (theme change) ran the WIC-only re-decode on
+     whatever was on screen — an alpha-carrying shell video thumbnail came
+     back BLANK, with the video flag and duration lost. The re-flatten now
+     re-decodes through the same video pipeline and keeps zoom/pan either way.
+   - PERF: the alpha flatten (a full pixel pass, up to 256 MB at the 64 Mpx
+     cap, SSE2/NEON fast paths) ran on the UI thread inside the adopt; it
+     now runs where the pixels are produced — on the load WORKER — so the
+     UI thread only blits the ready DIB. bAlpha rides the job
+     (LoadJob::bImgAlpha) and the adopt signature; pImgBits and the pBits
+     parameters died in the process (the DIB section owns its pixels).
+   - AUDIT: swept the image/video viewer end to end (WIC open/convert,
+     MF SourceReader lifetime, shell thumbnail fallback, GetDIBits copy,
+     fit-to-window 13.47, zoom/pan handlers, COM balance on the worker,
+     DetectDefaultView gates) — no further defects. Dead-code sweep over
+     625 file-scope statics: no dead function and no write-only global
+     survived (pImgBits was the one, removed above).
+   - PERF note: x86 keeps -msse2 (the SSE2 vector paths compile on all
+     three targets; ARM64 uses the NEON twins). This sandbox has no
+     aarch64 cross-toolchain, so the ARM64 binary could not be produced here.
+   - Version identity: APP_VERSION / rc / README -> 13.49.
+
+   Build 13.48 (title ordinal everywhere: drop, session restore, tabs):
+   - FIX: the "(3 / 186 files)" ordinal only appeared for files opened from
+     the Lister. Drop, open dialog, recent, CLI and session restore bypass
+     the list — the title showed no count for exactly the files the user
+     drags in. The load WORKER now scans the file's folder (one
+     FindFirstFileEx pass, basic info + large fetch, overlapping the file
+     read) and the title shows the file's position among the folder's
+     FILES, name order — for text, hex, CSV, image and video alike. Stdin,
+     clipboard and synthetic ZIP-member paths are rejected (no folder to
+     scan); page jobs (qwBase) skip the re-scan.
+   - FIX (tabs): the ordinal was not part of the tab state — switching tabs
+     dropped it or showed the previous tab's number. TabDoc now carries
+     iDocOrd/cDocOrd; TabSaveLive/TabRestoreLive move them with the doc.
+   - SEMANTICS: the ordinal counts FILES only, everywhere (folders and the
+     ".." row never count — the ZIP member branch now walks the member table
+     skipping dir entries too), so the number matches the footer's "N files"
+     and is IDENTICAL whether the file came from the Lister, a drop or a
+     session restore. Lister-origin opens still override the scan with the
+     exact table answer (the list's mask and group -> size/date -> name
+     order), because the Lister's display order is not name order.
+   - Version identity: APP_VERSION / rc / README -> 13.48.
+
+   Build 13.47 (title ordinal + fit-to-window enlarges; viewer audit):
+   - NEW: the title bar carries the viewed file's position in the list it
+     was opened from — "(3 / 186 files)". Opened from the Lister: the row
+     ordinal is snapped at open time (ResetViewer clears it; the Space/Bksp
+     sibling walk refreshes it per hop — the Lister table stays live while
+     the file is viewed, so the number always matches the folder view).
+     ZIP member: the member's LIVE position in its archive (g_iZipSel over
+     ZipCount — the full table, not the capped list view), so sibling walks
+     stay exact. Clipboard / STDIN / plain dialog opens show no ordinal:
+     there is no list to count. Every title write now goes through
+     UpdateTitleForDoc — the load-done, clipboard-adopt and ResetViewer
+     call sites wrote their own formats and would have missed the ordinal.
+   - NEW: Fit to Window now ENLARGES too — the largest size that keeps the
+     aspect ratio, capped at 16x (fitting a 16x16 icon onto a 4K desktop
+     would ask ~250x of pure blur; the manual zoom ceiling stays 32x). It
+     is the default view: every image/video open runs ImagePresent ->
+     ImageFitToWindow, so small pictures and video thumbnails now fill the
+     window instead of hovering at 100%.
+   - PERF: the Explorer shell thumbnail ask drops from 4096x4096 (16.7 Mpx
+     decode + scale per video) to 3840x2160 — still every real desktop,
+     half the pixels and memory.
+   - AUDIT: swept the image/video viewer end to end. Confirmed clean: no
+     leaks in the WIC open chain (outs released unconditionally; a failed
+     CopyPixels deletes the DIB), the worker balances CoInitializeEx even
+     on S_FALSE, MFStartup/MFShutdown pair up, PropVariantClear runs
+     whatever the duration's variant type is, the shell HBITMAP is deleted
+     on every path, alpha flattening runs once per decode on the exact
+     pixel count. Simplified: ImageBindSrcDc's twin rebind branches
+     collapsed (ImageFreeDib always nulls the old handle first, so both
+     branches did the same thing).
+   - Version identity: APP_VERSION / rc / README -> 13.47.
+
    Build 13.46 (video thumbnails — the image pipeline, one frame deep):
    - NEW: recognised video containers (MP4/MOV/MKV/WebM/AVI/WMV/FLV/MPG/3GP,
      by magic AND extension) open as a first-frame THUMBNAIL in Image view.
@@ -2541,7 +2723,7 @@ static void AllowDropFromUnelevated(HWND hWnd)
 }
 
 // Version shown in Help > About. Keep in sync with 4More.rc.
-#define APP_VERSION L"13.46"
+#define APP_VERSION L"13.53"
 
 // Context-menu command IDs (view + Lister). Defined early: WndProc RCLICK uses them.
 #define CTX_COPYPATH   50004
@@ -2735,6 +2917,8 @@ static struct { ZipArc* z; WCHAR path[MAX_PATH]; int sel; } g_zipStack[kZipStack
 static int g_zipDepth = 0;
 WCHAR g_szZipPath[MAX_PATH] = {};
 int g_iZipSel = 0;
+int g_iDocOrd = 0;                             // 13.47: 1-based position of the viewed file in the folder list it was opened from (0 = not from a list)
+int g_cDocOrd = 0;                             // 13.47: rows of that list at open time
 // 9.09: the ZIP list paints at most this many rows (was local to
 // ZipRefreshView). The selection must obey the same bound: a row past the
 // cap is invisible, yet Enter still extracted it. Shared by ZipFocusSel /
@@ -3435,6 +3619,8 @@ static void UnmapFileRange(TVMappedView* pV);
 struct LoadJob
 {
     WCHAR  szPath[MAX_PATH] = {};               // file to load (bStdin uses stdin instead)
+    int    iDocOrd = 0;                         // 13.48: 1-based position of szPath among its folder's FILES (0 = none; worker-computed)
+    int    cDocOrd = 0;                         // 13.48: file count of that folder (valid when iDocOrd > 0)
     bool   bStdin = false;                      // load from the stdin pipe (startup, no UI cost)
     HWND   hWnd = nullptr;                      // window that receives WM_APP_LOADDONE
     BYTE* pBytes = nullptr;                    // raw bytes read (ownership passes to the UI)
@@ -3463,8 +3649,10 @@ struct LoadJob
     bool   bReadError = false;                  // ReadFile failed midway (partial content shown)
     bool   bStreamTruncated = false;            // stdin stream longer than the view cap
     bool   bOOM = false;                        // out of memory while reading or decoding
+    bool   bNav = false;                        // 13.50: requested by the sibling walk (Space/Bksp) — errors go to the status bar, not a modal box
     bool   bImgNoCodec = false;                 // 13.45: no WIC codec for this image container (hex fallback explains why)
     bool   bImgVideo = false;                   // 13.46: the image attempt was a video thumbnail
+    bool   bImgAlpha = false;                   // 13.49: flatten answer, computed where the pixels were made (the worker)
     ULONGLONG qwImgDurHns = 0;                  // 13.46: video duration (100 ns) for the status bar
     ULONGLONG qwBase = 0;                       // file offset of the first byte to read (paged view)
     bool   bKeepView = false;                   // page navigation: keep the view on screen (no re-detection)
@@ -3496,9 +3684,11 @@ struct LoadJob
     // up to the whole page of address space for the process lifetime.
     TVMappedView mvPending = {};
 
-    // 13.00: worker-side WIC decode for VIEW_IMAGE (into a DIB section the UI adopts).
+    // 13.00: worker-side decode for VIEW_IMAGE (into a DIB section the UI adopts).
+    // 13.49: pImgBits is gone — the DIB section owns its pixels and the only
+    // reader (the UI-thread alpha flatten) moved into ImageDecodeAny, so the
+    // field was write-only.
     HBITMAP hImgDib = nullptr;
-    void*  pImgBits = nullptr;          // pixels of hImgDib
     int    imgCx = 0;
     int    imgCy = 0;
     int    imgBpp = 0;
@@ -3558,10 +3748,19 @@ INT_PTR CALLBACK About(HWND, UINT, WPARAM, LPARAM);
 void ShowCommandLineHelp(void);
 void ShowShortcutsHelp(void);                   // 13.19: Help > Shortcuts...
 void LoadFile(const WCHAR* pacFilename);
+static void UpdateTitleForDoc(void);           // 13.47: the one title composer (defined at the tab layer; ResetViewer uses it)
 static void SynApplyFromPath(const WCHAR* pszPath);  // syntax from file extension
+// 13.50: the load being requested comes from the sequential sibling walk
+// (Space / Backspace through a folder). Set by ViewSiblingFile right before
+// LoadFile, consumed by BeginLoadJob into the job's bNav. A failing file in
+// the walk reports on the STATUS BAR instead of a modal box: the held-key
+// auto-repeat that drives the walk dismissed the box before it could be
+// seen, leaving only the system "ding" — field report: "holding Space
+// through a folder of images makes a sound from time to time".
+static bool g_bNavLoad = false;
 LoadJob* BeginLoadJob(bool bStdin);            // shared setup of both load paths
 void LoadStdin(void);                          // stdin path (startup); 3.02: async like the file loads
-void StartAsyncLoad(const WCHAR* pacFilename);  // file path: worker thread + WM_APP_LOADDONE
+void StartAsyncLoad(const WCHAR* pacFilename, bool bNav = false);  // file path: worker thread + WM_APP_LOADDONE
 unsigned __stdcall LoadThreadProc(void* pParameter);
 void RunLoadJob(LoadJob* pJob);                 // open+read+detect+decode; no UI calls from here
 void ApplyLoadResult(LoadJob* pJob);            // UI thread: adopt results, update controls, free
@@ -3941,7 +4140,9 @@ static const WCHAR* ImageFormatFromGuid(const GUID& g)
 }
 
 // Shared WIC open → format converter to 32bpp BGRA. Caller releases all outs.
-// Optional pszFmt/cchFmt receives a short container label (magic, refined by WIC).
+// Optional pszFmt receives the label the DECODER reports (13.52: the caller
+// — ImageDecodeAny — already wrote the magic guess, so the redundant initial
+// write of the same value is gone; the GUID refinement below stays).
 static bool ImageOpenConverter(const BYTE* p, DWORD cb,
     IWICImagingFactory** ppFactory, IWICStream** ppStream,
     IWICBitmapDecoder** ppDecoder, IWICBitmapFrameDecode** ppFrame,
@@ -3953,8 +4154,6 @@ static bool ImageOpenConverter(const BYTE* p, DWORD cb,
     *pW = *pH = 0;
     if (pBpp) *pBpp = 32;
     if (pHrOpen) *pHrOpen = S_OK;
-    if (pszFmt && cchFmt > 0)
-        lstrcpynW(pszFmt, ImageGuessFormat(p, cb), cchFmt);
     if (p == nullptr || cb == 0) return false;
     if (!ImageFactoryCreate(ppFactory)) return false;
 
@@ -4026,11 +4225,9 @@ static void ImageBindSrcDc(void)
         g_imgHdcSrcOld = SelectObject(g_imgHdcSrc, g_img.hbm);
         return;
     }
-    // DC lives on: just select the new DIB (deselect was done in ImageFreeDib).
-    if (g_imgHdcSrcOld == nullptr)
-        g_imgHdcSrcOld = SelectObject(g_imgHdcSrc, g_img.hbm);
-    else
-        SelectObject(g_imgHdcSrc, g_img.hbm);
+    // DC lives on: just select the new DIB (deselect was done in ImageFreeDib,
+    // which also nulled the old handle — this is the only rebind path).
+    g_imgHdcSrcOld = SelectObject(g_imgHdcSrc, g_img.hbm);
 }
 
 // 13.41: the one exact-over blend (the SSE2 tail, the NEON tail and the
@@ -4183,10 +4380,12 @@ static bool ImageFlattenAlpha(void* pBits, size_t cPx)
 }
 
 // Activate a ready DIB as the current image (does not Fit/present — callers do).
-// Caller must have ImageFreeDib()'d any previous image. pBits = the DIB section's pixels.
-static void ImageSetActive(HBITMAP hbm, void* pBits, int cx, int cy, int bppSrc)
+// Caller must have ImageFreeDib()'d any previous image. 13.49: bAlpha arrives
+// precomputed — the alpha flatten ran where the pixels were produced (the load
+// worker for the load path), no longer a second full pass on the UI thread.
+static void ImageSetActive(HBITMAP hbm, int cx, int cy, int bppSrc, bool bAlpha)
 {
-    g_img.bAlpha = ImageFlattenAlpha(pBits, (size_t)cx * (size_t)cy);
+    g_img.bAlpha = bAlpha;
     g_img.hbm = hbm;
     g_img.cx = cx;
     g_img.cy = cy;
@@ -4250,11 +4449,12 @@ static HBITMAP ImageCreateDib32(int cx, int cy, void** ppBits)
 
 // WIC decodes straight into a new top-down 32bpp DIB section (no intermediate copy).
 // Safe on any thread; the caller owns the returned bitmap.
-static HBITMAP ImageDecodeDib(const BYTE* p, DWORD cb, void** ppBits,
+// 13.52: no ppBits out-parameter — the DIB section owns its pixels and the
+// flatten asks the DIB itself (GetObject / DIBSECTION in ImageDecodeAny).
+static HBITMAP ImageDecodeDib(const BYTE* p, DWORD cb,
     int* pCx, int* pCy, int* pBpp, WCHAR* pszFmt, int cchFmt,
     HRESULT* pHrOpen = nullptr)
 {
-    *ppBits = nullptr;
     *pCx = *pCy = *pBpp = 0;
     IWICImagingFactory* fac = nullptr;
     IWICStream* stream = nullptr;
@@ -4273,7 +4473,6 @@ static HBITMAP ImageDecodeDib(const BYTE* p, DWORD cb, void** ppBits,
             const UINT stride = w * 4;
             if (SUCCEEDED(conv->CopyPixels(nullptr, stride, stride * h, (BYTE*)bits)))
             {
-                *ppBits = bits;
                 *pCx = (int)w;
                 *pCy = (int)h;
                 *pBpp = bpp;
@@ -4298,144 +4497,165 @@ static HBITMAP ImageDecodeDib(const BYTE* p, DWORD cb, void** ppBits,
 // mfreadwrite.dll and a static import would stop the process cold.
 // Safe on the worker thread (COM MTA is initialised by the caller).
 // --------------------------------------------------------------------------------------------
-static HBITMAP VideoThumbMf(const BYTE* p, DWORD cb, LPCWSTR pszPath,
-    ULONGLONG* pqwDurHns, void** ppBits, int* pCx, int* pCy, int* pBpp)
+// 13.52: mfplat / mfreadwrite load ONCE for the process and MFStartup runs
+// once — the per-video LoadLibrary pair + MFStartup/MFShutdown added 10-40 ms
+// to every video flip, and a Space-walk through a folder with videos paid it
+// per hop. Loads are strictly serial (the load worker, View > Image and the
+// theme re-flatten never overlap), so the plain statics need no lock.
+// MFShutdown is deliberately not paired at exit: process teardown releases
+// everything, exactly like Explorer, which keeps MF started for its life.
+typedef HRESULT (WINAPI *PFN_MFStartup)(ULONG, DWORD);
+typedef HRESULT (WINAPI *PFN_MFCreateSourceReaderFromURL)(LPCWSTR, IMFAttributes*, IMFSourceReader**);
+typedef HRESULT (WINAPI *PFN_MFCreateSourceReaderFromByteStream)(IUnknown*, IMFAttributes*, IMFSourceReader**);
+typedef HRESULT (WINAPI *PFN_MFCreateMFByteStreamOnStream)(IStream*, IMFByteStream**);
+static HMODULE s_hMfPlat = nullptr;       // mfplat.dll (kept for the process)
+static HMODULE s_hMfRw = nullptr;         // mfreadwrite.dll
+static bool s_bMfTried = false;            // one load attempt, succeeded or not
+static PFN_MFStartup s_pMfStart = nullptr;
+static PFN_MFCreateSourceReaderFromURL s_pMfFromUrl = nullptr;
+static PFN_MFCreateSourceReaderFromByteStream s_pMfFromBs = nullptr;
+static PFN_MFCreateMFByteStreamOnStream s_pMfBsOnStream = nullptr;
+
+// First call loads the DLLs and starts Media Foundation; later calls are one
+// pointer test. false = this machine has no usable MF (the caller falls back
+// to the shell thumbnail factory).
+static bool MfReady(void)
 {
-    *ppBits = nullptr;
+    if (s_bMfTried)
+        return (s_pMfStart != nullptr);
+    s_bMfTried = true;
+    s_hMfPlat = LoadLibraryW(L"mfplat.dll");
+    s_hMfRw = (s_hMfPlat != nullptr) ? LoadLibraryW(L"mfreadwrite.dll") : nullptr;
+    if (s_hMfPlat != nullptr && s_hMfRw != nullptr)
+    {
+        s_pMfStart = (PFN_MFStartup)(void*)GetProcAddress(s_hMfPlat, "MFStartup");
+        s_pMfBsOnStream = (PFN_MFCreateMFByteStreamOnStream)(void*)GetProcAddress(s_hMfPlat, "MFCreateMFByteStreamOnStream");
+        s_pMfFromUrl = (PFN_MFCreateSourceReaderFromURL)(void*)GetProcAddress(s_hMfRw, "MFCreateSourceReaderFromURL");
+        s_pMfFromBs = (PFN_MFCreateSourceReaderFromByteStream)(void*)GetProcAddress(s_hMfRw, "MFCreateSourceReaderFromByteStream");
+        if (s_pMfStart != nullptr && s_pMfBsOnStream != nullptr && s_pMfFromUrl != nullptr && s_pMfFromBs != nullptr)
+        {
+            if (SUCCEEDED(s_pMfStart(MF_VERSION, MFSTARTUP_NOSOCKET)))
+                return true;
+            s_pMfStart = nullptr;         // started nowhere: the shell layer takes over
+        }
+    }
+    return false;
+}
+
+static HBITMAP VideoThumbMf(const BYTE* p, DWORD cb, LPCWSTR pszPath,
+    ULONGLONG* pqwDurHns, int* pCx, int* pCy, int* pBpp)
+{
     *pCx = *pCy = *pBpp = 0;
     HBITMAP hbm = nullptr;
 
-    HMODULE hMfPlat = LoadLibraryW(L"mfplat.dll");
-    HMODULE hMfRw = (hMfPlat != nullptr) ? LoadLibraryW(L"mfreadwrite.dll") : nullptr;
-    if (hMfPlat != nullptr && hMfRw != nullptr)
+    if (MfReady())
     {
-        typedef HRESULT (WINAPI *PFN_MFStartup)(ULONG, DWORD);
-        typedef HRESULT (WINAPI *PFN_MFShutdown)(void);
-        typedef HRESULT (WINAPI *PFN_MFCreateSourceReaderFromURL)(LPCWSTR, IMFAttributes*, IMFSourceReader**);
-        typedef HRESULT (WINAPI *PFN_MFCreateSourceReaderFromByteStream)(IUnknown*, IMFAttributes*, IMFSourceReader**);
-        typedef HRESULT (WINAPI *PFN_MFCreateMFByteStreamOnStream)(IStream*, IMFByteStream**);
-        const PFN_MFStartup pStart = (PFN_MFStartup)(void*)GetProcAddress(hMfPlat, "MFStartup");
-        const PFN_MFShutdown pShut = (PFN_MFShutdown)(void*)GetProcAddress(hMfPlat, "MFShutdown");
-        const PFN_MFCreateMFByteStreamOnStream pBsOnStream =
-            (PFN_MFCreateMFByteStreamOnStream)(void*)GetProcAddress(hMfPlat, "MFCreateMFByteStreamOnStream");
-        const PFN_MFCreateSourceReaderFromURL pFromUrl =
-            (PFN_MFCreateSourceReaderFromURL)(void*)GetProcAddress(hMfRw, "MFCreateSourceReaderFromURL");
-        const PFN_MFCreateSourceReaderFromByteStream pFromBs =
-            (PFN_MFCreateSourceReaderFromByteStream)(void*)GetProcAddress(hMfRw, "MFCreateSourceReaderFromByteStream");
-        if (pStart != nullptr && pShut != nullptr && pFromUrl != nullptr && pFromBs != nullptr
-            && SUCCEEDED(pStart(MF_VERSION, MFSTARTUP_NOSOCKET)))
+        IMFSourceReader* reader = nullptr;
+        // URL first (the decoder reads the file directly); memory covers
+        // stdin / zip members and paths that do not resolve.
+        if (pszPath != nullptr && pszPath[0] != L'\0')
+            s_pMfFromUrl(pszPath, nullptr, &reader);
+        if (reader == nullptr)
         {
-            IMFSourceReader* reader = nullptr;
-            // URL first (the decoder reads the file directly); memory covers
-            // stdin / zip members and paths that do not resolve.
-            if (pszPath != nullptr && pszPath[0] != L'\0')
-                pFromUrl(pszPath, nullptr, &reader);
-            if (reader == nullptr && pBsOnStream != nullptr)
+            IStream* pstm = SHCreateMemStream(p, cb);
+            if (pstm != nullptr)
             {
-                IStream* pstm = SHCreateMemStream(p, cb);
-                if (pstm != nullptr)
+                IMFByteStream* pby = nullptr;
+                if (SUCCEEDED(s_pMfBsOnStream(pstm, &pby)) && pby != nullptr)
                 {
-                    IMFByteStream* pby = nullptr;
-                    if (SUCCEEDED(pBsOnStream(pstm, &pby)) && pby != nullptr)
-                    {
-                        pFromBs(pby, nullptr, &reader);
-                        pby->Release();
-                    }
-                    pstm->Release();
+                    s_pMfFromBs(pby, nullptr, &reader);
+                    pby->Release();
                 }
+                pstm->Release();
             }
-            if (reader != nullptr)
+        }
+        if (reader != nullptr)
+        {
+            reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
+            // No video stream (audio-only containers) fails here cleanly.
+            if (SUCCEEDED(reader->SetStreamSelection(MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE)))
             {
-                reader->SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS, FALSE);
-                // No video stream (audio-only containers) fails here cleanly.
-                if (SUCCEEDED(reader->SetStreamSelection(MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE)))
+                PROPVARIANT var = {};
+                if (pqwDurHns != nullptr && SUCCEEDED(reader->GetPresentationAttribute(
+                        MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &var)))
                 {
-                    PROPVARIANT var = {};
-                    if (pqwDurHns != nullptr && SUCCEEDED(reader->GetPresentationAttribute(
-                            MF_SOURCE_READER_MEDIASOURCE, MF_PD_DURATION, &var)))
+                    if (var.vt == VT_UI8)
+                        *pqwDurHns = var.uhVal.QuadPart;
+                    PropVariantClear(&var);
+                }
+                IMFMediaType* pmt = nullptr;
+                if (SUCCEEDED(reader->GetCurrentMediaType(
+                        MF_SOURCE_READER_FIRST_VIDEO_STREAM, &pmt)) && pmt != nullptr)
+                {
+                    pmt->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
+                    // Only read when the reader accepted RGB32 — otherwise
+                    // the sample bytes would be YUV misread as BGRA.
+                    const bool bRgb = SUCCEEDED(reader->SetCurrentMediaType(
+                        MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, pmt));
+                    pmt->Release();
+                    pmt = nullptr;
+                    if (bRgb)
                     {
-                        if (var.vt == VT_UI8)
-                            *pqwDurHns = var.uhVal.QuadPart;
-                        PropVariantClear(&var);
-                    }
-                    IMFMediaType* pmt = nullptr;
-                    if (SUCCEEDED(reader->GetCurrentMediaType(
-                            MF_SOURCE_READER_FIRST_VIDEO_STREAM, &pmt)) && pmt != nullptr)
-                    {
-                        pmt->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32);
-                        // Only read when the reader accepted RGB32 — otherwise
-                        // the sample bytes would be YUV misread as BGRA.
-                        const bool bRgb = SUCCEEDED(reader->SetCurrentMediaType(
-                            MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, pmt));
-                        pmt->Release();
-                        pmt = nullptr;
-                        if (bRgb)
+                        IMFSample* psample = nullptr;
+                        DWORD dwFlags = 0;
+                        if (SUCCEEDED(reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0,
+                                nullptr, &dwFlags, nullptr, &psample)) && psample != nullptr
+                            && (dwFlags & MF_SOURCE_READERF_ENDOFSTREAM) == 0)
                         {
-                            IMFSample* psample = nullptr;
-                            DWORD dwFlags = 0;
-                            if (SUCCEEDED(reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0,
-                                    nullptr, &dwFlags, nullptr, &psample)) && psample != nullptr
-                                && (dwFlags & MF_SOURCE_READERF_ENDOFSTREAM) == 0)
+                            IMFMediaType* pmtOut = nullptr;
+                            UINT32 w = 0, h = 0;
+                            if (SUCCEEDED(reader->GetCurrentMediaType(
+                                    MF_SOURCE_READER_FIRST_VIDEO_STREAM, &pmtOut)) && pmtOut != nullptr)
                             {
-                                IMFMediaType* pmtOut = nullptr;
-                                UINT32 w = 0, h = 0;
-                                if (SUCCEEDED(reader->GetCurrentMediaType(
-                                        MF_SOURCE_READER_FIRST_VIDEO_STREAM, &pmtOut)) && pmtOut != nullptr)
+                                MFGetAttributeSize(pmtOut, MF_MT_FRAME_SIZE, &w, &h);
+                                // RGB32 default stride; negative = bottom-up rows.
+                                const LONG lStride = (LONG)MFGetAttributeUINT32(pmtOut, MF_MT_DEFAULT_STRIDE, w * 4);
+                                pmtOut->Release();
+                                pmtOut = nullptr;
+                                IMFMediaBuffer* pbuf = nullptr;
+                                if (w > 0 && h > 0 && (ULONGLONG)w * (ULONGLONG)h <= (ULONGLONG)kImgMaxPixels
+                                    && SUCCEEDED(psample->ConvertToContiguousBuffer(&pbuf)) && pbuf != nullptr)
                                 {
-                                    MFGetAttributeSize(pmtOut, MF_MT_FRAME_SIZE, &w, &h);
-                                    // RGB32 default stride; negative = bottom-up rows.
-                                    const LONG lStride = (LONG)MFGetAttributeUINT32(pmtOut, MF_MT_DEFAULT_STRIDE, w * 4);
-                                    pmtOut->Release();
-                                    pmtOut = nullptr;
-                                    IMFMediaBuffer* pbuf = nullptr;
-                                    if (w > 0 && h > 0 && (ULONGLONG)w * (ULONGLONG)h <= (ULONGLONG)kImgMaxPixels
-                                        && SUCCEEDED(psample->ConvertToContiguousBuffer(&pbuf)) && pbuf != nullptr)
+                                    BYTE* psrc = nullptr;
+                                    DWORD cbsrc = 0;
+                                    if (SUCCEEDED(pbuf->Lock(&psrc, nullptr, &cbsrc)) && psrc != nullptr)
                                     {
-                                        BYTE* psrc = nullptr;
-                                        DWORD cbsrc = 0;
-                                        if (SUCCEEDED(pbuf->Lock(&psrc, nullptr, &cbsrc)) && psrc != nullptr)
+                                        const DWORD cbRow = w * 4;
+                                        const bool bBottomUp = (lStride < 0);
+                                        const DWORD cbStrideAbs = (DWORD)(bBottomUp ? -(LONG)lStride
+                                            : (lStride >= (LONG)cbRow ? lStride : (LONG)cbRow));
+                                        if ((ULONGLONG)cbStrideAbs * h <= (ULONGLONG)cbsrc)
                                         {
-                                            const DWORD cbRow = w * 4;
-                                            const bool bBottomUp = (lStride < 0);
-                                            const DWORD cbStrideAbs = (DWORD)(bBottomUp ? -(LONG)lStride
-                                                : (lStride >= (LONG)cbRow ? lStride : (LONG)cbRow));
-                                            if ((ULONGLONG)cbStrideAbs * h <= (ULONGLONG)cbsrc)
+                                            void* bits = nullptr;
+                                            HBITMAP hbmF = ImageCreateDib32((int)w, (int)h, &bits);
+                                            if (hbmF != nullptr && bits != nullptr)
                                             {
-                                                void* bits = nullptr;
-                                                HBITMAP hbmF = ImageCreateDib32((int)w, (int)h, &bits);
-                                                if (hbmF != nullptr && bits != nullptr)
+                                                for (UINT y = 0; y < h; y++)
                                                 {
-                                                    for (UINT y = 0; y < h; y++)
-                                                    {
-                                                        const BYTE* row = psrc + (size_t)cbStrideAbs
-                                                            * (bBottomUp ? (h - 1 - y) : y);
-                                                        memcpy((BYTE*)bits + (size_t)cbRow * y, row, cbRow);
-                                                    }
-                                                    hbm = hbmF;
-                                                    *ppBits = bits;
-                                                    *pCx = (int)w;
-                                                    *pCy = (int)h;
-                                                    *pBpp = 32;
+                                                    const BYTE* row = psrc + (size_t)cbStrideAbs
+                                                        * (bBottomUp ? (h - 1 - y) : y);
+                                                    memcpy((BYTE*)bits + (size_t)cbRow * y, row, cbRow);
                                                 }
+                                                hbm = hbmF;
+                                                *pCx = (int)w;
+                                                *pCy = (int)h;
+                                                *pBpp = 32;
                                             }
-                                            pbuf->Unlock();
                                         }
-                                        pbuf->Release();
+                                        pbuf->Unlock();
                                     }
+                                    pbuf->Release();
                                 }
                             }
-                            if (psample != nullptr)
-                                psample->Release();
                         }
+                        if (psample != nullptr)
+                            psample->Release();
                     }
                 }
-                reader->Release();
             }
-            pShut();
+            reader->Release();
         }
     }
-    if (hMfRw != nullptr) FreeLibrary(hMfRw);
-    if (hMfPlat != nullptr) FreeLibrary(hMfPlat);
     return hbm;
 }
 
@@ -4446,11 +4666,11 @@ static HBITMAP VideoThumbMf(const BYTE* p, DWORD cb, LPCWSTR pszPath,
 // shell handles works here too — it needs a real file path and may block a
 // moment while the handler runs.
 static HBITMAP VideoThumbDib(const BYTE* p, DWORD cb, LPCWSTR pszPath,
-    ULONGLONG* pqwDurHns, void** ppBits, int* pCx, int* pCy, int* pBpp,
+    ULONGLONG* pqwDurHns, int* pCx, int* pCy, int* pBpp,
     bool* pbNoCodec)
 {
     *pbNoCodec = false;
-    HBITMAP hbm = VideoThumbMf(p, cb, pszPath, pqwDurHns, ppBits, pCx, pCy, pBpp);
+    HBITMAP hbm = VideoThumbMf(p, cb, pszPath, pqwDurHns, pCx, pCy, pBpp);
     if (hbm != nullptr)
         return hbm;
 
@@ -4461,7 +4681,11 @@ static HBITMAP VideoThumbDib(const BYTE* p, DWORD cb, LPCWSTR pszPath,
             && pfct != nullptr)
         {
             HBITMAP hbmTh = nullptr;
-            const SIZE siz = { 4096, 4096 };
+            // 13.47: ask for the biggest real desktop (4K), not 4096² — the shell
+            // decodes and scales to the REQUESTED size, so the square ask cost
+            // twice the pixels and memory of a 3840x2160 panel and every view
+            // only ever fits it back down.
+            const SIZE siz = { 3840, 2160 };
             if (SUCCEEDED(pfct->GetImage(siz, 0, &hbmTh)) && hbmTh != nullptr)
             {
                 BITMAP bm = {};
@@ -4485,7 +4709,6 @@ static HBITMAP VideoThumbDib(const BYTE* p, DWORD cb, LPCWSTR pszPath,
                             && GetDIBits(hdc, hbmTh, 0, (UINT)bm.bmHeight, bits, &bi, DIB_RGB_COLORS) != 0)
                         {
                             hbm = hbm32;
-                            *ppBits = bits;
                             *pCx = bm.bmWidth;
                             *pCy = bm.bmHeight;
                             *pBpp = 32;
@@ -4515,34 +4738,79 @@ static HBITMAP VideoThumbDib(const BYTE* p, DWORD cb, LPCWSTR pszPath,
             pfct->Release();
         }
     }
-    // Anything that gets here failed at both layers: report it (the caller
-    // falls back to hex and says why on the status bar).
-    *pbNoCodec = true;
+    // "No codec" means the viewer will land in HEX — which is exactly the
+    // case where both layers failed (13.52 fix: this used to be set even
+    // when the shell layer above had just produced a fine thumbnail, and
+    // the status bar flashed "No video codec for this format (shown as
+    // hex)" UNDER the picture it had decoded).
+    *pbNoCodec = (hbm == nullptr);
     return hbm;
 }
 
 // UI thread: replace the shown image with a decoded DIB (takes ownership).
-static void ImageAdoptDib(HBITMAP hbm, void* pBits, int cx, int cy, int bppSrc, const WCHAR* pszFmt,
-    bool bVideo = false, ULONGLONG qwDurHns = 0)
+// 13.49: pBits is gone from the signature — the DIB section owns its pixels;
+// bAlpha rides along from the decode.
+static void ImageAdoptDib(HBITMAP hbm, int cx, int cy, int bppSrc, const WCHAR* pszFmt,
+    bool bVideo = false, ULONGLONG qwDurHns = 0, bool bAlpha = false)
 {
     ImageFreeDib();
-    ImageSetActive(hbm, pBits, cx, cy, bppSrc);
+    ImageSetActive(hbm, cx, cy, bppSrc, bAlpha);
     lstrcpynW(g_img.szFmt, (pszFmt && pszFmt[0]) ? pszFmt : L"Image", (int)_countof(g_img.szFmt));
     g_img.bVideo = bVideo;
     g_img.qwDurHns = qwDurHns;
 }
 
-// Decodes first and swaps afterwards: a failed decode leaves the current image alone.
-static bool ImageLoadFromMemory(const BYTE* p, DWORD cb, HRESULT* pHrOpen = nullptr)
+// 13.49: the ONE decode entry — video-or-image decision, decode, alpha
+// flatten. The load worker, View > Image and the theme re-flatten all come
+// through here: the worker and ImageApply used to carry twin copies of the
+// decision, and the re-flatten could not decode video at all (an
+// alpha-carrying shell thumbnail came back BLANK on a theme change).
+// Returns the ready DIB (caller owns it), geometry, container label, video
+// flag + duration and the flatten answer. nullptr = undecodable
+// (*pbNoCodec explains it for the hex fallback).
+// 13.52: no ppBits out-parameter either — all three callers allocated a
+// pixel pointer nobody read; the flatten gets the pixels from the DIB
+// itself (the DIB section owns them).
+static HBITMAP ImageDecodeAny(const BYTE* p, DWORD cb, LPCWSTR pszPath,
+    int* pCx, int* pCy, int* pBpp,
+    WCHAR* pszFmt, int cchFmt, bool* pbVideo, ULONGLONG* pqwDurHns,
+    bool* pbAlpha, bool* pbNoCodec)
 {
-    void* bits = nullptr;
-    int cx = 0, cy = 0, bpp = 0;
-    WCHAR szFmt[12] = {};
-    HBITMAP hbm = ImageDecodeDib(p, cb, &bits, &cx, &cy, &bpp, szFmt, (int)_countof(szFmt), pHrOpen);
-    if (hbm == nullptr)
-        return false;
-    ImageAdoptDib(hbm, bits, cx, cy, bpp, szFmt);
-    return true;
+    *pCx = *pCy = 0;
+    *pBpp = 32;
+    if (pbVideo) *pbVideo = false;
+    if (pqwDurHns) *pqwDurHns = 0;
+    if (pbAlpha) *pbAlpha = false;
+    if (pbNoCodec) *pbNoCodec = false;
+    const WCHAR* pszFmt0 = ImageGuessFormat(p, cb);
+    if (pszFmt && cchFmt > 0)
+        lstrcpynW(pszFmt, pszFmt0, cchFmt);
+    HBITMAP hbm = nullptr;
+    if (ImageFmtIsVideo(pszFmt0))
+    {
+        hbm = VideoThumbDib(p, cb, pszPath, pqwDurHns, pCx, pCy, pBpp, pbNoCodec);
+        if (hbm != nullptr && pbVideo != nullptr)
+            *pbVideo = true;
+    }
+    else
+    {
+        HRESULT hrOpen = S_OK;
+        hbm = ImageDecodeDib(p, cb, pCx, pCy, pBpp, pszFmt, cchFmt, &hrOpen);
+        if (hbm == nullptr && pbNoCodec != nullptr)
+            *pbNoCodec = (hrOpen == WINCODEC_ERR_COMPONENTNOTFOUND);
+    }
+    if (hbm != nullptr && *pCx > 0 && *pCy > 0 && pbAlpha != nullptr)
+    {
+        // Flatten here, next to the decode — for the load path this runs on
+        // the worker, off the UI thread (up to 256 MB of pixels at the cap).
+        // The pixels come straight from the DIB section (13.52).
+        DIBSECTION ds = {};
+        if (GetObject(hbm, sizeof(ds), &ds) == (int)sizeof(ds) && ds.dsBm.bmBits != nullptr)
+        {
+            *pbAlpha = ImageFlattenAlpha(ds.dsBm.bmBits, (size_t)(*pCx) * (size_t)(*pCy));
+        }
+    }
+    return hbm;
 }
 
 // Scaled on-screen size of the DIB at the current zoom (rounded).
@@ -4574,7 +4842,11 @@ static void ImageFitToWindow(void)
     double z = (double)cw / (double)g_img.cx;
     const double zy = (double)ch / (double)g_img.cy;
     if (zy < z) z = zy;
-    if (z > 1.0) z = 1.0;
+    // 13.47: fit both ways — shrink OR enlarge to the most that keeps the
+    // aspect ratio. 16x is the sane upscale ceiling (fitting a 16x16 icon
+    // onto a 4K desktop would ask ~250x of pure blur); the wheel/keyboard
+    // ceiling in ImageZoomAt (32x) stays above it for manual zooming.
+    if (z > 16.0) z = 16.0;
     if (z < 0.01) z = 0.01;
     g_img.zoom = z;
     int dw = 0, dh = 0;
@@ -4748,32 +5020,17 @@ static bool ImageApply(bool* pbNoCodec = nullptr)
         return false;
     }
     HCURSOR hcurOld = SetCursor(LoadCursor(nullptr, IDC_WAIT));
-    bool ok = false;
-    bool bNoCodec = false;
-    const WCHAR* pszFmt0 = ImageGuessFormat(pFileBytes, cbFile);
-    if (ImageFmtIsVideo(pszFmt0))
-    {
-        // 13.46: View > Image on a video — the same thumbnail as at load time
-        // (MF first frame, Explorer shell factory as fallback).
-        ULONGLONG qwDur = 0;
-        void* bits = nullptr;
-        int cx = 0, cy = 0, bpp = 32;
-        HBITMAP hbm = VideoThumbDib(pFileBytes, cbFile, g_szCurrentFile,
-            &qwDur, &bits, &cx, &cy, &bpp, &bNoCodec);
-        if (hbm != nullptr)
-        {
-            ImageAdoptDib(hbm, bits, cx, cy, bpp, pszFmt0, true, qwDur);
-            ok = true;
-        }
-    }
-    else
-    {
-        HRESULT hrOpen = S_OK;
-        ok = ImageLoadFromMemory(pFileBytes, cbFile, &hrOpen);
-        bNoCodec = (hrOpen == WINCODEC_ERR_COMPONENTNOTFOUND);
-    }
+    int cx = 0, cy = 0, bpp = 32;
+    WCHAR szFmt[12] = {};
+    bool bVideo = false, bAlpha = false, bNoCodec = false;
+    ULONGLONG qwDur = 0;
+    // 13.49: the shared decode — video first frame or WIC image, flatten
+    // included (was a hand-maintained twin of the load worker's block).
+    HBITMAP hbm = ImageDecodeAny(pFileBytes, cbFile, g_szCurrentFile,
+        &cx, &cy, &bpp, szFmt, (int)_countof(szFmt),
+        &bVideo, &qwDur, &bAlpha, &bNoCodec);
     SetCursor(hcurOld);
-    if (!ok)
+    if (hbm == nullptr)
     {
         // 13.45/13.46: a caller that falls back to hex can at least say WHY.
         if (pbNoCodec)
@@ -4781,6 +5038,7 @@ static bool ImageApply(bool* pbNoCodec = nullptr)
         ImageFree();
         return false;
     }
+    ImageAdoptDib(hbm, cx, cy, bpp, szFmt, bVideo, qwDur, bAlpha);
     ImagePresent();
     return true;
 }
@@ -4793,8 +5051,20 @@ static void ImageReflatten(void)
         return;
     const double zoom = g_img.zoom;
     const int panX = g_img.panX, panY = g_img.panY;
-    if (!ImageLoadFromMemory(pFileBytes, cbFile))
-        return;                                     // OOM on the second decode: the image is gone, the caller repaints blank
+    // 13.49: the shared decode. A video thumbnail now re-decodes through the
+    // video pipeline (MF / shell) instead of the WIC-only path, which cannot
+    // open the container: an alpha-carrying shell thumb used to come back
+    // BLANK here, with the video flag and duration lost with it.
+    int cx = 0, cy = 0, bpp = 32;
+    WCHAR szFmt[12] = {};
+    bool bVideo = false, bAlpha = false;
+    ULONGLONG qwDur = 0;
+    HBITMAP hbm = ImageDecodeAny(pFileBytes, cbFile, g_szCurrentFile,
+        &cx, &cy, &bpp, szFmt, (int)_countof(szFmt),
+        &bVideo, &qwDur, &bAlpha, nullptr);
+    if (hbm == nullptr)
+        return;                                     // OOM / decoder gone: the caller repaints blank
+    ImageAdoptDib(hbm, cx, cy, bpp, szFmt, bVideo, qwDur, bAlpha);
     g_img.zoom = zoom;
     g_img.panX = panX;
     g_img.panY = panY;
@@ -12453,6 +12723,8 @@ void ResetViewer(void)
     g_cbFileTotal = 0;
     g_qwBase = 0;
     g_szCurrentFile[0] = L'\0';
+    g_iDocOrd = 0;               // 13.47: the new doc is not the one the list served
+    g_cDocOrd = 0;
     g_qwPendingGoto = (ULONGLONG)-1;
     ClearBookmarks();            // page-relative line bookmarks die with their page
     iView = VIEW_ANSI;
@@ -12461,7 +12733,7 @@ void ResetViewer(void)
     LayoutEdit();                   // a hex offset column may have been active: back to x = 0
     if (hWndMain != nullptr)
     {
-        SetWindowTextW(hWndMain, szTitle);
+        UpdateTitleForDoc();     // 13.47: the bare title through the one composer
     }
     UpdateStatusBar();
     WatchResetBaseline();        // 6.22: nothing on screen to watch
@@ -12508,6 +12780,8 @@ struct TabDoc
     UINT uAnsiCP;
     int iSyntaxLang;
     WCHAR szFile[MAX_PATH];
+    int iDocOrd;                        // 13.48: title ordinal rides the tab swap
+    int cDocOrd;
     bool bStdinDoc;                      // 11.00: identity flags (g_szCurrentFile stays empty for these)
     bool bClipDoc;
     FILETIME ftWatch;
@@ -12636,6 +12910,8 @@ static void TabSaveLive(TabDoc& t)
     t.uAnsiCP = g_uAnsiCP;      g_uAnsiCP = CP_ACP;
     t.iSyntaxLang = g_iSyntaxLang;  g_iSyntaxLang = 0;
     lstrcpynW(t.szFile, g_szCurrentFile, MAX_PATH);  g_szCurrentFile[0] = L'\0';
+    t.iDocOrd = g_iDocOrd;              g_iDocOrd = 0;    // 13.48: the ordinal belongs to the doc, not the slot
+    t.cDocOrd = g_cDocOrd;              g_cDocOrd = 0;
     t.bStdinDoc = g_bStdinDoc;  g_bStdinDoc = false;
     t.bClipDoc = g_bClipDoc;    g_bClipDoc = false;
     t.ftWatch = g_ftWatch;      g_ftWatch = {};
@@ -12713,6 +12989,8 @@ static void TabRestoreLive(TabDoc& t)
     g_uAnsiCP = t.uAnsiCP;          t.uAnsiCP = CP_ACP;
     g_iSyntaxLang = t.iSyntaxLang;  t.iSyntaxLang = 0;
     lstrcpynW(g_szCurrentFile, t.szFile, MAX_PATH);     t.szFile[0] = L'\0';
+    g_iDocOrd = t.iDocOrd;              t.iDocOrd = 0;    // 13.48
+    g_cDocOrd = t.cDocOrd;              t.cDocOrd = 0;
     g_bStdinDoc = t.bStdinDoc;          t.bStdinDoc = false;
     g_bClipDoc = t.bClipDoc;            t.bClipDoc = false;
     g_ftWatch = t.ftWatch;          t.ftWatch = {};
@@ -12831,8 +13109,30 @@ static void UpdateTitleForDoc(void)
     }
     else if (g_bZipMode)
     {
+        // 13.48: the member's live position among the archive's FILE members
+        // (dir entries never count; the Space/Bksp walk skips them too). One
+        // pass per title write — title writes happen per document swap.
         if (g_szCurrentFile[0] != L'\0')
-            wnsprintfW(szFull, (int)_countof(szFull), L"4More \x2014 %s", g_szCurrentFile);
+        {
+            unsigned iOrd = 0, nFiles = 0;
+            if (g_pZip != nullptr)
+            {
+                const unsigned nAll = ZipCount(g_pZip);
+                for (unsigned k = 0; k < nAll; k++)
+                {
+                    if (!ZipEntryIsDir(g_pZip, k))
+                    {
+                        nFiles++;
+                        if ((unsigned)g_iZipSel >= k)
+                            iOrd = nFiles;
+                    }
+                }
+            }
+            if (nFiles > 0 && iOrd > 0)
+                wnsprintfW(szFull, (int)_countof(szFull), L"4More \x2014 %s (%u / %u files)", g_szCurrentFile, iOrd, nFiles);
+            else
+                wnsprintfW(szFull, (int)_countof(szFull), L"4More \x2014 %s", g_szCurrentFile);
+        }
         else
             wnsprintfW(szFull, (int)_countof(szFull), L"4More \x2014 ZIP member");
     }
@@ -12846,8 +13146,14 @@ static void UpdateTitleForDoc(void)
     }
     else if (g_szCurrentFile[0] != L'\0')
     {
-        // A real file: the load path's format.
-        wnsprintfW(szFull, (int)_countof(szFull), L"%s - %s", szTitle, g_szCurrentFile);
+        // 13.47: a file opened from the Lister carries its position in that
+        // folder view — "(3 / 186 files)" — snapped at open time because the
+        // sibling walk (which keeps the list live) refreshes it per hop.
+        if (g_cDocOrd > 0 && g_iDocOrd > 0)
+            wnsprintfW(szFull, (int)_countof(szFull), L"%s - %s (%d / %d files)", szTitle, g_szCurrentFile, g_iDocOrd, g_cDocOrd);
+        else
+            // A real file: the load path's format.
+            wnsprintfW(szFull, (int)_countof(szFull), L"%s - %s", szTitle, g_szCurrentFile);
     }
     else
     {
@@ -13832,8 +14138,14 @@ void LoadFile(const WCHAR* pacFilename)
     // ViewSiblingFile(-1) right before the LoadFile of an archive and
     // consumed here — every early return below forgets it, so a stale seed
     // can never steer a LATER zip open to its last member.
+    // 13.50: g_bNavLoad is the same one-shot (sibling-walk Space/Bksp ->
+    // status-bar errors instead of a modal): every early return below —
+    // the archive auto-enter that never creates a load job included —
+    // forgets it, so a later deliberate load keeps its modal reporting.
     const bool bZipEnterBack = g_bZipEnterBackwards;
     g_bZipEnterBackwards = false;
+    const bool bNav = g_bNavLoad;
+    g_bNavLoad = false;
     if (pacFilename == nullptr)
     {
         return;
@@ -13912,7 +14224,7 @@ void LoadFile(const WCHAR* pacFilename)
         EnterZipMode(pacFilename);
         return;
     }
-    StartAsyncLoad(pacFilename);
+    StartAsyncLoad(pacFilename, bNav);
 }
 
 
@@ -13989,13 +14301,14 @@ void LaunchLoadJob(LoadJob* pJob)
 // "hang" seen when dragging files: everything used to run inside WM_DROPFILES
 // on the UI thread, and Windows declares the window "Not responding" after
 // five seconds without message processing.
-void StartAsyncLoad(const WCHAR* pacFilename)
+void StartAsyncLoad(const WCHAR* pacFilename, bool bNav)
 {
     LoadJob* pJob = BeginLoadJob(false);    // clears the old content too
     if (pJob == nullptr)
     {
         return;                         // out of memory: BeginLoadJob already said so
     }
+    pJob->bNav = bNav;                  // 13.50: the sibling walk reports errors on the status bar
     (void)lstrcpynW(pJob->szPath, pacFilename, MAX_PATH);
     LaunchLoadJob(pJob);                    // 6.05: the MRU entry is added when the open SUCCEEDS (ApplyLoadResult)
 }
@@ -14712,6 +15025,197 @@ static void PrefetchRange(const BYTE* p, SIZE_T cb)
     s_pfn(GetCurrentProcess(), 1, &r, 0);
 }
 
+// 13.48: where pszFile sits among the FILES of its folder, name order
+// (lstrcmpiW — the same compare the sibling scan uses). Folders never count,
+// so the pair matches the Lister footer's "N files". Runs on the load WORKER
+// (pure Win32, no globals) so the walk overlaps the file read; 0/0 = no
+// ordinal (stdin / synthetic member path, missing folder, or a leaf that
+// did not survive the scan).
+// 13.52: the walk used to run a full FindFirstFileEx pass on EVERY load —
+// a Space-walk through a large folder paid it per hop for the title's
+// "(3 / 5000 files)". The last folder's file names are now cached and
+// validated by the directory's write time: the next hop in the SAME folder
+// is one linear name compare, no OS enumeration. Loads are strictly serial
+// (one job at a time; the synchronous fallback replaces the worker), so
+// the plain static needs no lock. Folders above 20000 entries are not
+// cached (bounded memory) and answer directly, as before.
+enum { kDocOrdCacheMax = 20000 };
+static struct
+{
+    WCHAR  szDir[MAX_PATH] = {};    // the folder the names below belong to ("" = empty)
+    FILETIME ft = {};               // directory write time when the names were read
+    WCHAR** apNames = nullptr;      // file names in enumeration order (owned)
+    int    cNames = 0;
+} g_docOrd;
+
+// true when the cached folder is still the one asked for and its write time
+// has not moved since the snapshot. A directory's write time changes when an
+// entry is added/removed/renamed, which is exactly when the ordinal could
+// go stale. An mtime the OS cannot answer invalidates the cache.
+static bool DocOrdCacheFresh(const WCHAR* pszDir)
+{
+    if (g_docOrd.szDir[0] == L'\0' || lstrcmpiW(g_docOrd.szDir, pszDir) != 0)
+        return false;
+    WIN32_FILE_ATTRIBUTE_DATA fad = {};
+    if (!GetFileAttributesExW(pszDir, GetFileExInfoStandard, &fad))
+    {
+        g_docOrd.szDir[0] = L'\0';      // cannot validate: stop using it
+        return false;
+    }
+    return (fad.ftLastWriteTime.dwLowDateTime == g_docOrd.ft.dwLowDateTime
+        && fad.ftLastWriteTime.dwHighDateTime == g_docOrd.ft.dwHighDateTime);
+}
+
+// Free a name collection ([0..c) owned, c >= 0).
+static void DocOrdNamesFree(WCHAR** ap, int c)
+{
+    if (ap == nullptr)
+        return;
+    for (int i = 0; i < c; i++)
+        delete[] ap[i];
+    delete[] ap;
+}
+
+static void DocOrdCacheDrop(void)
+{
+    DocOrdNamesFree(g_docOrd.apNames, g_docOrd.cNames);
+    g_docOrd.apNames = nullptr;
+    g_docOrd.cNames = 0;
+    g_docOrd.szDir[0] = L'\0';
+}
+
+static void DocOrdScanPath(const WCHAR* pszFile, int* piOrd, int* pcFiles)
+{
+    *piOrd = 0;
+    *pcFiles = 0;
+    if (pszFile == nullptr || pszFile[0] == L'\0' || lstrlenW(pszFile) >= MAX_PATH)
+        return;
+    if (wcschr(pszFile, L'|') != nullptr)
+        return;                                     // synthetic ZIP-member path
+    WCHAR szDir[MAX_PATH + 4];
+    lstrcpynW(szDir, pszFile, MAX_PATH);
+    const WCHAR* pszLeaf = PathFindFileNameW(szDir);
+    if (pszLeaf == nullptr || pszLeaf == szDir || pszLeaf[0] == L'\0')
+        return;                                     // no leaf (bare drive root)
+    if (wcspbrk(pszLeaf, L"*?") != nullptr)
+        return;                                     // a pattern is not a file
+    WCHAR szLeaf[MAX_PATH];
+    lstrcpynW(szLeaf, pszLeaf, MAX_PATH);
+    if (!PathRemoveFileSpecW(szDir) || szDir[0] == L'\0')
+        return;
+    const DWORD dwDir = GetFileAttributesW(szDir);
+    if (dwDir == INVALID_FILE_ATTRIBUTES || !(dwDir & FILE_ATTRIBUTE_DIRECTORY))
+        return;                                     // also rejects "arc.zip|member"-style pseudo-dirs
+    // Same folder as last time and untouched since -> answer from the cache:
+    // one linear name compare, no OS enumeration (the 13.52 fast path —
+    // every hop of a Space-walk through the folder lands here).
+    if (DocOrdCacheFresh(szDir))
+    {
+        for (int i = 0; i < g_docOrd.cNames; i++)
+        {
+            if (lstrcmpiW(g_docOrd.apNames[i], szLeaf) == 0)
+            {
+                *piOrd = i + 1;
+                *pcFiles = g_docOrd.cNames;
+                return;
+            }
+        }
+        return;                     // not in the snapshot: not a file of this folder
+    }
+    WCHAR szSpec[MAX_PATH + 4];
+    const size_t cch = lstrlenW(szDir);
+    if (cch + 3 >= _countof(szSpec))
+        return;
+    memcpy(szSpec, szDir, (cch + 1) * sizeof(WCHAR));
+    szSpec[cch] = L'\\'; szSpec[cch + 1] = L'*'; szSpec[cch + 2] = L'\0';
+    WIN32_FIND_DATAW fd;
+    HANDLE hFind = FindFirstFileExW(szSpec, (FINDEX_INFO_LEVELS)1, &fd,
+        FindExSearchNameMatch, nullptr, 2);         // 2 = FIND_FIRST_EX_LARGE_FETCH (Vista-safe literal)
+    if (hFind == INVALID_HANDLE_VALUE)
+        return;
+    int cFiles = 0, iOrd = 0;
+    WCHAR** apNames = nullptr;                      // collected while counting (owned on success)
+    int cStored = 0, cCap = 0;
+    bool bCacheable = true;
+    do
+    {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            continue;
+        cFiles++;
+        if (iOrd == 0 && lstrcmpiW(fd.cFileName, szLeaf) == 0)
+            iOrd = cFiles;                          // keep counting for the total
+        if (bCacheable && cFiles <= kDocOrdCacheMax)
+        {
+            bool bOk = true;
+            if (cStored == cCap)                    // grow the pointer array (512 -> ...)
+            {
+                const int cNew = (cCap == 0) ? 512 : cCap * 2;
+                WCHAR** apNew = new (std::nothrow) WCHAR*[cNew];
+                if (apNew != nullptr)
+                {
+                    if (apNames != nullptr)
+                        memcpy(apNew, apNames, (size_t)cCap * sizeof(WCHAR*));
+                    delete[] apNames;
+                    apNames = apNew;
+                    cCap = cNew;
+                }
+                else
+                {
+                    bOk = false;
+                }
+            }
+            const int cchName = bOk ? lstrlenW(fd.cFileName) : 0;
+            WCHAR* pszName = bOk ? new (std::nothrow) WCHAR[cchName + 1] : nullptr;
+            if (pszName == nullptr)
+            {
+                bOk = false;
+            }
+            else
+            {
+                memcpy(pszName, fd.cFileName, (size_t)(cchName + 1) * sizeof(WCHAR));
+                apNames[cStored] = pszName;
+                cStored++;
+            }
+            if (!bOk)                               // OOM: answer this hop, cache nothing
+            {
+                DocOrdNamesFree(apNames, cStored);
+                apNames = nullptr;
+                cStored = cCap = 0;
+                bCacheable = false;
+            }
+        }
+        else if (bCacheable)                        // over the entry cap: no cache, keep counting
+        {
+            DocOrdNamesFree(apNames, cStored);
+            apNames = nullptr;
+            cStored = cCap = 0;
+            bCacheable = false;
+        }
+    } while (FindNextFileW(hFind, &fd));
+    FindClose(hFind);
+    if (iOrd > 0)
+    {
+        *piOrd = iOrd;
+        *pcFiles = cFiles;
+    }
+    if (bCacheable && cFiles > 0)
+    {
+        // Validate with the write time the enumeration just finished under
+        // (a change that happened DURING the walk is caught, not cached).
+        WIN32_FILE_ATTRIBUTE_DATA fad = {};
+        if (GetFileAttributesExW(szDir, GetFileExInfoStandard, &fad))
+        {
+            DocOrdCacheDrop();
+            g_docOrd.apNames = apNames;
+            g_docOrd.cNames = cFiles;
+            g_docOrd.ft = fad.ftLastWriteTime;
+            lstrcpynW(g_docOrd.szDir, szDir, MAX_PATH);
+            return;
+        }
+    }
+    DocOrdNamesFree(apNames, cStored);              // not cached: keep nothing
+}
+
 void RunLoadJob(LoadJob* pJob)
 {
     HANDLE hFile;
@@ -14720,6 +15224,11 @@ void RunLoadJob(LoadJob* pJob)
     // a raw device): those read EOF-driven like stdin instead of silently
     // showing an empty page.
     bool bSized = false;
+
+    // 13.48: the folder ordinal for the title — fresh full-file loads only
+    // (page jobs re-read the same path for nothing; stdin has no folder).
+    if (!pJob->bStdin && pJob->qwBase == 0)
+        DocOrdScanPath(pJob->szPath, &pJob->iDocOrd, &pJob->cDocOrd);
 
     if (pJob->bStdin)
     {
@@ -15198,41 +15707,24 @@ void RunLoadJob(LoadJob* pJob)
     // thread no longer scans tens of millions of characters, it delivers.
     try
     {
-        // 13.00: Image mode — WIC decode on the worker into a DIB section; the UI adopts it.
+        // 13.00: Image mode — decode on the worker into a DIB section; the UI adopts it.
         if (pJob->iDetected == VIEW_IMAGE)
         {
             pJob->pText = nullptr;
             pJob->cchText = 0;
-            // COM for WIC on this worker (UI already inited apartment for the process).
+            // COM for WIC / MF / shell on this worker (UI already inited apartment for the process).
             const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-            const WCHAR* pszFmt0 = ImageGuessFormat(pJob->pBytes, pJob->cbFile);
-            if (ImageFmtIsVideo(pszFmt0))
-            {
-                // 13.46: video thumbnail — MF first frame, Explorer shell
-                // factory as fallback; the duration rides along for the status
-                // bar. Works from the in-memory bytes (stdin / zip members).
-                bool bNoVid = false;
-                lstrcpynW(pJob->imgFmt, pszFmt0, (int)_countof(pJob->imgFmt));
-                pJob->bImgVideo = true;
-                pJob->hImgDib = VideoThumbDib(pJob->pBytes, pJob->cbFile, pJob->szPath,
-                    &pJob->qwImgDurHns, &pJob->pImgBits, &pJob->imgCx, &pJob->imgCy, &pJob->imgBpp, &bNoVid);
-                if (pJob->hImgDib == nullptr)
-                {
-                    pJob->iDetected = VIEW_HEX;     // UI falls back to hex
-                    pJob->bImgNoCodec = bNoVid;
-                }
-            }
-            else
-            {
-                HRESULT hrOpen = S_OK;
-                pJob->hImgDib = ImageDecodeDib(pJob->pBytes, pJob->cbFile, &pJob->pImgBits,
-                    &pJob->imgCx, &pJob->imgCy, &pJob->imgBpp, pJob->imgFmt, (int)_countof(pJob->imgFmt), &hrOpen);
-                if (pJob->hImgDib == nullptr)
-                {
-                    pJob->iDetected = VIEW_HEX;     // UI falls back to hex
-                    pJob->bImgNoCodec = (hrOpen == WINCODEC_ERR_COMPONENTNOTFOUND);
-                }
-            }
+            // 13.49: the shared decode — video first frame or WIC image, the
+            // alpha flatten INCLUDED (it used to be a second full pixel pass
+            // on the UI thread after adopt; now it rides the worker).
+            // A miss flips the job to hex and explains why on the status bar.
+            // (13.52: no pixel pointer comes out — the DIB section owns them.)
+            pJob->hImgDib = ImageDecodeAny(pJob->pBytes, pJob->cbFile, pJob->szPath,
+                &pJob->imgCx, &pJob->imgCy, &pJob->imgBpp,
+                pJob->imgFmt, (int)_countof(pJob->imgFmt), &pJob->bImgVideo,
+                &pJob->qwImgDurHns, &pJob->bImgAlpha, &pJob->bImgNoCodec);
+            if (pJob->hImgDib == nullptr)
+                pJob->iDetected = VIEW_HEX;         // UI falls back to hex
             if (SUCCEEDED(hrCo))               // S_FALSE must be balanced too
                 CoUninitialize();
         }
@@ -15380,6 +15872,14 @@ void ApplyLoadResult(LoadJob* pJob)
     if (!pJob->bStdin && !pJob->bOpenFailed)
     {
         (void)lstrcpynW(g_szCurrentFile, pJob->szPath, MAX_PATH);
+        // 13.48: the folder ordinal — the worker scanned the file's folder.
+        // A Lister-origin open already wrote the exact table-based pair
+        // (mask and display order as shown); that one wins.
+        if (g_cDocOrd == 0)
+        {
+            g_iDocOrd = pJob->iDocOrd;
+            g_cDocOrd = pJob->cDocOrd;
+        }
     }
     // 5.2: the /hex /utf8... switch is consumed in RunLoadJob now, so iView
     // always arrives in pJob->iDetected — the old re-decode branch here (and
@@ -15453,8 +15953,8 @@ void ApplyLoadResult(LoadJob* pJob)
         bool ok = false;
         if (pJob->hImgDib != nullptr)
         {
-            ImageAdoptDib(pJob->hImgDib, pJob->pImgBits, pJob->imgCx, pJob->imgCy, pJob->imgBpp, pJob->imgFmt,
-                pJob->bImgVideo, pJob->qwImgDurHns);
+            ImageAdoptDib(pJob->hImgDib, pJob->imgCx, pJob->imgCy, pJob->imgBpp, pJob->imgFmt,
+                pJob->bImgVideo, pJob->qwImgDurHns, pJob->bImgAlpha);
             pJob->hImgDib = nullptr;        // owned by g_img now
             ok = true;
             ImagePresent();                 // fit + layout + first paint
@@ -15500,9 +16000,7 @@ void ApplyLoadResult(LoadJob* pJob)
         AddRecentEntry(pJob->szPath);
     if (bDeferTitle)
     {
-        WCHAR szFull[MAX_LOADSTRING + MAX_PATH + 8];
-        wnsprintfW(szFull, (int)_countof(szFull), L"%s - %s", szTitle, pJob->bStdin ? L"STDIN" : pJob->szPath);
-        SetWindowTextW(hWndMain, szFull);
+        UpdateTitleForDoc();     // 13.47: the composer (g_szCurrentFile/stdin already adopted above) — carries the Lister/archive ordinal
     }
     TabStripInvalidate();           // 11.00: the active tab's label follows the document
     HideLoadProgress();
@@ -15510,27 +16008,39 @@ void ApplyLoadResult(LoadJob* pJob)
 
     // Errors are reported AFTER the content is in place, so the message
     // never precedes the state it describes.
+    // 13.50: a sibling-walk load (Space / Backspace through the folder)
+    // reports on the STATUS BAR — the held-key auto-repeat that drives the
+    // walk dismissed these boxes before they could be seen, leaving only
+    // the system "ding" and a stalled walk. Deliberate loads (menu, drop,
+    // CLI) keep the modal box.
+    const auto LoadErrNote = [&](LPCWSTR pszText, UINT uIcon)
+    {
+        if (pJob->bNav)
+            StatusFlash(pszText);
+        else
+            AppMsgBox(hWndMain, pszText, szTitle, MB_OK | uIcon);
+    };
     if (pJob->bOpenFailed)
     {
-        AppMsgBox(hWndMain, L"Could not open the file.", szTitle, MB_OK | MB_ICONWARNING);
+        LoadErrNote(L"Could not open the file.", MB_ICONWARNING);
     }
     else if (pJob->bOOM)
     {
-        AppMsgBox(hWndMain, L"Not enough memory to load the file.", szTitle, MB_OK | MB_ICONERROR);
+        LoadErrNote(L"Not enough memory to load the file.", MB_ICONERROR);
     }
     else if (pJob->bReadError)
     {
         // The read failed or stopped short. What was read is still shown
         // (for binary content the hex dump stays useful), but say so.
-        AppMsgBox(hWndMain, L"Could not read the whole file.", szTitle, MB_OK | MB_ICONWARNING);
+        LoadErrNote(L"Could not read the whole file.", MB_ICONWARNING);
     }
     else if (pJob->bStreamTruncated)
     {
-        AppMsgBox(hWndMain, L"The stream is too long; showing its first part.", szTitle, MB_OK | MB_ICONWARNING);
+        LoadErrNote(L"The stream is too long; showing its first part.", MB_ICONWARNING);
     }
     if (!bDelivered)
     {
-        AppMsgBox(hWndMain, L"An unexpected error occurred while showing the file.", szTitle, MB_OK | MB_ICONERROR);
+        LoadErrNote(L"An unexpected error occurred while showing the file.", MB_ICONERROR);
     }
     if (bDelivered)
     {
@@ -19730,10 +20240,12 @@ static COLORREF TvZebraClr(void)
 
 // Text colour of a whole line; *pBand = the row's background: 0 none, 1 the
 // "face" band (header rows and, since 9.11, the Lister's selected entry),
-// 2 the CSV zebra tint (9.11: was a plain bool).
+// 2 the CSV zebra tint (9.11: was a plain bool). pBand may be null — the
+// caller may only want the colour (13.53: TV_PaintDecoRuns used to reserve
+// a local for the answer and never read it).
 static COLORREF TvDecoLineColor(int iLine, COLORREF clrText, int* pBand)
 {
-    *pBand = 0;
+    if (pBand) *pBand = 0;
     if (g_bListerMode)
     {
         // 12.01: ListView owns the listing; TextView only holds a status line.
@@ -19748,10 +20260,8 @@ static COLORREF TvDecoLineColor(int iLine, COLORREF clrText, int* pBand)
 static void TV_PaintDecoRuns(HDC hdc, const WCHAR* pText, int xBase, int y, int iA, int iB,
     COLORREF clrText, int cxClient)
 {
-    int bBand = 0;
-    (void)bBand;                                        // 9.11: the caller paints the band background (TV_PaintChunkText)
     const int iLine = s_iPaintLine;
-    const COLORREF clrLine = TvDecoLineColor(iLine, clrText, &bBand);
+    const COLORREF clrLine = TvDecoLineColor(iLine, clrText, nullptr);   // 13.53: the band answer belongs to TV_PaintChunkText
     const COLORREF clrSep = GutterColor();
 
     // 13.41: the BOLD_* machinery is gone — the Lister listing moved to a
@@ -22182,8 +22692,13 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
     }
     case WM_CHAR:
     {
-        // 13.00: '+' / '-' characters also zoom the image (keyboard layouts
-        // that do not produce VK_ADD / VK_SUBTRACT for the main keys).
+        // 13.00/13.52: '+' / '-' characters zoom the image (keyboard layouts
+        // that do not produce VK_ADD / VK_SUBTRACT for the main keys). This
+        // is the ONE zoom owner: the main loop's TranslateMessage delivers
+        // the key AND its translated char, so the old twin branch in
+        // WM_KEYDOWN zoomed a single press TWICE (1.10 x 1.10 per press).
+        // Auto-repeat still works — every repeated WM_KEYDOWN re-translates
+        // its char.
         if (iView == VIEW_IMAGE && g_img.active && !((GetKeyState(VK_CONTROL) & 0x8000)))
         {
             const WCHAR ch = (WCHAR)wParam;
@@ -22192,6 +22707,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                 RECT rc; GetClientRect(hWnd, &rc);
                 const double f = (ch == L'+' || ch == L'=') ? 1.10 : (1.0 / 1.10);
                 ImageZoomAt(rc.right / 2, rc.bottom / 2, f);
+                ImageMarkInteractive(hWnd);
                 ImageRedraw(hWnd, true);
                 return 0;
             }
@@ -22240,28 +22756,9 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             const bool bShiftK = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             switch (wParam)
             {
-            case VK_ADD:
-            case VK_OEM_PLUS:
-                if (!bCtrlK)
-                {
-                    RECT rc; GetClientRect(hWnd, &rc);
-                    ImageZoomAt(rc.right / 2, rc.bottom / 2, 1.10);
-                    ImageMarkInteractive(hWnd);
-                    ImageRedraw(hWnd, true);
-                    return 0;
-                }
-                break;
-            case VK_SUBTRACT:
-            case VK_OEM_MINUS:
-                if (!bCtrlK)
-                {
-                    RECT rc; GetClientRect(hWnd, &rc);
-                    ImageZoomAt(rc.right / 2, rc.bottom / 2, 1.0 / 1.10);
-                    ImageMarkInteractive(hWnd);
-                    ImageRedraw(hWnd, true);
-                    return 0;
-                }
-                break;
+            // 13.52: '+'/'-' zoom moved to WM_CHAR (see there) — VK_ADD /
+            // VK_OEM_PLUS and their translated chars both reached the old
+            // branch and one press zoomed twice.
             case VK_LEFT:
             case VK_RIGHT:
             case VK_UP:
@@ -28721,9 +29218,7 @@ void ViewClipboardAsFile(void)
     EnsureEditControlType();   // 5.4: only creates the control if it does not exist yet
                                // (5.3 fixed the stale hex dump under "CLIPBOARD":
                                // the type sync had been missing here)
-    WCHAR szFull[MAX_LOADSTRING + 32];
-    wsprintfW(szFull, L"%s - CLIPBOARD", szTitle);
-    SetWindowTextW(hWndMain, szFull);
+    UpdateTitleForDoc();             // 13.47: the composer (g_bClipDoc already set; ordinal cleared by ResetViewer above)
     TabStripInvalidate();           // 11.00
     AddRecentEntry(RECENT_CLIPBOARD);       // MRU: the clipboard counts as a place
     try
@@ -30702,6 +31197,22 @@ static void ListerRescan(void)
     ListerLoadDir(szDir, szSel, &tags, true);
 }
 
+// 13.48: files-only ordinal of a row in the live Lister table — 1-based
+// position among !isDir && !isUp rows up to and including iRow (the ".." row
+// and folders never count, matching the footer's file total g_cListerFiles).
+// The Lister's display order is group -> size/date -> name, so this table
+// answer — not a name-order rescan — is what the title must show.
+static int ListerFileOrdOfRow(int iRow)
+{
+    int iOrd = 0;
+    for (int i = 0; i <= iRow && i < g_cLister; i++)
+    {
+        if (!g_pLister[i].isDir && !g_pLister[i].isUp)
+            iOrd++;
+    }
+    return iOrd;
+}
+
 static void ListerOpenSelected(void)
 {
     if (!g_bListerMode || g_cLister <= 0 || g_iListerSel < 0 || g_iListerSel >= g_cLister)
@@ -30741,6 +31252,8 @@ static void ListerOpenSelected(void)
         return;
     }
     LoadFile(szPath);
+    g_iDocOrd = ListerFileOrdOfRow(g_iListerSel);   // 13.48: files-only, in the list's own order — wins over the worker's name-order scan
+    g_cDocOrd = g_cListerFiles;
 }
 
 // 10.10/10.15: F3 — open the selected file with normal view detection (text
@@ -30770,6 +31283,8 @@ static void ListerViewSelected(void)
     g_bLoadSkipArchive = true;   // do not EnterZipMode — view raw bytes only
     g_bZipOpenAsFile = false;    // not a member extract
     LoadFile(szPath);
+    g_iDocOrd = ListerFileOrdOfRow(g_iListerSel);   // 13.48: files-only, in the list's own order
+    g_cDocOrd = g_cListerFiles;
 }
 
 static void ListerGoParent(void)
@@ -30842,6 +31357,21 @@ static void ViewSiblingFile(int delta)
 {
     if (delta == 0)
         return;
+    // 13.51: the BUSY guard must come FIRST. During the flight of a load,
+    // BeginLoadJob's ResetViewer has already cleared g_szCurrentFile (the
+    // job carries the path; ApplyLoadResult restores it on landing), so the
+    // clipboard/stdin check below used to see an EMPTY current file and
+    // BEEP on every auto-repeated Space/Backspace that landed inside the
+    // flight — a text file's load is 1-10 ms (the repeat almost never
+    // falls in), an image's is 50-500 ms (2-15 dings per file: "holding
+    // Space through a folder of images makes a sound from time to time,
+    // text/CSV does not"). Flash "Busy" instead, and only THEN judge the
+    // identity of the file on screen.
+    if (g_pJob != nullptr || g_pZipJob != nullptr || g_bInByteSearch)
+    {
+        StatusFlash(L"Busy — try again when the load finishes.");
+        return;
+    }
     if (g_bZipReturn || g_bZipMode)
     {
         MessageBeep(MB_ICONASTERISK);
@@ -30851,11 +31381,6 @@ static void ViewSiblingFile(int delta)
     {
         // Clipboard / stdin / empty — not directory siblings.
         MessageBeep(MB_ICONASTERISK);
-        return;
-    }
-    if (g_pJob != nullptr || g_bInByteSearch)
-    {
-        StatusFlash(L"Busy — try again when the load finishes.");
         return;
     }
 
@@ -30895,7 +31420,10 @@ static void ViewSiblingFile(int delta)
             g_bLoadSkipArchive = false;
             g_bZipOpenAsFile = false;
             g_bZipEnterBackwards = (delta < 0) && ZipLooksLikeZip(szPath);
+            g_bNavLoad = true;                        // 13.50: sibling walk — errors flash, no modal
             LoadFile(szPath);
+            g_iDocOrd = ListerFileOrdOfRow(i);      // 13.48: the ordinal follows the walk (files-only, list order)
+            g_cDocOrd = g_cListerFiles;
             return;
         }
         MessageBeep(MB_ICONASTERISK);
@@ -31000,6 +31528,7 @@ static void ViewSiblingFile(int delta)
     g_bLoadSkipArchive = false;
     g_bZipOpenAsFile = false;
     g_bZipEnterBackwards = (delta < 0) && ZipLooksLikeZip(szPath);
+    g_bNavLoad = true;                            // 13.50: sibling walk — errors flash, no modal
     LoadFile(szPath);
 }
 

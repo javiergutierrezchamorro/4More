@@ -39,7 +39,8 @@
 #define MINIZ_NO_ZLIB_APIS
 #define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
 
-/* ---- Target: Visual C on Windows x86/x64 ---- */
+/* ---- Target: Windows x86 / x64 / ARM64 (Visual C or MinGW) ----
+ * All three are little-endian, so MINIZ_LITTLE_ENDIAN 1 is universal here. */
 #ifndef MINIZ_LITTLE_ENDIAN
 #define MINIZ_LITTLE_ENDIAN 1
 #endif
@@ -48,7 +49,8 @@
 #define MINIZ_USE_UNALIGNED_LOADS_AND_STORES 1
 #endif
 
-/* Prefer memcpy-based unaligned access (safe + still fast under MSVC).
+/* Prefer memcpy-based unaligned access (safe + still fast on MSVC and on
+ * ARM64, where unaligned loads are legal but slower than on x86).
  * Comment out the next line if you want direct *(uint16/32*) loads. */
 #define MINIZ_UNALIGNED_USE_MEMCPY
 

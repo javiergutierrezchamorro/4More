@@ -360,35 +360,6 @@
 //      Propiedades → Herramienta Manifiesto → Manifiesto de entrada
 //      = 4More.manifest.
 // MinGW no se ve afectado: windres no genera manifiesto propio.
-//
-// 13.55, REDES DE SEGURIDAD: sea cual sea la configuración de enlacado,
-// este .rc embebe TAMBIÉN el mismo 4More.manifest como RT_MANIFEST de id
-// IDR_MANIFEST_PRIV (401), un id que el cargador ignora. AppMsgBox lo
-// activa como contexto de activación PRIVADO alrededor de cada llamada a
-// TaskDialogIndirect, de modo que el TaskDialog funciona incluso cuando
-// el manifiesto efectivo del exe carece de la dependencia de
-// Common-Controls 6 (caso B sin "Manifiesto de entrada", o /MANIFEST por
-// defecto): en la 13.54 esa configuración degradaba cada diálogo a un
-// MessageBox clásico y silencioso. Ver 4More.cpp, AppTaskDialogIndirect.
-//
-// 13.57: tercer nivel de rescate en AppMsgBox — si el exe llega sin
-// manifiesto v6 de proceso NI recurso 401 (merge parcial del árbol, la
-// regresión 13.56: el cuadro salía sin el pie "4More 13.xx"), se crea el
-// contexto privado desde el manifiesto que comctl32.dll v6 lleva incrustado
-// (RT_MANIFEST id 2). Cada nivel deja traza en OutputDebugString y
-// Help > About muestra qué nivel sirvió el último cuadro.
-//
-// 13.58: el tercer nivel cambia de fuente — el nivel 13.57 exigía el
-// manifiesto incrustado del MÓDULO comctl32, pero sin contexto v6 el único
-// módulo mapeable es el 5.82, que no lleva ningún recurso de manifiesto, así
-// que ese nivel jamás pudo crear el contexto que él mismo debía aportar.
-// Ahora AppMsgBox escribe la dependencia Common-Controls 6 en
-// %TEMP%\4More_TaskDialog.manifest y crea el contexto desde ese fichero
-// (autoabastecido). Además, la resolución de TaskDialogIndirect se mueve a
-// DENTRO del contexto activado (orden carga→resuelve→llama corregido) y
-// añade el fallback por ordinal 345 para la tabla de exportación de
-// comctl32 6.0 sin nombres. Help > About ahora informa: direct / ctx 401 /
-// ctx temp / MSGBOX!
 
 #include "windows.h"
 #include "resource.h"
@@ -397,8 +368,8 @@
 // the About box shows: name, purpose, version. Synced with APP_VERSION
 // (4More.cpp) and the manifest at each release.
 1 VERSIONINFO
- FILEVERSION 14,20,0,0
- PRODUCTVERSION 14,20,0,0
+ FILEVERSION 15,4,0,0
+ PRODUCTVERSION 15,4,0,0
  FILEFLAGSMASK  0x3fL
  FILEFLAGS      0x0L
  FILEOS         0x40004L
@@ -409,11 +380,11 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription",  "4More - read-only file viewer: pages, encodings, hex."
-            VALUE "FileVersion", "14.20"
+            VALUE "FileVersion", "15.04"
             VALUE "InternalName",     "4More"
             VALUE "OriginalFilename", "4More.exe"
             VALUE "ProductName",      "4More"
-            VALUE "ProductVersion", "14.20"
+            VALUE "ProductVersion", "15.04"
         END
     END
     BLOCK "VarFileInfo"
@@ -429,11 +400,6 @@ END
 #ifndef NO_RC_MANIFEST
 1 24 "4More.manifest"
 #endif
-
-// 13.55: misma XML bajo un id inerte (el cargador sólo lee el id 1).
-// AppMsgBox lo activa como contexto privado alrededor de cada
-// TaskDialogIndirect; ver el comentario de arriba y 4More.cpp.
-IDR_MANIFEST_PRIV 24 "4More.manifest"
 
 
 /////////////////////////////////////////////////////////////////////////////
@@ -632,7 +598,6 @@ BEGIN
         MENUITEM "Font &+\tCtrl++",                     ID_VIEW_FONTPLUS
         MENUITEM "Font &-\tCtrl+-",                      ID_VIEW_FONTMINUS
         MENUITEM SEPARATOR
-        MENUITEM "Always on &Top",                       ID_VIEW_TOPMOST
         MENUITEM "Document &Text (vs XML)",              ID_VIEW_DOCXML
     END
     POPUP "&Options"
@@ -919,6 +884,7 @@ STYLE WS_CHILD | DS_CONTROL | DS_SETFONT
 FONT 8, "MS Shell Dlg 2", 400, 0, 0x1
 BEGIN
     AUTOCHECKBOX    "ESC e&xits 4More when idle", ID_VIEW_ESCEXIT, 10, 6, 200, 10
+    AUTOCHECKBOX    "Always on &top", ID_VIEW_TOPMOST, 214, 6, 66, 10
     AUTOCHECKBOX    "&Disable IFilter (recommended; avoids Shell launch)", ID_OPTIONS_NOIFILTER, 10, 160, 260, 10
     AUTOCHECKBOX    "&Minimize to system tray", ID_PREF_MINTOTRAY, 10, 20, 200, 10
     AUTOCHECKBOX    "&Load session on start (tabs and positions)", ID_OPTIONS_LOADSESSION, 10, 34, 200, 10

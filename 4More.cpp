@@ -1,5 +1,12 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
+   Build 15.04 (TaskDialog on x64/ARM64, drop folder, Always on Top):
+   - FIX: TASKDIALOGCONFIG now comes from commctrl.h (1-byte packed); the private
+     copy made TaskDialogIndirect fail on 64-bit builds. The activation-context
+     workarounds and the OK+Cancel MessageBox fallback are removed.
+   - FIX: dropping a file from the Lister / a ZIP kept the previous folder.
+   - Always on Top: removed from View, added to Preferences > Behavior.
+
    Build 15.03 (stable gutter, drop-to-folder, Lister Properties/ADS, ESC):
    - FIX (gutter): the line-number / record "#" column sized itself from the
      LIVE count — every preview of a big file re-widened it, the scroll
@@ -2946,440 +2953,43 @@ static void EncApplyFromMenu(unsigned cp);
 
 // Version shown in Help > About, the TaskDialog footer (13.54) and the tray.
 // Keep in sync with 4More.rc. Defined BEFORE AppMsgBox: its footer cites it.
-#define APP_VERSION L"15.03"
+#define APP_VERSION L"15.04"
 
 /* -------------------------------------------------------------------------------------------- */
-// 6.26: AppMsgBox — TaskDialog when available (Vista+ via dynamic comctl32), else MessageBoxW.
-// Same signature as MessageBoxW so call sites stay readable.
-// 13.55: the call goes through AppTaskDialogIndirect, which activates a
-// PRIVATE activation context (RT_MANIFEST id 401, embedded by the .rc) when
-// the process manifest lacks the Common-Controls 6 dependency — otherwise
-// TaskDialogIndirect fails with E_NOTIMPL and every dialog silently degraded
-// to a plain MessageBox (13.54 bug report: a Windows 11 build of the
-// /MANIFEST-flavour showed the old box everywhere).
-/* -------------------------------------------------------------------------------------------- */
+// AppMsgBox: drop-in for MessageBoxW (same signature) on top of TaskDialogIndirect.
+// 15.04: uses the SDK's own TASKDIALOGCONFIG. commctrl.h declares it with 1-byte
+// packing; the hand-copied struct had default packing, so on x64/ARM64 cbSize was
+// wrong, every call failed with E_INVALIDARG and fell back to MessageBoxW.
+// TaskDialogIndirect is resolved at run time so the exe still loads without a
+// Common-Controls 6 manifest (4More.rc embeds it as RT_MANIFEST id 1).
+typedef HRESULT (WINAPI *PFN_TaskDialogIndirect)(const TASKDIALOGCONFIG*, int*, int*, BOOL*);
 
-#ifndef TD_WARNING_ICON
-#define TD_WARNING_ICON      ((PCWSTR)-1)
-#define TD_ERROR_ICON        ((PCWSTR)-2)
-#define TD_INFORMATION_ICON  ((PCWSTR)-3)
-#endif
-#ifndef TDCBF_OK_BUTTON
-#define TDCBF_OK_BUTTON      0x0001
-#define TDCBF_YES_BUTTON     0x0002
-#define TDCBF_NO_BUTTON      0x0004
-#define TDCBF_CANCEL_BUTTON  0x0008
-#define TDCBF_RETRY_BUTTON   0x0010
-#endif
-#ifndef TDF_ALLOW_DIALOG_CANCELLATION
-#define TDF_ALLOW_DIALOG_CANCELLATION   0x0008
-#endif
-#ifndef TDF_SIZE_TO_CONTENT
-#define TDF_SIZE_TO_CONTENT             0x01000000
-#endif
-// 13.58: the fallback used to be 0x1000 — that is TDF_CAN_BE_MINIMIZED, not
-// POSITION_RELATIVE_TO_WINDOW. The real value is 0x0200; it only matters
-// when the SDK headers lack the task dialog block, but it was wrong.
-#ifndef TDF_POSITION_RELATIVE_TO_WINDOW
-#define TDF_POSITION_RELATIVE_TO_WINDOW 0x00000200
-#endif
-// Layout must match TASKDIALOGCONFIG (commctrl.h). Default packing — never #pragma pack(1).
-typedef struct APP_TASKDIALOG_BUTTON {
-    int     nButtonID;
-    PCWSTR  pszButtonText;
-} APP_TASKDIALOG_BUTTON;
-
-typedef HRESULT (CALLBACK *APP_PFTASKDIALOGCALLBACK)(HWND, UINT, WPARAM, LPARAM, LONG_PTR);
-
-typedef struct APP_TASKDIALOGCONFIG {
-    UINT                           cbSize;
-    HWND                           hwndParent;
-    HINSTANCE                      hInstance;
-    DWORD                          dwFlags;
-    DWORD                          dwCommonButtons;
-    PCWSTR                         pszWindowTitle;
-    union {
-        HICON  hMainIcon;
-        PCWSTR pszMainIcon;
-    } uMain;                                  // not DUMMYUNIONNAME: that Win32 macro expands to empty
-    PCWSTR                         pszMainInstruction;
-    PCWSTR                         pszContent;
-    UINT                           cButtons;
-    const APP_TASKDIALOG_BUTTON*   pButtons;
-    int                            nDefaultButton;
-    UINT                           cRadioButtons;
-    const APP_TASKDIALOG_BUTTON*   pRadioButtons;
-    int                            nDefaultRadioButton;
-    PCWSTR                         pszVerificationText;
-    PCWSTR                         pszExpandedInformation;
-    PCWSTR                         pszExpandedControlText;
-    PCWSTR                         pszCollapsedControlText;
-    union {
-        HICON  hFooterIcon;
-        PCWSTR pszFooterIcon;
-    } uFooter;
-    PCWSTR                         pszFooter;
-    APP_PFTASKDIALOGCALLBACK       pfCallback;
-    LONG_PTR                       lpCallbackData;
-    UINT                           cxWidth;
-} APP_TASKDIALOGCONFIG;
-
-typedef HRESULT (WINAPI *PFN_TaskDialogIndirect)(const APP_TASKDIALOGCONFIG*, int*, int*, BOOL*);
-
-// Resolve TaskDialogIndirect on a GIVEN module handle. 13.58: the old
-// AppResolveTaskDialogIndirect / AppGetTaskDialogIndirect pair cached one
-// pointer for the whole process, but the cache was filled from whichever
-// comctl32 the PROCESS-DEFAULT context had mapped (5.82 on a /MANIFEST
-// build) and returned it forever — the private-context tiers could never
-// see the v6 export even while their own context was active. Resolution is
-// per module now: name first (comctl32 6.10, Win7+, exports the pair by
-// name) with the ordinal fallback — Vista's 6.0 SxS shipped them without
-// names, TaskDialogIndirect being ordinal 345 (TaskDialog 344); 5.82 has
-// neither, which is exactly how a v5 context is detected.
-static PFN_TaskDialogIndirect AppTdResolveOnModule(HMODULE hComctl)
-{
-    PFN_TaskDialogIndirect pfn;
-    if (hComctl == nullptr)
-    {
-        return nullptr;
-    }
-    pfn = (PFN_TaskDialogIndirect)GetProcAddress(hComctl, "TaskDialogIndirect");
-    if (pfn == nullptr)
-    {
-        pfn = (PFN_TaskDialogIndirect)GetProcAddress(hComctl, (LPCSTR)(INT_PTR)345);
-    }
-    return pfn;
-}
-
-// 13.57: which activation path served the LAST dialog. Help > About prints
-// it, so a partial/merged build can never hide which AppMsgBox really runs:
-//   0 = direct call (the process manifest already has Common-Controls 6)
-//   1 = private activation context from the exe's RT_MANIFEST id 401
-//   2 = private activation context from a manifest written to %TEMP%
-//       (13.58 — replaced the comctl32-resource tier, which could never
-//       create the context it needed)
-//   3 = MessageBoxW fallback — no TaskDialog at all
-//  -1 = no dialog shown yet in this session.
-// 13.57/13.61: which activation path served the LAST dialog (Help > About).
-//   0 = direct, 1 = ctx 401, 2 = ctx temp, 3 = MessageBoxW, -1 = none yet.
-// Field DebugView traces (AppTdTrace / OutputDebugStringW) removed in 13.61.
-static int s_nTdTierLast = -1;          // last REAL AppMsgBox path (not probe)
-static PFN_TaskDialogIndirect s_pfnTdIndirect = nullptr;
-static int AppMsgBoxLastTier(void)
-{
-    return s_nTdTierLast;
-}
-
-// Build (once, then cached) a private activation context from a manifest
-// resource living inside hModule. INVALID_HANDLE_VALUE on failure (resource
-// absent, wrong module) — the caller moves on to the next tier.
-static HANDLE AppTdEnsureContext(HANDLE* phCache, bool* pbTried, HMODULE hModule,
-                                 LPCWSTR pszResourceName)
-{
-    if (!*pbTried)
-    {
-        *pbTried = true;
-        ACTCTXW act;
-        ZeroMemory(&act, sizeof(act));
-        act.cbSize = sizeof(act);
-        act.dwFlags = ACTCTX_FLAG_HMODULE_VALID | ACTCTX_FLAG_RESOURCE_NAME_VALID;
-        act.hModule = hModule;
-        act.lpResourceName = pszResourceName;
-        *phCache = CreateActCtxW(&act);                     // INVALID_HANDLE_VALUE on failure
-    }
-    return *phCache;
-}
-
-// 13.58 tier 2: a manifest written to %TEMP% at first need. The 13.57 tier
-// built its context from the manifest resource of "the" comctl32 module —
-// but without a v6 context the only mappable module is 5.82, which carries
-// no such resource, so the tier could never fire (and on the WinSxS module
-// it required the very context it was supposed to provide). A file needs
-// nothing from the exe's resources or any DLL: this rescues partial merges
-// (only 4More.cpp integrated) and every /MANIFEST-flavoured build. UTF-8
-// without BOM is what MinGW ships in its default manifest; the SxS parser
-// takes it.
-static const char s_szTdManifest[] =
-    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n"
-    "<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\r\n"
-    "  <assemblyIdentity name=\"4More.TaskDialog\" version=\"13.58.0.0\" processorArchitecture=\"*\"/>\r\n"
-    "  <dependency>\r\n"
-    "    <dependentAssembly>\r\n"
-    "      <assemblyIdentity type=\"win32\" name=\"Microsoft.Windows.Common-Controls\""
-    " version=\"6.0.0.0\" processorArchitecture=\"*\" publicKeyToken=\"6595b64144ccf1df\" language=\"*\"/>\r\n"
-    "    </dependentAssembly>\r\n"
-    "  </dependency>\r\n"
-    "</assembly>\r\n";
-
-// Write %TEMP%\4More_TaskDialog.manifest (UTF-8, Common-Controls 6).
-// Returns true and fills szPath on success. Shared by the per-call tier and
-// the process-default bootstrap (13.60).
-static bool AppTdWriteTempManifest(WCHAR* szPath, DWORD cchPath)
-{
-    if (szPath == nullptr || cchPath < 48)
-        return false;
-    const DWORD cch = GetTempPathW(cchPath - 40, szPath);
-    if (cch == 0 || cch >= cchPath - 40)
-        return false;
-    lstrcatW(szPath, L"4More_TaskDialog.manifest");
-    HANDLE hFile = CreateFileW(szPath, GENERIC_WRITE, 0, nullptr,
-                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (hFile == INVALID_HANDLE_VALUE)
-        return false;
-    DWORD cbWritten = 0;
-    const BOOL ok = WriteFile(hFile, s_szTdManifest, (DWORD)(sizeof(s_szTdManifest) - 1),
-                              &cbWritten, nullptr);
-    CloseHandle(hFile);
-    return ok != FALSE;
-}
-
-static HANDLE AppTdEnsureTempContext(HANDLE* phCache, bool* pbTried)
-{
-    if (!*pbTried)
-    {
-        *pbTried = true;
-        WCHAR szPath[MAX_PATH];
-        if (AppTdWriteTempManifest(szPath, MAX_PATH))
-        {
-            ACTCTXW act;
-            ZeroMemory(&act, sizeof(act));
-            act.cbSize = sizeof(act);
-            act.lpSource = szPath;
-            *phCache = CreateActCtxW(&act);
-        }
-    }
-    return *phCache;
-}
-
-// 13.58: the ONE place where a private context is used. The order IS the
-// fix: ActivateActCtx first, then LoadLibraryW (activation-context
-// sensitive — inside the private context it maps the side-by-side comctl32
-// 6.x even though 5.82 is already mapped for the process), then resolve,
-// then call, then deactivate. 13.57 resolved BEFORE activating, so every
-// private tier saw 5.82 (no export) and silently did nothing. The
-// LoadLibraryW reference is never released, so the module stays mapped and
-// the ladder cannot lose its v6 export mid-session.
-static HRESULT AppTdShowInContext(HANDLE hCtx, const APP_TASKDIALOGCONFIG* pCfg, int* pnButton, int nTier)
-{
-    UNREFERENCED_PARAMETER(nTier);
-    ULONG_PTR ulCookie = 0;
-    if (hCtx == nullptr || hCtx == INVALID_HANDLE_VALUE)
-        return E_NOTIMPL;
-    if (!ActivateActCtx(hCtx, &ulCookie))
-        return E_NOTIMPL;
-    HRESULT hr = E_NOTIMPL;
-    // Resolve while the private context is active so SxS can map 6.x.
-    HMODULE h = LoadLibraryW(L"comctl32.dll");
-    if (h == nullptr)
-        h = GetModuleHandleW(L"comctl32.dll");
-    PFN_TaskDialogIndirect pfn = AppTdResolveOnModule(h);
-    if (pfn != nullptr)
-        hr = pfn(pCfg, pnButton, nullptr, nullptr);
-    DeactivateActCtx(0, ulCookie);
-    return hr;
-}
-
-// 13.55: TaskDialogIndirect fails (E_NOTIMPL) when the calling thread has no
-// Common-Controls 6 activation context. That is not only a Vista-era
-// concern: any build whose final exe manifest lacks the Common-Controls
-// dependency (MSVC default /MANIFEST instead of /MANIFEST:NO, or
-// NO_RC_MANIFEST without the Manifest Tool input set) hit the MessageBoxW
-// fallback on every call — in 13.54 a Windows 11 user saw plain MessageBoxes
-// everywhere and no TaskDialog ever appeared. The .rc therefore embeds the
-// same 4More.manifest under the inert resource id IDR_MANIFEST_PRIV (401):
-// the loader only reads id 1, and this wrapper turns that resource into a
-// private activation context for the duration of the call.
-//
-// 13.58 ladder — reported by Help > About (AppMsgBoxLastTier):
-//   tier 0 — the direct call: the process manifest already has
-//            Common-Controls 6 (the recommended /MANIFEST:NO build), the
-//            resolve succeeds on the module the process already mapped;
-//   tier 1 — private context from OUR inert RT_MANIFEST id 401 resource;
-//            the resolve runs INSIDE the active context (the 13.57 bug had
-//            it outside, so the tier silently no-op'd on /MANIFEST builds);
-//   tier 2 — private context from a manifest written to %TEMP% (13.58;
-//            replaced the comctl32-manifest tier, which required the very
-//            context it was supposed to create). Needs neither exe
-//            resources nor a v6 module handle, so a partial merge (only
-//            4More.cpp integrated) is rescued too.
-// On Vista..8.1 tiers 1-2 still map the side-by-side comctl32 6.0 via
-// LoadLibraryW inside the context, and the ordinal-345 fallback covers the
-// name-less 6.0 export table — the ladder is ordered so old systems keep
-// working.
-
-// 13.59: make Common-Controls 6 the PROCESS DEFAULT before the first
-// InitCommonControlsEx. Without this, a /MANIFEST (or partial-merge) build
-// maps comctl32 5.82 at startup; later private-context LoadLibraryW calls can
-// still receive that same module handle, so TaskDialogIndirect stays
-// unresolved and every dialog falls back to MessageBoxW. Cookie intentionally
-// never deactivated — the context lives for the process.
-static void AppTdBootstrapProcessV6(void)
-{
-    // Never LoadLibraryW("comctl32") before a v6 activation context: the first
-    // mapping sticks for the process and private-context LoadLibrary may still
-    // return 5.82 (no TaskDialogIndirect) → every AppMsgBox becomes MessageBoxW.
-    {
-        HMODULE hAlready = GetModuleHandleW(L"comctl32.dll");
-        if (hAlready != nullptr && AppTdResolveOnModule(hAlready) != nullptr)
-            return;   // already v6
-    }
-
-    HMODULE hExe = GetModuleHandleW(nullptr);
-    HANDLE hCtx = INVALID_HANDLE_VALUE;
-
-    // Prefer RT_MANIFEST id 1 (process manifest from 4More.rc), then id 401, then %TEMP%.
-    static const LPCWSTR kRes[] = {
-        MAKEINTRESOURCEW(1),
-        MAKEINTRESOURCEW(IDR_MANIFEST_PRIV)
-    };
-    for (int i = 0; i < 2 && hCtx == INVALID_HANDLE_VALUE; i++)
-    {
-        ACTCTXW act;
-        ZeroMemory(&act, sizeof(act));
-        act.cbSize = sizeof(act);
-        act.dwFlags = ACTCTX_FLAG_HMODULE_VALID | ACTCTX_FLAG_RESOURCE_NAME_VALID
-                    | ACTCTX_FLAG_SET_PROCESS_DEFAULT;
-        act.hModule = hExe;
-        act.lpResourceName = kRes[i];
-        hCtx = CreateActCtxW(&act);
-        // ERROR_SXS_PROCESS_DEFAULT_ALREADY_SET → OS already applied id 1; OK if that is v6
-        if (hCtx == INVALID_HANDLE_VALUE && GetLastError() == 0x000036B5 /* ERROR_SXS_PROCESS_DEFAULT_ALREADY_SET */)
-        {
-            HMODULE h = GetModuleHandleW(L"comctl32.dll");
-            if (h == nullptr)
-                h = LoadLibraryW(L"comctl32.dll");
-            if (AppTdResolveOnModule(h) != nullptr)
-                return;
-        }
-    }
-    if (hCtx == INVALID_HANDLE_VALUE)
-    {
-        WCHAR szPath[MAX_PATH];
-        if (AppTdWriteTempManifest(szPath, MAX_PATH))
-        {
-            ACTCTXW act;
-            ZeroMemory(&act, sizeof(act));
-            act.cbSize = sizeof(act);
-            act.dwFlags = ACTCTX_FLAG_SET_PROCESS_DEFAULT;
-            act.lpSource = szPath;
-            hCtx = CreateActCtxW(&act);
-        }
-    }
-    if (hCtx == INVALID_HANDLE_VALUE)
-        return;
-    ULONG_PTR ulCookie = 0;
-    if (!ActivateActCtx(hCtx, &ulCookie))
-        return;
-    // First map of comctl32 under v6 process-default context
-    HMODULE h = LoadLibraryW(L"comctl32.dll");
-    if (h != nullptr && AppTdResolveOnModule(h) == nullptr)
-    {
-        // Context did not win over a pre-loaded 5.82 — still try private tiers per call
-        ;
-    }
-}
-
-
-static HRESULT AppTaskDialogIndirect(const APP_TASKDIALOGCONFIG* pCfg, int* pnButton)
-{
-    // Tier 0: the process-default context. On a properly manifested exe the
-    // first-mapped comctl32 IS 6.x, and both the resolve and the call
-    // succeed under the process default.
-    {
-        PFN_TaskDialogIndirect pfn = s_pfnTdIndirect;
-        if (pfn == nullptr)
-        {
-            HMODULE h = GetModuleHandleW(L"comctl32.dll");
-            if (h == nullptr) h = LoadLibraryW(L"comctl32.dll");
-            pfn = AppTdResolveOnModule(h);
-            if (pfn != nullptr) s_pfnTdIndirect = pfn;
-        }
-        if (pfn != nullptr)
-        {
-            const HRESULT hr = pfn(pCfg, pnButton, nullptr, nullptr);
-            if (SUCCEEDED(hr))
-            {
-                s_nTdTierLast = 0;
-                return hr;
-            }
-        }
-    }
-    // Either the export could not be resolved at all (the module the process
-    // default maps without a v6 context is comctl32 5.82 on Vista..8.1) or
-    // the call failed: Common-Controls 6 is not active for this process.
-    HRESULT hr = E_NOTIMPL;
-
-    // Tier 1: OUR manifest, embedded by 4More.rc as the inert resource
-    // IDR_MANIFEST_PRIV. Present whenever the build takes the shipped .rc.
-    static HANDLE s_hCtx401 = INVALID_HANDLE_VALUE;
-    static bool   s_b401Tried = false;
-    HANDLE hCtx = AppTdEnsureContext(&s_hCtx401, &s_b401Tried,
-                                     GetModuleHandleW(nullptr),        // this exe
-                                     MAKEINTRESOURCEW(IDR_MANIFEST_PRIV));
-    if (hCtx != INVALID_HANDLE_VALUE)
-    {
-        hr = AppTdShowInContext(hCtx, pCfg, pnButton, 1);   // resolve INSIDE the context (13.58)
-    }
-    if (SUCCEEDED(hr))
-    {
-        s_nTdTierLast = 1;
-        return hr;
-    }
-
-    // Tier 2 (13.58): context from a manifest written to %TEMP%. Works even
-    // when the exe carries neither a v6 process manifest NOR the id-401
-    // resource — the partial merges that kept the old box alive on Windows 11
-    // (13.56 report: Help > Command Line without the "4More 13.xx" footer is
-    // the visible tell).
-    static HANDLE s_hCtxTemp = INVALID_HANDLE_VALUE;
-    static bool   s_bTempTried = false;
-    hCtx = AppTdEnsureTempContext(&s_hCtxTemp, &s_bTempTried);
-    if (hCtx != INVALID_HANDLE_VALUE)
-    {
-        hr = AppTdShowInContext(hCtx, pCfg, pnButton, 2);
-    }
-    if (SUCCEEDED(hr))
-    {
-        s_nTdTierLast = 2;
-        return hr;
-    }
-    s_nTdTierLast = 3;
-    return hr;
-}
-
-// Drop-in for MessageBoxW: maps the usual MB_* flags to TaskDialogIndirect.
 static int AppMsgBox(HWND hWnd, LPCWSTR pszText, LPCWSTR pszTitle, UINT uType)
 {
     if (pszText == nullptr) pszText = L"";
     if (pszTitle == nullptr) pszTitle = L"4More";
 
-    const UINT uBtn = uType & 0x0000000Fu;
-    const UINT uIcon = uType & 0x000000F0u;
+    static const PFN_TaskDialogIndirect s_pfnTd =
+        (PFN_TaskDialogIndirect)GetProcAddress(GetModuleHandleW(L"comctl32.dll"), "TaskDialogIndirect");
 
-    switch (uBtn)
-    {
-    case MB_OK:
-    case MB_OKCANCEL:
-    case MB_YESNO:
-    case MB_YESNOCANCEL:
-    case MB_RETRYCANCEL:
-        break;
-    default:
-        s_nTdTierLast = 3;
-        return MessageBoxW(hWnd, pszText, pszTitle, uType);
-    }
-
-    DWORD dwCommon = TDCBF_OK_BUTTON;
+    const UINT uBtn = uType & MB_TYPEMASK;
+    int dwCommon = 0;
     int nDefault = IDOK;
     switch (uBtn)
     {
-    case MB_OKCANCEL:    dwCommon = TDCBF_OK_BUTTON | TDCBF_CANCEL_BUTTON; nDefault = IDOK; break;
+    case MB_OK:          dwCommon = TDCBF_OK_BUTTON; break;
+    case MB_OKCANCEL:    dwCommon = TDCBF_OK_BUTTON | TDCBF_CANCEL_BUTTON; break;
     case MB_YESNO:       dwCommon = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON; nDefault = IDYES; break;
     case MB_YESNOCANCEL: dwCommon = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON | TDCBF_CANCEL_BUTTON; nDefault = IDYES; break;
     case MB_RETRYCANCEL: dwCommon = TDCBF_RETRY_BUTTON | TDCBF_CANCEL_BUTTON; nDefault = IDRETRY; break;
-    default: break;
+    default: break;                             // no TaskDialog equivalent
     }
-    const UINT uDef = uType & 0x00000300u;
+    if (s_pfnTd == nullptr || dwCommon == 0)
+    {
+        return MessageBoxW(hWnd, pszText, pszTitle, uType);   // an MB_OK box closes with ESC by itself
+    }
+
+    const UINT uDef = uType & MB_DEFMASK;
     if (uDef == MB_DEFBUTTON2)
     {
         if (uBtn == MB_OKCANCEL || uBtn == MB_RETRYCANCEL) nDefault = IDCANCEL;
@@ -3388,35 +2998,11 @@ static int AppMsgBox(HWND hWnd, LPCWSTR pszText, LPCWSTR pszTitle, UINT uType)
     else if (uDef == MB_DEFBUTTON3 && uBtn == MB_YESNOCANCEL)
         nDefault = IDCANCEL;
 
-    PCWSTR pszIcon = nullptr;
-    switch (uIcon)
-    {
-    case MB_ICONERROR:       pszIcon = TD_ERROR_ICON; break;
-    case MB_ICONWARNING:     pszIcon = TD_WARNING_ICON; break;
-    case MB_ICONINFORMATION: pszIcon = TD_INFORMATION_ICON; break;
-    case MB_ICONQUESTION:    pszIcon = TD_INFORMATION_ICON; break;
-    default: break;
-    }
-
-    if (s_pfnTdIndirect == nullptr)
-    {
-        HMODULE h = GetModuleHandleW(L"comctl32.dll");
-        if (h == nullptr) h = LoadLibraryW(L"comctl32.dll");
-        if (h != nullptr)
-        {
-            s_pfnTdIndirect = (PFN_TaskDialogIndirect)GetProcAddress(h, "TaskDialogIndirect");
-            if (s_pfnTdIndirect == nullptr)
-                s_pfnTdIndirect = (PFN_TaskDialogIndirect)GetProcAddress(h, (LPCSTR)(INT_PTR)345);
-        }
-    }
-
-    // Prefer Indirect: TDF_ALLOW_DIALOG_CANCELLATION makes ESC / Alt+F4 / X work
-    // like MessageBox (TaskDialog() simple API ignores that flag).
-    APP_TASKDIALOGCONFIG cfg;
+    TASKDIALOGCONFIG cfg;
     ZeroMemory(&cfg, sizeof(cfg));
     cfg.cbSize = sizeof(cfg);
     cfg.hwndParent = hWnd;
-    cfg.hInstance = nullptr;
+    // ALLOW_DIALOG_CANCELLATION: ESC / Alt+F4 / X close the box without adding a Cancel button.
     cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
     cfg.dwCommonButtons = dwCommon;
     cfg.pszWindowTitle = pszTitle;
@@ -3424,45 +3010,21 @@ static int AppMsgBox(HWND hWnd, LPCWSTR pszText, LPCWSTR pszTitle, UINT uType)
     cfg.pszContent = pszText;
     cfg.nDefaultButton = nDefault;
     cfg.pszFooter = L"4More " APP_VERSION;
-    if (pszIcon != nullptr)
-        cfg.uMain.pszMainIcon = pszIcon;
-
-    int nButton = nDefault;
-    HRESULT hr = E_FAIL;
-    if (s_pfnTdIndirect != nullptr)
-        hr = s_pfnTdIndirect(&cfg, &nButton, nullptr, nullptr);
-    if (FAILED(hr))
-        hr = AppTaskDialogIndirect(&cfg, &nButton);  // private actctx tiers
-    if (SUCCEEDED(hr))
+    switch (uType & MB_ICONMASK)
     {
-        if (s_nTdTierLast < 0 || s_nTdTierLast == 3)
-            s_nTdTierLast = 0;
-        // ESC / X with ALLOW_DIALOG_CANCELLATION returns 0 or IDCANCEL.
-        // MB_OK MessageBox treats close as IDOK; multi-button → IDCANCEL.
-        if (nButton == 0)
-            nButton = (uBtn == MB_OK) ? IDOK : IDCANCEL;
-        return nButton;
+    case MB_ICONERROR:       cfg.pszMainIcon = TD_ERROR_ICON; break;
+    case MB_ICONWARNING:     cfg.pszMainIcon = TD_WARNING_ICON; break;
+    case MB_ICONINFORMATION:
+    case MB_ICONQUESTION:    cfg.pszMainIcon = TD_INFORMATION_ICON; break;
+    default: break;
     }
 
-    // Last resort: MessageBoxW. 15.03: EVERY tier must close with ESC like the
-    // TaskDialog tier does. The old simple-TaskDialog fallback is gone: its API
-    // cannot take TDF_ALLOW_DIALOG_CANCELLATION, so an OK-only box ignored ESC
-    // on the machines that landed there. MessageBoxW closes with ESC when a
-    // Cancel button exists, so an OK-only box gets one — and every non-OK
-    // answer maps back to IDOK, the same value the Indirect tier returns for
-    // ESC on MB_OK (MB_OK callers do not read the answer).
-    UINT uMb = uType;
-    if (uBtn == MB_OK)
+    int nButton = 0;
+    if (FAILED(s_pfnTd(&cfg, &nButton, nullptr, nullptr)))
     {
-        uMb = (uType & ~0x0000000Fu) | MB_OKCANCEL;
+        return MessageBoxW(hWnd, pszText, pszTitle, uType);
     }
-    nButton = MessageBoxW(hWnd, pszText, pszTitle, uMb);
-    if (uBtn == MB_OK && nButton != IDOK)
-    {
-        nButton = IDOK;                         // ESC / Cancel / X / Alt+F4: dismissed
-    }
-    s_nTdTierLast = 3;
-    return nButton;
+    return (uBtn == MB_OK) ? IDOK : nButton;    // ESC on an OK-only box reports IDCANCEL
 }
 
 #define MAX_LOADSTRING 100
@@ -8171,11 +7733,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     g_dwImgUiThread = GetCurrentThreadId();
 
-    // 13.59: Common-Controls 6 must be the process default BEFORE the first
-    // InitCommonControlsEx, otherwise 5.82 can stick for the whole session and
-    // every AppMsgBox falls back to MessageBoxW.
-    AppTdBootstrapProcessV6();
-
     // Common controls (status bar)
     INITCOMMONCONTROLSEX icc;
     icc.dwSize = sizeof(icc);
@@ -9882,24 +9439,21 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         else if (DragQueryFileW(hDrop, 0, szFile, _countof(szFile)) > 0)
         {
-            // 15.03: the dropped file's folder becomes the ACTIVE folder — the
-            // next Lister open lists it (EnterListerMode prefers g_szListerDir)
-            // and Space / Backspace walk it from there. Main view only: inside
-            // the Lister the dir is live state (its listing is on screen), and
-            // the state push/pop around the mode would stomp the write anyway —
-            // there the loaded file's directory answers through the
-            // current-file fallback in EnterListerMode.
-            if (!g_bListerMode)
+            // 15.04: the dropped file's folder becomes the ACTIVE folder, from
+            // any view (Lister and ZIP included). Set AFTER LoadFile, which
+            // clears g_szListerDir; the old Lister listing is discarded so
+            // neither Ctrl+L nor ESC can return to the previous folder.
+            const bool bBusy = g_bInByteSearch || g_pJob != nullptr || g_pZipJob != nullptr;
+            if (!bBusy)
             {
-                WCHAR szDropDir[MAX_PATH];
-                lstrcpynW(szDropDir, szFile, MAX_PATH);
-                PathRemoveFileSpecW(szDropDir);
-                if (szDropDir[0] != L'\0')
-                {
-                    lstrcpynW(g_szListerDir, szDropDir, MAX_PATH);
-                }
+                ListerFree();
             }
             LoadFile(szFile);       // LoadFile refuses work while a load is in flight
+            if (!bBusy)
+            {
+                lstrcpynW(g_szListerDir, szFile, MAX_PATH);
+                PathRemoveFileSpecW(g_szListerDir);
+            }
         }
         DragFinish(hDrop);
         break;
@@ -10788,23 +10342,7 @@ INT_PTR CALLBACK About(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 #else
         const WCHAR* pszArch = L"Win32";
 #endif
-        // 13.57: report WHICH activation path served the dialogs so far. A
-        // partial merge (13.54 help text beside the 13.00-era AppMsgBox — the
-        // 13.56 regression) can no longer hide itself: any build carrying
-        // THIS file shows "TaskDialog: ..." here, and an About box without
-        // that label is not running this file. Short labels fit the existing
-        // single-line static — no .rc change, survives partial merges.
-        // 14.09: tier of the last REAL AppMsgBox (n/a until one is shown).
-        LPCWSTR pszTd;
-        switch (AppMsgBoxLastTier())
-        {
-        case 0:  pszTd = L"TaskDialog"; break;
-        case 1:  pszTd = L"ctx 401"; break;
-        case 2:  pszTd = L"ctx temp"; break;
-        case 3:  pszTd = L"MSGBOX!"; break;
-        default: pszTd = L"n/a (open Help>Command Line once)"; break;
-        }
-        wsprintfW(szInfo, L"4More, Version %s (%s) - TaskDialog: %s", APP_VERSION, pszArch, pszTd);
+        wsprintfW(szInfo, L"4More, Version %s (%s)", APP_VERSION, pszArch);
         SetDlgItemTextW(hDlg, IDC_ABOUT_VERSION, szInfo);
         // Compile date and time, straight from the compiler's own macros:
         // __DATE__ = "Mmm dd yyyy", __TIME__ = "hh:mm:ss" of THIS build.
@@ -15643,6 +15181,7 @@ static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam,
     case WM_INITDIALOG:
     {
         CheckDlgButton(hDlg, ID_VIEW_ESCEXIT, g_bEscExit ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, ID_VIEW_TOPMOST, g_bTopMost ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, ID_OPTIONS_NOIFILTER, g_bIFilterDisable ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, ID_PREF_MINTOTRAY, g_bMinToTray ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, ID_OPTIONS_LOADSESSION, g_bLoadSession ? BST_CHECKED : BST_UNCHECKED);
@@ -15668,6 +15207,7 @@ static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam,
     case WM_APP_PREFAPPLY:
     {
         g_bEscExit = (IsDlgButtonChecked(hDlg, ID_VIEW_ESCEXIT) == BST_CHECKED);
+        g_bTopMost = (IsDlgButtonChecked(hDlg, ID_VIEW_TOPMOST) == BST_CHECKED);
         g_bIFilterDisable = (IsDlgButtonChecked(hDlg, ID_OPTIONS_NOIFILTER) == BST_CHECKED);
         g_bMinToTray = (IsDlgButtonChecked(hDlg, ID_PREF_MINTOTRAY) == BST_CHECKED);
         g_bLoadSession = (IsDlgButtonChecked(hDlg, ID_OPTIONS_LOADSESSION) == BST_CHECKED);
@@ -15780,6 +15320,7 @@ static void PrefShowPage(HWND hDlg, int i)
 static void PrefApplyEffects(void)
 {
     ThemeApply();                               // theme + custom colors: brushes/fonts
+    ApplyTopMost();
     TV_SyncState();                             // wrap / greenbar / hilite flags + scroll styles
     // One re-render covers WrapWidth / TabWidth / HexBpl / HexGroup changes
     // (a filtered view re-applies its filter only on load, so it is skipped).

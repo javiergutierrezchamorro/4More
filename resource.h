@@ -5,14 +5,6 @@
 //
 #define IDS_APP_TITLE                   103
 
-// 13.55: the SAME 4More.manifest is embedded a second time under this inert
-// id. The loader only reads RT_MANIFEST id 1 (id 401 is ignored by every
-// loader rule), but AppMsgBox turns it into a PRIVATE activation context at
-// run time (CreateActCtxW + ActivateActCtx around TaskDialogIndirect), so
-// the TaskDialog works even when the exe's effective process manifest lacks
-// the Common-Controls 6 dependency (MSVC default /MANIFEST build, or
-// NO_RC_MANIFEST without the Manifest Tool input set). See 4More.cpp.
-#define IDR_MANIFEST_PRIV               401
 #define IDD_ABOUTBOX                    103
 #define IDD_GOTO                        129
 #define IDD_FINDBYTES                   130

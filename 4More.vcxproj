@@ -38,39 +38,45 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
-    <PlatformToolset>v145</PlatformToolset><!-- 8.06: v145 = current VS; v143 is a valid drop-in for older toolchains -->
+    <PlatformToolset>v145</PlatformToolset>
+    <!-- 8.06: v145 = current VS; v143 is a valid drop-in for older toolchains -->
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v145</PlatformToolset><!-- 8.06: v145 = current VS; v143 is a valid drop-in for older toolchains -->
+    <PlatformToolset>v145</PlatformToolset>
+    <!-- 8.06: v145 = current VS; v143 is a valid drop-in for older toolchains -->
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
-    <PlatformToolset>v145</PlatformToolset><!-- 8.06: v145 = current VS; v143 is a valid drop-in for older toolchains -->
+    <PlatformToolset>v145</PlatformToolset>
+    <!-- 8.06: v145 = current VS; v143 is a valid drop-in for older toolchains -->
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v145</PlatformToolset><!-- 8.06: v145 = current VS; v143 is a valid drop-in for older toolchains -->
+    <PlatformToolset>v145</PlatformToolset>
+    <!-- 8.06: v145 = current VS; v143 is a valid drop-in for older toolchains -->
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
-    <PlatformToolset>v145</PlatformToolset><!-- ARM64: same toolset; SSE2 paths are compiled out -->
+    <PlatformToolset>v145</PlatformToolset>
+    <!-- ARM64: same toolset; SSE2 paths are compiled out -->
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v145</PlatformToolset><!-- ARM64: same toolset; SSE2 paths are compiled out -->
+    <PlatformToolset>v145</PlatformToolset>
+    <!-- ARM64: same toolset; SSE2 paths are compiled out -->
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <CharacterSet>Unicode</CharacterSet>
   </PropertyGroup>
@@ -96,7 +102,6 @@
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
-
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <LinkIncremental>true</LinkIncremental>
     <EmbedManifest>false</EmbedManifest>
@@ -127,7 +132,6 @@
     <EmbedManifest>false</EmbedManifest>
     <GenerateManifest>false</GenerateManifest>
   </PropertyGroup>
-
   <!-- ==================== Debug | Win32 ==================== -->
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
@@ -153,7 +157,6 @@
       <AdditionalDependencies>delayimp.lib;mfuuid.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
-
   <!-- ==================== Debug | x64 ==================== -->
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
@@ -179,7 +182,6 @@
       <AdditionalDependencies>delayimp.lib;mfuuid.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
-
   <!-- ==================== Release | Win32 ==================== -->
   <!-- Codegen notes (Release) — confirmed 12.25:
        /O2+/Ob3+/Oi+/Ot  — max speed, aggressive inlining, intrinsics
@@ -236,7 +238,6 @@
       <AdditionalOptions>/OPT:REF /OPT:ICF=3 %(AdditionalOptions)</AdditionalOptions>
     </Link>
   </ItemDefinitionGroup>
-
   <!-- ==================== Release | x64 ==================== -->
   <!-- Same codegen policy as Win32 Release + /arch:AVX.
        AVX (Sandy Bridge / Bulldozer, 2011+) is a reasonable modern floor for x64
@@ -286,7 +287,6 @@
       <AdditionalOptions>/OPT:REF /OPT:ICF=3 %(AdditionalOptions)</AdditionalOptions>
     </Link>
   </ItemDefinitionGroup>
-
   <!-- ==================== Debug | ARM64 ==================== -->
   <!-- Same as x64 Debug. SSE2 is compiled out via TV_HAVE_SSE2 guards; plain C++ paths run. -->
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">
@@ -313,7 +313,6 @@
       <AdditionalDependencies>delayimp.lib;mfuuid.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
-
   <!-- ==================== Release | ARM64 ==================== -->
   <!-- Same codegen policy as x64 Release (MaxSpeed, LTCG, /Ob3, /Gw, /Zc:inline, static CRT) — confirmed 12.25.
        No EnableEnhancedInstructionSet: ARM64 baseline already includes NEON (the
@@ -361,9 +360,9 @@
       <AdditionalOptions>/OPT:REF /OPT:ICF=3 %(AdditionalOptions)</AdditionalOptions>
     </Link>
   </ItemDefinitionGroup>
-
   <ItemGroup>
     <ClInclude Include="4More.h" />
+    <ClInclude Include="4MoreDecode.h" />
     <ClInclude Include="4MoreZip.h" />
     <ClInclude Include="miniz.h" />
     <ClInclude Include="miniz_config.h" />
@@ -371,6 +370,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="4More.cpp" />
+    <ClCompile Include="4MoreDecode.cpp" />
     <ClCompile Include="4MoreZip.cpp" />
     <ClCompile Include="miniz_build.c" />
     <!-- miniz.c is pulled only via miniz_build.c (after miniz_config.h); do not compile it twice -->

@@ -1,5 +1,89 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
+   Build 15.03 (stable gutter, drop-to-folder, Lister Properties/ADS, ESC):
+   - FIX (gutter): the line-number / record "#" column sized itself from the
+     LIVE count — every preview of a big file re-widened it, the scroll
+     extension of an unknown-size document kept it growing, and Ctrl+Home from
+     a deep page replayed the whole growth (the "widening bar" field report).
+     Text and CSV now size the column ONCE per document: the page cap over the
+     minimum 2 bytes a line spends (content + break), capped by the known file
+     size (the in-flight job already knows it before the first preview lands).
+     The filter keeps its original-line sizing (9.10). The width no longer
+     changes while bytes stream in or pages jump.
+   - NEW (drag & drop): the dropped file's folder becomes the ACTIVE folder —
+     the next Lister open lists it and Space / Backspace walk it from there;
+     the viewer's sibling walk keeps riding the loaded file's directory.
+   - NEW (Lister): File > Properties and File > ADS are enabled while a file
+     entry is selected and ride that path (a selection that is not the file on
+     screen says "Selected in the Lister — not open in the viewer" instead of
+     quoting the current page). Properties lists CRC-32 BEFORE the BCrypt
+     digests (MD5, SHA-1/256/512) now.
+   - FIX (ESC): the simple-TaskDialog fallback tier is gone — its API cannot
+     take TDF_ALLOW_DIALOG_CANCELLATION, so OK-only boxes ignored ESC on the
+     machines that landed there (14.11's guarantee held on the Indirect tiers
+     only). The last-resort MessageBoxW gives an OK-only box a Cancel button
+     (so ESC has a button to press) and maps every non-OK answer back to IDOK —
+     the same value the Indirect tier returns for ESC on MB_OK.
+   - APP_VERSION 15.02 -> 15.03 (keep 4More.rc / manifest in sync by hand).
+
+   Build 15.02 (menu enable rules + language sweep):
+   - NEW: View > Image grays in Lister mode — the Lister preview has no image
+     view (the accelerator refuses politely too, same contract as the grayed
+     commands everywhere else).
+   - NEW: UpdateMenuEnable ends with a general pass over EVERY popup (bar level
+     included, deep first): a popup whose entries would ALL open grayed is
+     itself grayed. Gray-only — it never re-enables, so the per-popup holds
+     (Export, Encoding, Hex Layout, Find, bookmarks...) keep their say.
+   - LANG: every Spanish string, comment and label is English now — the
+     Encoding menu names (System (ANSI), Cyrillic, Baltic, DOS Latin-1,
+     "All installed code pages"), the status hint ("%s detected — Enter/Space
+     decodes"), and the 3.02/5.3/5.5/13.24 comments. The é examples stay: they
+     are about the letter itself, not the language.
+
+   Build 15.01 (full audit 13.00–15.00: fix / dead-code / simplify / perf):
+   - FIX: the 14.14 FB2/HTML/XHTML harvest ran INSIDE the 14.03b IFilter gate —
+     under the default "Disable IFilter" build (and any .fb2/.xhtml without a
+     PersistentHandler) the gate answered false and the harvest never ran. It now
+     has its own gate beside the IFilter attempt (same raw/no-nav/no-forced rules).
+   - FIX: IFilter's lazy API resolve and the PersistentHandler extension cache
+     raced: both run on the UI thread (LoadFile / Lister open) AND on the load
+     worker. A torn cache entry could compare past its NUL. Both are guarded by a
+     project-style Interlocked spin now (init-free, lock-free on the happy path).
+   - FIX: the JPEG EXIF walker did 32-bit arithmetic on file-supplied offsets —
+     ifd0 = 0xFFFFFFFE wrapped ifd0+2 past the bound check and valOff could push
+     a pointer out of the TIFF block. Both bounds are 64-bit now (the 13.41 .fpt
+     lesson, same class).
+   - FIX: the 14.08 numeric-entity "wrap guard" checked the digit cap AFTER the
+     multiply, so 9 hex / 11 decimal digits could wrap into the accepted range
+     and emit a wrong code point (&#x100000FF; became U+10FF). The cap now breaks
+     BEFORE the next multiply in both bases.
+   - FIX: IFilter GetText answering S_OK with 0 chars forever spun the inner
+     loop (a broken filter hung the load until cancel). A barren-call counter
+     bounds it; the IFilterExtNativeSkip dead "svl" case and a stale comment
+     about 3-char extensions are gone.
+   - FIX: the EPUB chapter pick raced chapters against one shared bestSz pool —
+     a large cover.html (no Text/OEBPS/chapter marker) blocked a smaller chapter
+     from replacing it and the viewer opened the cover. Two tracks now: chapters
+     first, largest other only if no chapter matched.
+   - SIMP: IFilterExtractText dropped the g_bIFilterDisable / PersistentHandler
+     re-checks (its one caller answers both), the EPUB scan reuses the guard the
+     14.08 pass already added, and the whole audit ride the 15.00 hunks unchanged.
+
+   Build 15.00 (View > Encoding + Enter/Space content decode):
+   - NEW: View > Encoding — the recommended single-byte families (Windows 1250-1257,
+     DOS/OEM 437/850/852/866, KOI8-R, ISO-8859-1..15, CJK 932/936/949/950), every
+     code page installed on the machine (EnumSystemCodePages) and the four pages
+     Windows cannot convert: Mac Roman 10000 and EBCDIC 037/500/1047 (kCp037 is
+     byte-for-byte the built-in g_EbcdicTable; the variants swap it in place).
+   - NEW: Enter/Space content decode — Base64, Base64URL, Quoted-Printable, compact
+     hex and percent-encoding (alta) plus uuencode, xxencode, yEnc, PEM envelopes and
+     framed ASCII85 (media), detected on the bytes on screen, chained layer by layer
+     (B64 then QP then ...), wrapped back to the original bytes, and only then the
+     keys return to their 9.00 meaning. ONE new module, two files (4MoreDecode.h/.cpp);
+     the chain identifies documents by content fingerprint, so no load path can leave
+     a stale chain behind. A 67-case test suite ships with it.
+   - APP_VERSION 14.20 -> 15.03 (keep 4More.rc / manifest in sync by hand).
+
    Build 14.20 (F3 raw vs Enter IFilter):
    - F3 / ListerViewSelected: g_bLoadSkipIFilter — never IFilter or soft harvest.
    - Enter/Space: still honour Disable IFilter preference.
@@ -2774,6 +2858,11 @@
 #include <vector>
 #include <bcrypt.h>                             // 6.22+: BCrypt hashes (MD5, SHA-1/256/512)
 #include <shlobj.h>                             // 6.22: SHAddToRecentDocs / SHARD_PATHW (Jump List)
+#include "4MoreDecode.h"                        // 15.00: content decode (Enter/Space) + View > Encoding + the Mac/EBCDIC tables
+// 15.00: ONE module, TWO files (4MoreDecode.h/.cpp). The View > Encoding apply hook
+// stays forward-declared here because InitInstance (above the definition, which sits
+// by SetAnsiCodePage) installs the menu with it.
+static void EncApplyFromMenu(unsigned cp);
 
 #ifdef _WIN32
 #include <process.h>                            // _beginthreadex
@@ -2857,7 +2946,7 @@
 
 // Version shown in Help > About, the TaskDialog footer (13.54) and the tray.
 // Keep in sync with 4More.rc. Defined BEFORE AppMsgBox: its footer cites it.
-#define APP_VERSION L"14.20"
+#define APP_VERSION L"15.03"
 
 /* -------------------------------------------------------------------------------------------- */
 // 6.26: AppMsgBox — TaskDialog when available (Vista+ via dynamic comctl32), else MessageBoxW.
@@ -2936,7 +3025,6 @@ typedef struct APP_TASKDIALOGCONFIG {
 } APP_TASKDIALOGCONFIG;
 
 typedef HRESULT (WINAPI *PFN_TaskDialogIndirect)(const APP_TASKDIALOGCONFIG*, int*, int*, BOOL*);
-typedef HRESULT (WINAPI *PFN_TaskDialog)(HWND, HINSTANCE, PCWSTR, PCWSTR, PCWSTR, DWORD, PCWSTR, int*, BOOL*);   // 14.08: the 9th param (pfVerificationFlagChecked) is real — 8 broke the stack on x86 stdcall
 
 // Resolve TaskDialogIndirect on a GIVEN module handle. 13.58: the old
 // AppResolveTaskDialogIndirect / AppGetTaskDialogIndirect pair cached one
@@ -2977,7 +3065,6 @@ static PFN_TaskDialogIndirect AppTdResolveOnModule(HMODULE hComctl)
 // Field DebugView traces (AppTdTrace / OutputDebugStringW) removed in 13.61.
 static int s_nTdTierLast = -1;          // last REAL AppMsgBox path (not probe)
 static PFN_TaskDialogIndirect s_pfnTdIndirect = nullptr;
-static PFN_TaskDialog         s_pfnTdSimple   = nullptr;
 static int AppMsgBoxLastTier(void)
 {
     return s_nTdTierLast;
@@ -3311,7 +3398,7 @@ static int AppMsgBox(HWND hWnd, LPCWSTR pszText, LPCWSTR pszTitle, UINT uType)
     default: break;
     }
 
-    if (s_pfnTdIndirect == nullptr && s_pfnTdSimple == nullptr)
+    if (s_pfnTdIndirect == nullptr)
     {
         HMODULE h = GetModuleHandleW(L"comctl32.dll");
         if (h == nullptr) h = LoadLibraryW(L"comctl32.dll");
@@ -3320,9 +3407,6 @@ static int AppMsgBox(HWND hWnd, LPCWSTR pszText, LPCWSTR pszTitle, UINT uType)
             s_pfnTdIndirect = (PFN_TaskDialogIndirect)GetProcAddress(h, "TaskDialogIndirect");
             if (s_pfnTdIndirect == nullptr)
                 s_pfnTdIndirect = (PFN_TaskDialogIndirect)GetProcAddress(h, (LPCSTR)(INT_PTR)345);
-            s_pfnTdSimple = (PFN_TaskDialog)GetProcAddress(h, "TaskDialog");
-            if (s_pfnTdSimple == nullptr)
-                s_pfnTdSimple = (PFN_TaskDialog)GetProcAddress(h, (LPCSTR)(INT_PTR)344);
         }
     }
 
@@ -3360,22 +3444,25 @@ static int AppMsgBox(HWND hWnd, LPCWSTR pszText, LPCWSTR pszTitle, UINT uType)
         return nButton;
     }
 
-    // Last resort: simple TaskDialog (no ESC-without-Cancel guarantee).
-    if (s_pfnTdSimple != nullptr)
+    // Last resort: MessageBoxW. 15.03: EVERY tier must close with ESC like the
+    // TaskDialog tier does. The old simple-TaskDialog fallback is gone: its API
+    // cannot take TDF_ALLOW_DIALOG_CANCELLATION, so an OK-only box ignored ESC
+    // on the machines that landed there. MessageBoxW closes with ESC when a
+    // Cancel button exists, so an OK-only box gets one — and every non-OK
+    // answer maps back to IDOK, the same value the Indirect tier returns for
+    // ESC on MB_OK (MB_OK callers do not read the answer).
+    UINT uMb = uType;
+    if (uBtn == MB_OK)
     {
-        nButton = nDefault;
-        if (SUCCEEDED(s_pfnTdSimple(hWnd, nullptr, pszTitle, pszTitle, pszText,
-                                     dwCommon, pszIcon, &nButton, nullptr)))   // 14.08: the 9th (unused) verification out-param
-        {
-            s_nTdTierLast = 0;
-            if (nButton == 0)
-                nButton = (uBtn == MB_OK) ? IDOK : IDCANCEL;
-            return nButton;
-        }
+        uMb = (uType & ~0x0000000Fu) | MB_OKCANCEL;
     }
-
+    nButton = MessageBoxW(hWnd, pszText, pszTitle, uMb);
+    if (uBtn == MB_OK && nButton != IDOK)
+    {
+        nButton = IDOK;                         // ESC / Cancel / X / Alt+F4: dismissed
+    }
     s_nTdTierLast = 3;
-    return MessageBoxW(hWnd, pszText, pszTitle, uType);
+    return nButton;
 }
 
 #define MAX_LOADSTRING 100
@@ -3932,7 +4019,7 @@ COLORREF g_clrGutter = 0xFFFFFFFF;
 bool g_bTail = false;                           // View > Tail File: 2 s timer, reload on change, jump to the end
 bool g_bStdinDoc = false;                       // 11.00: the live doc came from the stdin pipe (tab title/label)
 bool g_bClipDoc = false;                        // 11.00: the live doc came from the clipboard (tab title/label)
-bool g_bTailJumpFirst = false;                  // 3.02: /tail o INI: la PRIMERA carga de un fichero salta a su última página
+bool g_bTailJumpFirst = false;                  // 3.02: /tail or INI: the FIRST load of a file jumps to its last page
 int g_iForcedView = -1;                         // /hex /utf8... initial view from the command line (first load only)
 DWORD* g_pBookmarks = nullptr;                  // bookmarked lines (current view), kept sorted
 ULONGLONG* g_pBookmarkOffs = nullptr;           // 5.9.2: absolute file offset of each bookmarked
@@ -4578,6 +4665,7 @@ void UpdateViewMenu(void);
 static bool CtxMenuIsInstalled(void);          // 8.13
 void ToggleContextMenu(void);                  // 8.13
 void EnterListerMode(const WCHAR* pszDir, const WCHAR* pszSelectLeaf = nullptr);   // 8.13 Phase 2; 12.11: pszSelectLeaf lands on the scan job (the search ran on the emptied list)
+bool ListerSelFilePath(WCHAR* pszOut, int cch);   // 15.03: full path of the selected Lister file entry (nullptr = predicate only)
 static void CsvSortCmd(void);                  // 9.01: F6 in CSV mode
 static void CsvFilterCmd(void);                // 9.01: F7
 static void CsvClearCmd(void);                 // 9.01: F8
@@ -4634,7 +4722,7 @@ static void ViewSiblingFile(int delta);        // Space=+1 / Backspace=-1 next/p
 void UpdateMenuEnable(void);                    // 7.03: grays what does not apply to the content / view on screen
 void SetView(int iNewView);
 void ApplyView(void);
-static bool BuildViewText(int iView, const BYTE* pBytes, DWORD cb, ULONGLONG cbAll, ULONGLONG qwBase, WCHAR** ppText, DWORD* pcch, DWORD* pdwSrcOff = nullptr, DWORD* pdwSrcLen = nullptr, bool* pbNormalized = nullptr);   // 3.02: pdwSrcOff/pdwSrcLen responden la ventana de BYTES que se decodificó (7.01: pProgJob eliminado, no hacía nada)
+static bool BuildViewText(int iView, const BYTE* pBytes, DWORD cb, ULONGLONG cbAll, ULONGLONG qwBase, WCHAR** ppText, DWORD* pcch, DWORD* pdwSrcOff = nullptr, DWORD* pdwSrcLen = nullptr, bool* pbNormalized = nullptr);   // 3.02: pdwSrcOff/pdwSrcLen answer the window of BYTES that was decoded (7.01: pProgJob removed, it did nothing)
 /* -------------------------------------------------------------------------------------------- */
 // 13.00: Image mode — WIC → 32bpp BGRA DIB, double-buffered BitBlt/StretchBlt,
 // wheel/key zoom, drag/arrow pan. Soft pixel cap avoids multi-gigapixel OOM.
@@ -4963,21 +5051,31 @@ static PFN_LoadIFilter            s_pfnLoadIFilter = nullptr;
 static PFN_BindIFilterFromStream  s_pfnBindFromStream = nullptr;
 static PFN_SHCreateStreamOnFileEx s_pfnShStream = nullptr;
 static bool                       s_ifilterApiTried = false;
+static volatile LONG              s_ifilterLock = 0;    // 15.01: LoadFile/ lister (UI) AND RunLoadJob (worker) call in — project-style Interlocked spin, no init needed
 
 static void IFilterEnsureApi(void)
 {
+    // 15.01: the lazy resolve raced (two threads could both LoadLibrary, one
+    // could observe tried=true with the pointers still null and skip IFilter
+    // for that load). One spin, first use only, happy path is one interlocked.
     if (s_ifilterApiTried) return;
-    s_ifilterApiTried = true;
-    HMODULE hq = LoadLibraryW(L"query.dll");
-    if (hq != nullptr)
+    while (InterlockedCompareExchange(&s_ifilterLock, 1, 0) != 0)
+        Sleep(0);
+    if (!s_ifilterApiTried)
     {
-        s_pfnBindFromStream = (PFN_BindIFilterFromStream)GetProcAddress(hq, "BindIFilterFromStream");
-        s_pfnLoadIFilter = (PFN_LoadIFilter)GetProcAddress(hq, "LoadIFilter");
+        HMODULE hq = LoadLibraryW(L"query.dll");
+        if (hq != nullptr)
+        {
+            s_pfnBindFromStream = (PFN_BindIFilterFromStream)GetProcAddress(hq, "BindIFilterFromStream");
+            s_pfnLoadIFilter = (PFN_LoadIFilter)GetProcAddress(hq, "LoadIFilter");
+        }
+        HMODULE hs = GetModuleHandleW(L"shlwapi.dll");
+        if (hs == nullptr) hs = LoadLibraryW(L"shlwapi.dll");
+        if (hs != nullptr)
+            s_pfnShStream = (PFN_SHCreateStreamOnFileEx)GetProcAddress(hs, "SHCreateStreamOnFileEx");
+        s_ifilterApiTried = true;
     }
-    HMODULE hs = GetModuleHandleW(L"shlwapi.dll");
-    if (hs == nullptr) hs = LoadLibraryW(L"shlwapi.dll");
-    if (hs != nullptr)
-        s_pfnShStream = (PFN_SHCreateStreamOnFileEx)GetProcAddress(hs, "SHCreateStreamOnFileEx");
+    InterlockedExchange(&s_ifilterLock, 0);
 }
 
 // Extensions we always handle ourselves (text, images, plain archives).
@@ -5029,13 +5127,12 @@ static bool IFilterExtNativeSkip(LPCWSTR ext)
         case 0x746172: // tar
         case 0x636162: // cab
         case 0x69736f: // iso
-        case 0x73766c: // svl — no
         case 0x73716c: // sql
         case 0x706870: // php
             return true;
         default: break;
         }
-        // 3-char: also c, h, go, rs, py, js, ts, sh, rb, md
+        // (1- and 2-letter packs are handled below — c, h, go, rs, py, js, ts, sh, rb, md)
     }
     if (n == 2 && (pack == 0x676f || pack == 0x7273 || pack == 0x7079 || pack == 0x6a73
                    || pack == 0x7473 || pack == 0x7368 || pack == 0x7262 || pack == 0x6d64
@@ -5103,9 +5200,20 @@ static bool IFilterExtInteresting(LPCWSTR path)
     el[n] = 0;
     if (n < 2) return false;
 
+    // 15.01: the cache raced (UI thread vs load worker — a torn ext[] could
+    // lstrcmpW past its NUL). The spin also covers the registry read: it is a
+    // cached HKCR value lookup (microseconds), the contention window is two
+    // threads per load at most.
+    while (InterlockedCompareExchange(&s_ifilterLock, 1, 0) != 0)
+        Sleep(0);
+
     for (int i = 0; i < s_n; i++)
         if (lstrcmpW(s_cache[i].ext, el) == 0)
-            return s_cache[i].has != 0;
+        {
+            const bool bHit = (s_cache[i].has != 0);
+            InterlockedExchange(&s_ifilterLock, 0);
+            return bHit;
+        }
 
     WCHAR key[64];
     // "\.pdf\PersistentHandler" — PathFindExtension already includes the dot
@@ -5121,6 +5229,7 @@ static bool IFilterExtInteresting(LPCWSTR path)
         s_cache[s_n].has = has ? 1 : 0;
         s_n++;
     }
+    InterlockedExchange(&s_ifilterLock, 0);
     return has;
 }
 
@@ -5132,16 +5241,13 @@ static bool IFilterExtractText(LPCWSTR pszPath, WCHAR** ppText, DWORD* pcch)
     if (ppText) *ppText = nullptr;
     if (pcch) *pcch = 0;
     if (pszPath == nullptr || pszPath[0] == 0) return false;
-    if (g_bIFilterDisable) return false;
+    // 15.01: the single caller (RunLoadJob) has already answered g_bIFilterDisable
+    // and IFilterExtInteresting — re-checking them here was dead weight, not defence.
 
     IFilterEnsureApi();
     if (s_pfnBindFromStream == nullptr && s_pfnLoadIFilter == nullptr)
         return false;
     if (s_pfnShStream == nullptr)
-        return false;
-
-    // Interesting check is cheap (cached); skip if no PersistentHandler.
-    if (!IFilterExtInteresting(pszPath))
         return false;
 
     const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -5219,6 +5325,7 @@ static bool IFilterExtractText(LPCWSTR pszPath, WCHAR** ppText, DWORD* pcch)
 
     DWORD cch = 0;
     bool any = false;
+    int nBarren = 0;                        // 15.01: consecutive S_OK/0-char GetText answers
     BYTE statBuf[kStatChunkBytes];
     for (;;)
     {
@@ -5239,9 +5346,14 @@ static bool IFilterExtractText(LPCWSTR pszPath, WCHAR** ppText, DWORD* pcch)
             if (FAILED(ht) && ht != FILTER_S_LAST_TEXT) break;
             if (n == 0)
             {
+                // 15.01: S_OK with no text must not spin — a broken filter that
+                // always answers 0 hung the load until cancel. 256 barren calls
+                // in a row = this chunk has no text; the chunk loop moves on.
                 if (ht == FILTER_S_LAST_TEXT) break;
+                if (++nBarren >= 256) break;
                 continue;
             }
+            nBarren = 0;
             if (cch + n + 2 > cchAlloc)
             {
                 DWORD neu = cchAlloc << 1;
@@ -5316,7 +5428,7 @@ static bool JpegReadExifTip(const BYTE* p, DWORD cb, WCHAR* tip, int cchTip)
             bool be = (tiff[0] == 'M' && tiff[1] == 'M');
             if (!(be || (tiff[0] == 'I' && tiff[1] == 'I'))) break;
             DWORD ifd0 = ExifGet32(tiff + 4, be);
-            if (ifd0 + 2 > tiffCb) break;
+            if ((ULONGLONG)ifd0 + 2 > (ULONGLONG)tiffCb) break;   // 15.01: 64-bit — ifd0 = 0xFFFFFFFE wrapped the 32-bit sum past the check
             WORD nTags = ExifGet16(tiff + ifd0, be);
             WCHAR make[40] = {}, model[40] = {}, date[24] = {};
             int orient = 0;
@@ -5328,6 +5440,10 @@ static bool JpegReadExifTip(const BYTE* p, DWORD cb, WCHAR* tip, int cchTip)
                 WORD type = ExifGet16(e + 2, be);
                 DWORD cnt = ExifGet32(e + 4, be);
                 DWORD valOff = ExifGet32(e + 8, be);
+                // 15.01: valOff in 64-bit bounds BEFORE forming the pointer — the
+                // old vp + cnt test ran pointer arithmetic that could already
+                // overflow on a file-supplied offset
+                if (type == 2 && cnt > 4 && ((ULONGLONG)valOff + cnt > (ULONGLONG)tiffCb)) break;
                 const BYTE* vp = (type == 2 && cnt > 4) ? (tiff + valOff) : (e + 8);
                 if (type == 2 && cnt > 0 && cnt < 64 && vp + cnt <= tiff + tiffCb)
                 {
@@ -6431,7 +6547,7 @@ static bool PosLookup(const WCHAR* pszPath, PosEntry* pE);   // 6.17/6.22: where
 static void SaveFilePosition(void);                  // 6.17: remember it
 // 6.22: new commands and helpers (definitions live in the 6.22 block, below About)
 void ExportViewDialog(HWND hWnd, bool bPreferSel = false);   // bPreferSel: the export dialog opens on Selection
-void ShowFileProperties(void);
+void ShowFileProperties(const WCHAR* pszPath);   // 15.03: nullptr = the file on screen; a path = the Lister selection
 void ShowStatistics(void);
 void StatusFlash(LPCWSTR pszText);              // 6.24: must be visible to FindInFiles / Split / Compare (def later)
 void CompareWithFile(HWND hWnd);                // 6.25: File > Compare with...
@@ -7904,7 +8020,7 @@ INT_PTR CALLBACK FindBytesProc(HWND, UINT, WPARAM, LPARAM);
 void RunByteSearch(const BYTE* pPat, DWORD cbPat);
 unsigned __stdcall SearchThreadProc(void* pParameter);           // worker: scans CB_READ_CHUNK chunks
 void ViewClipboardAsFile(void);                 // File > View Clipboard as File
-void ListAlternateStreams(void);                // File > Alternate Data Streams...
+void ListAlternateStreams(const WCHAR* pszPath);   // File > Alternate Data Streams... (15.03: nullptr = the file on screen)
 void ToggleBookmark(void);
 void NextBookmark(bool bForward);
 void ClearBookmarks(void);
@@ -8291,6 +8407,7 @@ bool InitInstance(HINSTANCE hInstance, int nCmdShow)
     // (was inside WM_CREATE). Any AddRecentEntry that ran earlier (stdin)
     // already updated g_szRecent; RebuildRecentMenu fills the popup from it.
     EnsureRecentMenu();
+    EncInstallViewMenu(FindSubMenuWithCommand(hWndMain, ID_VIEW_ANSI), EncApplyFromMenu);   // 15.00: View > Encoding (a silent no-op if no View menu carries ID_VIEW_ANSI)
 
     return(true);
 }
@@ -8785,6 +8902,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             SetAnsiCodePage(kCodePages[wmId - ID_ENC_CP00].cp);        // 6.18: Encoding > More ANSI code pages
             break;
         }
+        if (EncHandleCommand(wmId))          // 15.00: View > Encoding — recommended + all installed pages + Mac Roman + EBCDIC 037/500/1047
+        {
+            break;                            // statements only around the switch: never a declaration at case scope (the C2361 lesson)
+        }
         // Parse the menu selections:
         switch (wmId)
         {
@@ -8882,8 +9003,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             ToggleSplitView();
             break;
         case ID_FILE_PROPERTIES:              // 7.00: Properties... (metadata + hashes)
-            ShowFileProperties();
+        {
+            // 15.03: in the Lister the command rides the SELECTED file entry.
+            WCHAR szSelPath[MAX_PATH];
+            ShowFileProperties(ListerSelFilePath(szSelPath, MAX_PATH) ? szSelPath : nullptr);
             break;
+        }
         case ID_FILE_COMPARE:                 // 6.25
             CompareWithFile(hWnd);
             break;
@@ -9008,8 +9133,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             ViewClipboardAsFile();
             break;
         case ID_FILE_ADS:
-            ListAlternateStreams();
+        {
+            // 15.03: in the Lister the command rides the SELECTED file entry.
+            WCHAR szSelPath[MAX_PATH];
+            ListAlternateStreams(ListerSelFilePath(szSelPath, MAX_PATH) ? szSelPath : nullptr);
             break;
+        }
         case ID_SEARCH_GOTO:
             GoToDialog(hWnd);
             break;
@@ -9130,6 +9259,13 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             }
             break;
         case ID_VIEW_IMAGE:                       // 13.00
+            // 15.02: the Lister preview has no image view — the menu item is
+            // grayed there; the accelerator refuses politely, same contract as
+            // the other grayed commands.
+            if (g_bListerMode)
+            {
+                break;
+            }
             g_bCsvMode = false;
             if (g_bFilter) FilterClear(false);
             SetView(VIEW_IMAGE);
@@ -9228,7 +9364,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                         // Windows does not know made MultiByteToWideChar fail and the ANSI view
                         // came out EMPTY, silently. Unknown switches are ignored: never punish
                         // a typo.
-                        if (ParseU64(pszArg + 1 + 3, qw) && qw > 0 && qw < 65536 && IsValidCodePage((UINT)qw))
+                        if (ParseU64(pszArg + 1 + 3, qw) && qw > 0 && qw < 65536 && (IsValidCodePage((UINT)qw) || qw == ENC_MAC_ROMAN))   // 15.00: /cp:10000 = Mac Roman (the tables)
                         {
                             g_uCliCP = (UINT)qw;
                             g_uAnsiCP = g_uCliCP;
@@ -9746,6 +9882,23 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         else if (DragQueryFileW(hDrop, 0, szFile, _countof(szFile)) > 0)
         {
+            // 15.03: the dropped file's folder becomes the ACTIVE folder — the
+            // next Lister open lists it (EnterListerMode prefers g_szListerDir)
+            // and Space / Backspace walk it from there. Main view only: inside
+            // the Lister the dir is live state (its listing is on screen), and
+            // the state push/pop around the mode would stomp the write anyway —
+            // there the loaded file's directory answers through the
+            // current-file fallback in EnterListerMode.
+            if (!g_bListerMode)
+            {
+                WCHAR szDropDir[MAX_PATH];
+                lstrcpynW(szDropDir, szFile, MAX_PATH);
+                PathRemoveFileSpecW(szDropDir);
+                if (szDropDir[0] != L'\0')
+                {
+                    lstrcpynW(g_szListerDir, szDropDir, MAX_PATH);
+                }
+            }
             LoadFile(szFile);       // LoadFile refuses work while a load is in flight
         }
         DragFinish(hDrop);
@@ -10761,7 +10914,8 @@ struct EbcdicTable
         }
     }
 };
-static const EbcdicTable g_EbcdicTable;
+static EbcdicTable g_EbcdicTable;        // 15.00: no longer const — View > Encoding swaps the EBCDIC variant (037/500/1047) in place; every .w consumer stays untouched
+static UINT g_uEbcDicVar = 37;            // the variant the EBCDIC view decodes with (37 = the built-in page)
 
 // Forward declarations of file-scope statics defined LATER in this file (used here).
 static void PostSearchDone(UINT uCode, unsigned uGen);
@@ -11879,6 +12033,21 @@ static bool WfEncodePattern(int iView, const WCHAR* szPat, UINT uCP, BYTE* pOut,
     }
     if (iView == VIEW_ANSI)
     {
+        if (uCP == ENC_MAC_ROMAN)                       // 15.00: the inverse of the Mac Roman table — there is no WideCharToMultiByte page
+        {
+            const int nPat = lstrlenW(szPat);
+            for (int k = 0; k < nPat; k++)
+            {
+                unsigned char bEnc = 0;
+                if (cb + 1 > (int)cbOut || !EncEncodeChar(ENC_MAC_ROMAN, (unsigned short)szPat[k], &bEnc))
+                {
+                    return false;                      // not representable: the decode path (this block's own rule)
+                }
+                pOut[cb++] = bEnc;
+            }
+            *pcbOut = (DWORD)cb;
+            return true;
+        }
         BOOL bDefUsed = FALSE;
         cb = WideCharToMultiByte(uCP, 0, szPat, -1, (LPSTR)pOut, (int)cbOut - 1, nullptr, &bDefUsed);
         if (cb <= 0 || bDefUsed)
@@ -12156,7 +12325,15 @@ static bool WfDecodeChunk(int iView, UINT uCP, const BYTE* p, DWORD cb, ULONGLON
         Ws7Decode(p, cb, pText);
         cch = (int)cb;
     }
-    else
+    else if (uCP == ENC_MAC_ROMAN)              // 15.00: table-backed — Windows installs no Mac pages, MultiByteToWideChar cannot
+    {
+        const unsigned short* t = EncTableOf(ENC_MAC_ROMAN);
+        for (DWORD k = 0; k < cb; k++)
+        {
+            pText[cch++] = (WCHAR)t[p[k]];
+        }
+    }
+        else
     {
         cch = MultiByteToWideChar((iView == VIEW_UTF8) ? CP_UTF8 : uCP, 0, (LPCSTR)p, (int)cb, pText, (int)cb);
         // 13.55: the `if (cch < 0) cch = 0;` that stood here is gone —
@@ -13079,6 +13256,12 @@ unsigned __stdcall HashThreadProc(void* pParameter)
     {
         WCHAR* p = g_szHashResult;
         const WCHAR* pEnd = g_szHashResult + (_countof(g_szHashResult) - 8);
+        // 15.03: CRC-32 first — the cheap always-computed one leads, the
+        // BCrypt digests (MD5, SHA-1/256/512) follow.
+        if (p + 24 < pEnd)
+        {
+            p += wsprintfW(p, L"CRC-32: %08X", crc ^ 0xFFFFFFFFu);
+        }
         for (int i = 0; i < nSlots; i++)
         {
             if (p >= pEnd)
@@ -13093,11 +13276,6 @@ unsigned __stdcall HashThreadProc(void* pParameter)
             p += wsprintfW(p, L"%s: ", slots[i].pszLabel);
             HashAppendHex(p, slots[i].abDigest, slots[i].cbDigest);
             *p = L'\0';
-        }
-        if (p + 24 < pEnd)
-        {
-            const DWORD crcFinal = crc ^ 0xFFFFFFFFu;
-            p += wsprintfW(p, L"\r\nCRC-32: %08X", crcFinal);
         }
     }
     PostMessage(hWndMain, WM_APP_HASHDONE, (WPARAM)(bCancel ? 0 : (bOk ? 1 : 0xFFFFFFFF)), 0);
@@ -13125,15 +13303,18 @@ static void FxFileTimeText(const FILETIME& ft, WCHAR* psz, int cch)
     }
 }
 
-void ShowFileProperties(void)
+void ShowFileProperties(const WCHAR* pszPath)
 {
-    if (g_szCurrentFile[0] == L'\0')
+    // 15.03: pszPath rides the Lister's selected file entry; nullptr/empty
+    // keeps the historic behavior (the file whose bytes are on screen).
+    const WCHAR* pszFile = (pszPath != nullptr && pszPath[0] != L'\0') ? pszPath : g_szCurrentFile;
+    if (pszFile[0] == L'\0')
     {
         AppMsgBox(hWndMain, L"There is no file loaded.", szTitle, MB_OK | MB_ICONINFORMATION);
         return;
     }
     WIN32_FILE_ATTRIBUTE_DATA fad;
-    if (!GetFileAttributesExW(g_szCurrentFile, GetFileExInfoStandard, &fad))
+    if (!GetFileAttributesExW(pszFile, GetFileExInfoStandard, &fad))
     {
         AppMsgBox(hWndMain, L"The file no longer exists on disk.", szTitle, MB_OK | MB_ICONWARNING);
         return;
@@ -13161,8 +13342,18 @@ void ShowFileProperties(void)
         }
     }
     WCHAR szPage[160];
-    wsprintfW(szPage, L"On screen: %s  |  %I64u..%I64u of %I64u bytes",
-        ViewLabel(iView), g_qwBase, g_qwBase + (ULONGLONG)cbFile, g_cbFileTotal);
+    // 15.03: a Lister selection is usually NOT the file on screen — say so
+    // instead of quoting the current page's geometry.
+    const bool bSameDoc = (_wcsicmp(pszFile, g_szCurrentFile) == 0);
+    if (bSameDoc)
+    {
+        wsprintfW(szPage, L"On screen: %s  |  %I64u..%I64u of %I64u bytes",
+            ViewLabel(iView), g_qwBase, g_qwBase + (ULONGLONG)cbFile, g_cbFileTotal);
+    }
+    else
+    {
+        lstrcpynW(szPage, L"Selected in the Lister — not open in the viewer.", (int)_countof(szPage));
+    }
     // 6.27: one dialog only — stash metadata, hash worker completes the box.
     // The busy check comes FIRST: writing g_szPropText before it let a second
     // Properties overwrite the text a running hash was going to combine with
@@ -13172,7 +13363,7 @@ void ShowFileProperties(void)
         // 13.41: only the SAME file can ride the running hash — a different
         // file's request was silently discarded while the message promised a
         // dialog (which then showed the FIRST file's metadata + digests).
-        if (_wcsicmp(g_szHashFile, g_szCurrentFile) == 0)
+        if (_wcsicmp(g_szHashFile, pszFile) == 0)   // 15.03: the requested path
         {
             g_bPropPending = true;
             StatusFlash(L"A hash is already running; Properties will show when it finishes.");
@@ -13183,13 +13374,24 @@ void ShowFileProperties(void)
         }
         return;
     }
-    wsprintfW(g_szPropText,
-        L"%s\r\n\r\nSize: %s bytes (%I64u)\r\nCreated:   %s\r\nModified:  %s\r\nAccessed:  %s\r\nAttributes: %s\r\n\r\n%s\r\nBookmarks on this page: %d",
-        g_szCurrentFile, szSize, cbSize, szCreated, szWritten, szAccessed, szAttr, szPage, g_cBookmarks);
+    if (bSameDoc)
+    {
+        wsprintfW(g_szPropText,
+            L"%s\r\n\r\nSize: %s bytes (%I64u)\r\nCreated:   %s\r\nModified:  %s\r\nAccessed:  %s\r\nAttributes: %s\r\n\r\n%s\r\nBookmarks on this page: %d",
+            pszFile, szSize, cbSize, szCreated, szWritten, szAccessed, szAttr, szPage, g_cBookmarks);
+    }
+    else
+    {
+        // 15.03: a different file's request — no page line, no bookmark count
+        // that belongs to the document on screen.
+        wsprintfW(g_szPropText,
+            L"%s\r\n\r\nSize: %s bytes (%I64u)\r\nCreated:   %s\r\nModified:  %s\r\nAccessed:  %s\r\nAttributes: %s",
+            pszFile, szSize, cbSize, szCreated, szWritten, szAccessed, szAttr);
+    }
     StatusFlash(L"Properties: computing hashes... (ESC cancels)");
     g_bPropPending = true;
     InterlockedExchange(&g_bHashCancel, 0);
-    (void)lstrcpynW(g_szHashFile, g_szCurrentFile, MAX_PATH);
+    (void)lstrcpynW(g_szHashFile, pszFile, MAX_PATH);   // 15.03: the requested path — the worker hashes exactly this
     uintptr_t uThread = _beginthreadex(nullptr, 0, HashThreadProc, nullptr, 0, nullptr);
     if (uThread != 0)
     {
@@ -14016,7 +14218,7 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
                                     break;
                                 }
                             }
-                            // 13.24 FIX (regresión 13.23): the decode buffer is a caller
+                            // 13.24 FIX (13.23 regression): the decode buffer is a caller
                             // view, not an allocation to adopt — WfDecodeChunk returns it in
                             // chunk.pText, and "delete[] pTextOwned" freed the grow-only buffer
                             // mid-loop (chunk 2 wrote into freed memory; the final cleanup
@@ -14879,6 +15081,20 @@ static void UpdateTitleForDoc(void)
     else
     {
         lstrcpynW(szFull, szTitle, (int)_countof(szFull));
+    }
+    // 15.00: the content-decode chain names the layers on screen (Base64 \x2192 Hex).
+    {
+        const wchar_t* pszChain = DecChainText();
+        if (pszChain != nullptr)
+        {
+            WCHAR szDec[96];
+            const int nHave = lstrlenW(szFull);
+            const int nAdd = wnsprintfW(szDec, (int)_countof(szDec), L"  \x2014  %s", pszChain);
+            if (nAdd > 0 && nHave + nAdd < (int)_countof(szFull))
+            {
+                memcpy(szFull + nHave, szDec, (size_t)(nAdd + 1) * sizeof(WCHAR));
+            }
+        }
     }
     SetWindowTextW(hWndMain, szFull);
 }
@@ -17149,8 +17365,10 @@ void RunLoadJob(LoadJob* pJob)
 
     // 14.03a PERF: IFilter first for PDF/DOC/MSG — skip multi-MB binary page read
     // when a registered filter returns text. Page nav / forced view / F3 raw skip this.
-    if (!pJob->bSkipIFilter && !pJob->bStdin && pJob->qwBase == 0 && !pJob->bKeepView
-        && !ViewIsAny(g_iForcedView) && IFilterExtInteresting(pJob->szPath))
+    // 15.01: the shared "fresh full load, raw, no forced view" gate has a name now.
+    const bool bFreshRawLoad = (!pJob->bSkipIFilter && !pJob->bStdin && pJob->qwBase == 0 && !pJob->bKeepView
+        && !ViewIsAny(g_iForcedView));
+    if (bFreshRawLoad && IFilterExtInteresting(pJob->szPath))
     {
         WCHAR* pFilt = nullptr;
         DWORD cchFilt = 0;
@@ -17167,46 +17385,50 @@ void RunLoadJob(LoadJob* pJob)
             TV_BuildLineIndex(pJob->pText, (int)pJob->cchText, &pJob->pLineStarts, &pJob->cLines, &pJob->iMaxLineChars);
             return;
         }
-        // 14.14: FB2 (XML) and lone XHTML/HTML ebooks — harvest without IFilter/ZIP
+    }
+    // 14.14: FB2 (XML) and lone XHTML/HTML ebooks — harvest without IFilter/ZIP.
+    // 15.01: NOT inside the IFilter gate any more — the default Disable-IFilter
+    // build (and every .fb2/.xhtml without a PersistentHandler) answered false
+    // there and the harvest never ran. Same fresh-raw-load rules, its own gate.
+    if (bFreshRawLoad)
+    {
+        const WCHAR* e = PathFindExtensionW(pJob->szPath);
+        if (e && (lstrcmpiW(e, L".fb2") == 0 || lstrcmpiW(e, L".htm") == 0
+                  || lstrcmpiW(e, L".html") == 0 || lstrcmpiW(e, L".xhtml") == 0))
         {
-            const WCHAR* e = PathFindExtensionW(pJob->szPath);
-            if (e && (lstrcmpiW(e, L".fb2") == 0 || lstrcmpiW(e, L".htm") == 0
-                      || lstrcmpiW(e, L".html") == 0 || lstrcmpiW(e, L".xhtml") == 0))
+            HANDLE hf = CreateFileW(pJob->szPath, GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+            if (hf != INVALID_HANDLE_VALUE)
             {
-                HANDLE hf = CreateFileW(pJob->szPath, GENERIC_READ,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                    nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-                if (hf != INVALID_HANDLE_VALUE)
+                LARGE_INTEGER li = {};
+                if (GetFileSizeEx(hf, &li) && li.QuadPart > 0 && li.QuadPart < 32 * 1024 * 1024)
                 {
-                    LARGE_INTEGER li = {};
-                    if (GetFileSizeEx(hf, &li) && li.QuadPart > 0 && li.QuadPart < 32 * 1024 * 1024)
+                    DWORD cb = (DWORD)li.QuadPart;
+                    BYTE* raw = new (std::nothrow) BYTE[cb + 2];
+                    DWORD rd = 0;
+                    if (raw && ReadFile(hf, raw, cb, &rd, nullptr) && rd > 32)
                     {
-                        DWORD cb = (DWORD)li.QuadPart;
-                        BYTE* raw = new (std::nothrow) BYTE[cb + 2];
-                        DWORD rd = 0;
-                        if (raw && ReadFile(hf, raw, cb, &rd, nullptr) && rd > 32)
+                        size_t cchH = 0;
+                        WCHAR* harv = DocXmlHarvestText(raw, rd, &cchH);
+                        delete[] raw;
+                        CloseHandle(hf);
+                        if (harv && cchH > 16)
                         {
-                            size_t cchH = 0;
-                            WCHAR* harv = DocXmlHarvestText(raw, rd, &cchH);
-                            delete[] raw;
-                            CloseHandle(hf);
-                            if (harv && cchH > 16)
-                            {
-                                pJob->pText = harv;
-                                pJob->cchText = (DWORD)cchH;
-                                pJob->iDetected = VIEW_UTF16;
-                                pJob->cbFile = 0;
-                                pJob->pBytes = nullptr;
-                                pJob->cbOnDisk = li.QuadPart;
-                                TV_BuildLineIndex(pJob->pText, (int)pJob->cchText, &pJob->pLineStarts, &pJob->cLines, &pJob->iMaxLineChars);
-                                return;
-                            }
-                            if (harv) delete[] harv;
+                            pJob->pText = harv;
+                            pJob->cchText = (DWORD)cchH;
+                            pJob->iDetected = VIEW_UTF16;
+                            pJob->cbFile = 0;
+                            pJob->pBytes = nullptr;
+                            pJob->cbOnDisk = li.QuadPart;
+                            TV_BuildLineIndex(pJob->pText, (int)pJob->cchText, &pJob->pLineStarts, &pJob->cLines, &pJob->iMaxLineChars);
+                            return;
                         }
-                        else { delete[] raw; CloseHandle(hf); }
+                        if (harv) delete[] harv;
                     }
-                    else CloseHandle(hf);
+                    else { delete[] raw; CloseHandle(hf); }
                 }
+                else CloseHandle(hf);
             }
         }
     }
@@ -17825,6 +18047,22 @@ void ApplyLoadResult(LoadJob* pJob)
     g_cbFileTotal = pJob->cbOnDisk;         // REAL size: status bar + truncation notices
     g_qwBase = pJob->qwBase;                 // file offset of the page now on screen
     iView = pJob->iDetected;
+    // 15.00: a new document adopted — the decode chain state goes with it (belt;
+    // the content fingerprint in 4MoreDecode.cpp is the braces). Then one quiet hint
+    // when the whole document is a decodable layer — the StatusFlash the export path
+    // already uses, nothing modal.
+    DecResetDoc();
+    if (pFileBytes != nullptr && cbFile > 0)
+    {
+        const int iDecFmt = DecDetect(pFileBytes, cbFile, nullptr);
+        if (iDecFmt != DECFMT_NONE)
+        {
+            WCHAR szDecHint[96];
+            wnsprintfW(szDecHint, (int)_countof(szDecHint), L"%s detected \x2014 Enter/Space decodes",
+                DecFmtName(iDecFmt));
+            StatusFlash(szDecHint);
+        }
+    }
     if (!pJob->bKeepView)
     {
         // 6.16: the file's TEXT encoding, even when it opened as hex (Mode > Text must not fall back to ANSI)
@@ -18655,7 +18893,7 @@ static bool LooksLikeUTF8Text(const BYTE* pBytes, DWORD cb)
 // leaves strays: CP1252 accents sit mid-word, UTF-8 continuation bytes mask
 // to punctuation/control, CP437 Greek masks below 0x20. Pure ASCII has no
 // high bytes at all, and a CP1252 text whose accents ALL sit at word ends
-// ("todo é a final de palabra") still fails on the soft-CR requirement and
+// (every é parked at a word end) still fails on the soft-CR requirement and
 // because every word masks to the same letter.
 static bool Ws7IsWordByte(BYTE m)
 {
@@ -20424,11 +20662,11 @@ static void TV_SyncState(void)
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         }
     }
-    // 5.3: el pincel greenbar vive y muere AQUI, junto al flag que lo usa
-    // (idempotente). Antes solo lo creaban ToggleGreenbar y
-    // RecreateEditControl, asi que un Greenbar=1 restaurado del INI pintaba
-    // la PRIMERA carga sin franjas (hbrGreen quedaba null) hasta que el
-    // usuario alternaba la opcion dos veces.
+    // 5.3: the greenbar brush lives and dies HERE, next to the flag that uses
+    // it (idempotent). Before, only ToggleGreenbar and RecreateEditControl
+    // created it, so a Greenbar=1 restored from the INI painted the FIRST load
+    // with no bands (hbrGreen stayed null) until the user toggled the option
+    // twice.
     g_tv.bGreenbar = g_bGreenbar;
     TV_SyncBrush(g_tv.bGreenbar, g_tv.hbrGreen, ColorOrDefault(g_clrGreenbar, ThGreenbar()));
     // 5.8: the current-line band brush lives and dies here too, with the
@@ -22891,7 +23129,7 @@ static void TV_PaintChunkTabs(HDC hdc, const TextViewState* pState, int xBase, i
 // ============================================================================================
 static void SetAnsiCodePage(UINT cp)
 {
-    if (cp != CP_ACP && !IsValidCodePage(cp))
+    if (cp != CP_ACP && cp != ENC_MAC_ROMAN && !IsValidCodePage(cp))    // 15.00: Mac Roman is table-backed, never "installed"
     {
         AppMsgBox(hWndMain, L"This code page is not installed on this system.", szTitle, MB_OK | MB_ICONWARNING);
         return;
@@ -22914,6 +23152,115 @@ static void SetAnsiCodePage(UINT cp)
         SetView(VIEW_ANSI);
     }
     UpdateViewMenu();
+}
+
+// ============================================================================================
+// 15.00 ENTER/SPACE CONTENT DECODE + VIEW > ENCODING APPLY
+// ListerDecodeStep is the whole keyboard feature: DecStep peels one detected layer
+// (Base64 / Base64URL / Quoted-Printable / compact hex / percent-encoding — alta;
+// uuencode / xxencode / yEnc / PEM / framed ASCII85 — media), DecInstallBuf installs
+// the result as the document, and the existing view plumbing rebuilds the rest
+// (detect, rebuild, filter, menus, title, status). The chain state lives inside
+// 4MoreDecode.cpp (the host keeps no handle); ownership: DecInstallBuf frees a buffer
+// only while it is STILL installed as pFileBytes — once any load path swaps
+// pFileBytes, that buffer belongs to the loader's lifecycle, never ours again.
+// ============================================================================================
+static BYTE* g_pDecBuf = nullptr;             // the decoded bytes installed as pFileBytes (ours only while installed)
+static void DecInstallBuf(const unsigned char* p, size_t n)
+{
+    if (g_pDecBuf == pFileBytes)
+    {
+        delete[] g_pDecBuf;                    // still ours: a load path frees it once IT swaps pFileBytes
+    }
+    g_pDecBuf = new BYTE[(n > 0) ? n : 1];
+    if (n > 0)
+    {
+        memcpy(g_pDecBuf, p, n);
+    }
+    pFileBytes = g_pDecBuf;
+    cbFile = (DWORD)n;
+    g_cbFileTotal = (ULONGLONG)n;              // the decoded content is the whole document now
+    g_qwBase = 0;
+}
+static void EncLoadEbcDicTable(unsigned cp)    // 15.00: the variant swap (037 is byte-for-byte the built-in page)
+{
+    const unsigned short* t = EncTableOf(cp);
+    if (t == nullptr)
+    {
+        return;
+    }
+    for (int k = 0; k < 256; k++)
+    {
+        g_EbcdicTable.w[k] = (WCHAR)t[k];
+    }
+    g_uEbcDicVar = cp;
+}
+static void EncApplyFromMenu(unsigned cp)     // the View > Encoding pick (4MoreDecode calls back here)
+{
+    if (cp == 37 || cp == 500 || cp == 1047)  // the EBCDIC family: swap the table the EBCDIC view decodes with
+    {
+        EncLoadEbcDicTable(cp);
+        if (iView == VIEW_EBCDIC)
+        {
+            if (pFileBytes != nullptr && cbFile > 0)
+            {
+                ShowViewSafely();             // same view, another table — SetView would return at once
+                if (g_bFilter)
+                {
+                    ApplyFilterToPage();      // 9.09 (3rd pass): same rule as SetView
+                }
+            }
+        }
+        else
+        {
+            SetView(VIEW_EBCDIC);             // like SetAnsiCodePage: switch to the view the pick applies to
+        }
+    }
+    else
+    {
+        SetAnsiCodePage(cp);                   // CP_ACP / any Windows page / ENC_MAC_ROMAN (the table-backed ANSI)
+    }
+    UpdateViewMenu();
+}
+static bool ListerDecodeStep(void)            // 15.00: one Enter/Space press on the text view
+{
+    if (pFileBytes == nullptr || cbFile == 0)
+    {
+        return false;
+    }
+    if (iView == VIEW_HEX || iView == VIEW_IMAGE)
+    {
+        return false;                          // there the key keeps its old meaning (advance)
+    }
+    const unsigned char* p; size_t n;
+    const int rc = DecStep((const unsigned char*)pFileBytes, (size_t)cbFile, &p, &n);
+    if (rc < 0)
+    {
+        return false;                          // nothing detected / the cycle ended: the key's old behaviour
+    }
+    DecInstallBuf(p, n);
+    g_bCsvMode = false;                        // a table of the old decoding makes no sense (6.18's own rule)
+    const int iNew = (n > 0) ? DetectTextView(pFileBytes, cbFile) : VIEW_ANSI;   // a decoded PE/zip lands in hex, honestly
+    if (iNew == iView)
+    {
+        ShowViewSafely();
+        if (g_bFilter)
+        {
+            ApplyFilterToPage();
+        }
+    }
+    else
+    {
+        if (g_bFilter)
+        {
+            FilterClear(false);                // the filter's line indices belong to the text that just left
+        }
+        SetView(iNew);
+    }
+    UpdateViewMenu();
+    UpdateTitleForDoc();
+    UpdateStatusBar(true);
+    return true;
 }
 
 // a view picked from the menu: CSV off, and the SAME view is rebuilt (SetView returns at once for it)
@@ -24220,6 +24567,29 @@ static void ListerCopySelectedPaths(int iWhich)
         ClipboardSetText(hWndMain, out.c_str(), (int)out.size(), false);
 }
 
+// 15.03: full path of the SELECTED Lister entry — file entries only (no "..",
+// no directories): File > Properties and File > ADS ride the selection while
+// the Lister is the view. pszOut == nullptr asks the predicate only.
+bool ListerSelFilePath(WCHAR* pszOut, int cch)
+{
+    if (!g_bListerMode || g_iListerSel < 0 || g_iListerSel >= g_cLister || g_pLister == nullptr)
+    {
+        return false;
+    }
+    const ListerEntry& e = g_pLister[g_iListerSel];
+    if (e.isUp || e.isDir)
+    {
+        return false;
+    }
+    if (pszOut == nullptr)
+    {
+        return true;
+    }
+    lstrcpynW(pszOut, g_szListerDir, cch);
+    PathAppendW(pszOut, LName(e));
+    return pszOut[0] != L'\0';
+}
+
 // The file helpers that end both the image menu and the text menu.
 static void TV_AppendFileItems(HMENU hMenu, bool bFile)
 {
@@ -25228,12 +25598,19 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             g_iCaretCol = -1;
             TV_ScrollCaret();
             return 0;
+        case VK_RETURN:    // 15.00: Enter joins Space — LIST.COM's two "do it" keys, like the file list (12.10)
         case VK_SPACE:
             // 9.00: inside a ZIP member → next file entry in the archive.
             // Otherwise 8.13: next file in the same directory.
+            // 15.00: a detected Base64 / Base64URL / QP / compact hex / percent /
+            // uuencode / xxencode / yEnc / PEM / ASCII85 layer takes the key FIRST;
+            // once the chain wrapped back to the original bytes the keys are their
+            // old selves again (DecStep answers -1 for the rest of the document).
             // Always consumed so a read-only view never beeps.
             if (!bCtrl && !bShift)
             {
+                if (ListerDecodeStep())
+                    return 0;
                 if (g_bZipReturn && g_pZip != nullptr)
                     ZipViewSibling(+1);
                 else
@@ -25825,6 +26202,8 @@ void UpdateViewMenu(void)
                     ((iView == VIEW_ANSI && g_uAnsiCP == kCodePages[k].cp) ? MF_CHECKED : MF_UNCHECKED));
             }
         }
+        EncUpdateMenuChecks((iView == VIEW_ANSI) ? ((g_uAnsiCP == CP_ACP) ? ENC_SEL_SYSTEM : g_uAnsiCP)
+                          : (iView == VIEW_EBCDIC) ? g_uEbcDicVar : ENC_SEL_NONE);   // 15.00: the new menu's radio ticks
         CheckMenuItem(hViewMenu, ID_VIEW_TAIL, MF_BYCOMMAND | (g_bTail ? MF_CHECKED : MF_UNCHECKED));
     }
     HMENU hBar = GetMenu(hWndMain);
@@ -25914,6 +26293,41 @@ static inline void MenuEnableCmd(HMENU hBar, UINT uCmd, bool bOn)
     EnableMenuItem(hBar, uCmd, MF_BYCOMMAND | (bOn ? MF_ENABLED : MF_GRAYED));
 }
 
+// 15.02: a popup whose entries would ALL open grayed is dead weight on screen —
+// gray the popup item itself, bar level included. Deep first: an inner all-gray
+// popup has already been grayed when its parent's entries are judged, and
+// GetMenuState then reports it grayed. Gray-ONLY: it never re-enables, so the
+// per-popup holds in UpdateMenuEnable (Export, Encoding, Hex Layout, Find,
+// bookmarks...) keep their say; this pass only catches what they miss.
+static void MenuGrayAllGrayPopups(HMENU hMenu)
+{
+    const int c = GetMenuItemCount(hMenu);
+    for (int i = 0; i < c; i++)
+    {
+        HMENU hSub = GetSubMenu(hMenu, i);
+        if (hSub == nullptr)
+        {
+            continue;
+        }
+        MenuGrayAllGrayPopups(hSub);
+        bool bAny = false;
+        const int cs = GetMenuItemCount(hSub);
+        for (int j = 0; j < cs && !bAny; j++)
+        {
+            const UINT st = GetMenuState(hSub, j, MF_BYPOSITION);
+            if (st == (UINT)-1 || (st & (MF_SEPARATOR | MF_GRAYED | MF_DISABLED)))
+            {
+                continue;                       // separator, grayed item, or an all-gray popup the pass fixed above
+            }
+            bAny = true;
+        }
+        if (!bAny)
+        {
+            EnableMenuItem(hMenu, (UINT)i, MF_BYPOSITION | MF_GRAYED);
+        }
+    }
+}
+
 // 7.03: enables / grays every command by what is on screen: no content = nothing to find, copy, export,
 // compare...; no selection = no copy; hex = no encoding, wrap, filter, whitespace; text / CSV = no hex layout
 // and no hex "copy as". (The accelerators still reach the handlers, which already refuse politely.)
@@ -25935,7 +26349,7 @@ void UpdateMenuEnable(void)
     const bool bHex = (iView == VIEW_HEX);
 
     // File
-    MenuEnableCmd(hBar, ID_FILE_ADS, bFile);
+    MenuEnableCmd(hBar, ID_FILE_ADS, bFile || ListerSelFilePath(nullptr, 0));   // 15.03: or a Lister file entry is selected
     // 11.01: the Lister is already on screen in Lister mode — re-running it
     // would only rebuild the same folder; gray it while it is the view.
     MenuEnableCmd(hBar, ID_FILE_LISTER, !g_bListerMode);
@@ -25950,7 +26364,8 @@ void UpdateMenuEnable(void)
     MenuEnableCmd(hBar, ID_FILE_EXPORT, bContent);
     MenuEnableCmd(hBar, ID_FILE_EXPORTSEL, bSel);
     MenuEnablePopupHolding(hBar, ID_FILE_EXPORT, bContent);
-    MenuEnableCmd(hBar, ID_FILE_PROPERTIES, bFile);
+    // 15.03: Properties / ADS also ride the Lister's selected file entry.
+    MenuEnableCmd(hBar, ID_FILE_PROPERTIES, bFile || ListerSelFilePath(nullptr, 0));
     MenuEnableCmd(hBar, ID_FILE_COMPARE, bFile);
     MenuEnableCmd(hBar, ID_COMPARE_NEXT, bFile && g_cCmpHits > 0);
     MenuEnableCmd(hBar, ID_COMPARE_PREV, bFile && g_cCmpHits > 0);
@@ -26009,6 +26424,7 @@ void UpdateMenuEnable(void)
     // View
     MenuEnableCmd(hBar, ID_VIEW_MODE_TEXT, bBytes);
     MenuEnableCmd(hBar, ID_VIEW_HEX, bBytes);
+    MenuEnableCmd(hBar, ID_VIEW_IMAGE, bBytes && !g_bListerMode);   // 15.02: the Lister preview cannot show an image view
     MenuEnableCmd(hBar, ID_VIEW_CSV, bBytes);
     MenuEnableCmd(hBar, ID_CSV_SORT, g_bCsvMode && g_csvValid);          // 9.01
     MenuEnableCmd(hBar, ID_CSV_FILTER, g_bCsvMode && g_csvValid);
@@ -26031,6 +26447,9 @@ void UpdateMenuEnable(void)
     MenuEnableCmd(hBar, ID_VIEW_WHITESPACE, !bHex);
     MenuEnableCmd(hBar, ID_OPTIONS_FILTER, bContent && !bHex);
     MenuEnableCmd(hBar, ID_OPTIONS_HILITEALL, bContent);
+
+    // 15.02: the general close-out — no popup opens all-gray (see the helper above)
+    MenuGrayAllGrayPopups(hBar);
 }
 
 
@@ -28894,7 +29313,20 @@ static void CsvRender(int iKeepLine, int iKeepCol)
     // says which record you are on). Its width follows the row count.
     int iGutW = 3;
     {
-        int nMax = (int)ord.size();
+        // 15.03: the same stable bound the line-number gutter uses (see
+        // GutterWidth) — the live record count re-widened the column on every
+        // preview and page jump.
+        ULONGLONG cbKnown = g_cbFileTotal;
+        if (cbKnown == 0 && g_pJob != nullptr && g_pJob->cbOnDisk != 0)
+        {
+            cbKnown = g_pJob->cbOnDisk;
+        }
+        ULONGLONG cbBound = (ULONGLONG)PageCapBytes();
+        if (cbKnown != 0 && cbKnown < cbBound)
+        {
+            cbBound = cbKnown;
+        }
+        int nMax = (int)(cbBound / 2 + 1);
         int nDig = 1;
         while (nMax >= 10) { nMax /= 10; nDig++; }
         if (iGutW < nDig + 1) iGutW = nDig + 1;         // room for "#" and one pad
@@ -30716,8 +31148,8 @@ void GoToOffset(ULONGLONG qwOff)
     }
     if (g_bInByteSearch)
     {
-        // 3.02: LoadPage rechazaría en silencio el trabajo; sin este aviso
-        // el usuario no sabe por qué el Go To no hace nada.
+        // 3.02: LoadPage would refuse the job silently; without this notice the
+        // user cannot tell why Go To does nothing.
         AppMsgBox(hWndMain, L"A raw-file search is running; press ESC to cancel it or wait for it to finish.", szTitle, MB_OK | MB_ICONINFORMATION);
         return;
     }
@@ -30736,10 +31168,10 @@ void GoToOffset(ULONGLONG qwOff)
     }
     ULONGLONG cbPage = PageCapBytes();
     ULONGLONG qwBase = (qwOff / cbPage) * cbPage;
-    // 3.02: el goto diferido se arma SOLO si la página se aceptó. Antes un
-    // LoadPage rechazado (Find Bytes en marcha) dejaba g_qwPendingGoto
-    // huérfano y la siguiente página que sí cargara posicionaba el caret en
-    // un offset pedido minutos antes.
+    // 3.02: the deferred goto is armed ONLY if the page was accepted. Before, a
+    // refused LoadPage (Find Bytes running) left g_qwPendingGoto orphaned and
+    // the NEXT page that did load parked the caret at an offset requested
+    // minutes earlier.
     if (LoadPage(qwBase, false))
     {
         g_qwPendingGoto = qwOff;        // consumed in ApplyLoadResult
@@ -31661,6 +32093,7 @@ void ViewClipboardAsFile(void)
     }
     ResetViewer();                         // clears whatever was on screen (and the current file)
     g_bClipDoc = true;                     // 11.00: identity for the tab title / label (11.00 flags)
+    DecResetDoc();                          // 15.00: a fresh document — the decode chain goes with it
     pFileBytes = pClip;
     cbFile = cbClip;
     g_cbFileTotal = cbClip;
@@ -31713,9 +32146,12 @@ void ViewClipboardAsFile(void)
 // (Vista+) is resolved dynamically: every toolchain compiles this file and
 // older systems get a clear "not available" instead of a load error. A stream
 // can then be opened with File > Open... typing <file>:<stream> as the name.
-void ListAlternateStreams(void)
+void ListAlternateStreams(const WCHAR* pszPath)
 {
-    if (g_szCurrentFile[0] == L'\0')
+    // 15.03: pszPath rides the Lister's selected file entry; nullptr/empty
+    // keeps the historic behavior (the file whose bytes are on screen).
+    const WCHAR* pszFile = (pszPath != nullptr && pszPath[0] != L'\0') ? pszPath : g_szCurrentFile;
+    if (pszFile[0] == L'\0')
     {
         AppMsgBox(hWndMain, L"Load a file first: alternate streams belong to a file.", szTitle, MB_OK | MB_ICONINFORMATION);
         return;
@@ -31732,7 +32168,7 @@ void ListAlternateStreams(void)
     }
     struct STREAM_DATA { LARGE_INTEGER StreamSize; WCHAR cStreamName[MAX_PATH + 36]; };        // WIN32_FIND_STREAM_DATA
     STREAM_DATA sd;
-    HANDLE hFind = pfnFFS(g_szCurrentFile, 0 /* FindStreamInfoStandard */, &sd, 0);
+    HANDLE hFind = pfnFFS(pszFile, 0 /* FindStreamInfoStandard */, &sd, 0);   // 15.03: the requested path
     if (hFind == INVALID_HANDLE_VALUE)
     {
         AppMsgBox(hWndMain, L"The file has no alternate data streams, or its file system does not support them (NTFS does).", szTitle, MB_OK | MB_ICONINFORMATION);
@@ -31862,9 +32298,37 @@ int GutterWidth(void)
         // 9.10: under a filter the labels print ORIGINAL line numbers
         // (g_pFilterOrig[iLine] + 1, ascending): size the column for the
         // largest one, not the kept count, or 7-digit labels clip in a
-        // 4-digit column.
-        int cLines = (g_bFilter && g_pFilterOrig != nullptr && g_cFilterShown > 0)
-            ? g_pFilterOrig[g_cFilterShown - 1] + 1 : TV_LineCount();   // V5: works for custom control and EDIT
+        // 4-digit column. The filter stays live by design: its size follows
+        // the user's filter, not the delivery.
+        // 15.03: ONE stable width per document. Sizing by the LIVE count made
+        // the column breathe — every preview of a big file re-widened it, the
+        // scroll extension of an unknown-size document kept it growing, and
+        // Ctrl+Home from a deep page replayed the whole growth (the
+        // "widening bar" field report). Size it for the largest line number
+        // the page can EVER hold instead — the page cap over the minimum
+        // 2 bytes a line spends (content + break), capped by the document's
+        // own size when that is known (the in-flight job already knows it
+        // before the first preview lands) — so the width is decided once and
+        // never changes while bytes stream in or pages jump.
+        int cLines;
+        if (g_bFilter && g_pFilterOrig != nullptr && g_cFilterShown > 0)
+        {
+            cLines = g_pFilterOrig[g_cFilterShown - 1] + 1;
+        }
+        else
+        {
+            ULONGLONG cbKnown = g_cbFileTotal;
+            if (cbKnown == 0 && g_pJob != nullptr && g_pJob->cbOnDisk != 0)
+            {
+                cbKnown = g_pJob->cbOnDisk;     // the loading document: its size is already known
+            }
+            ULONGLONG cbBound = (ULONGLONG)PageCapBytes();
+            if (cbKnown != 0 && cbKnown < cbBound)
+            {
+                cbBound = cbKnown;
+            }
+            cLines = (int)(cbBound / 2 + 1);
+        }
         int cDigits = 4;                        // minimum column: 4 digits
         while (cLines >= 10000)
         {
@@ -32132,16 +32596,15 @@ void PaintGutter(HDC hdcOpt)
     static POLYTEXTW atxt[512];
     static WCHAR szLabels[512][24];        // a hex offset (at most 16 digits) or a line number
     int ctxt = 0;
-    // 5.5: CRÍTICO, el bug de las últimas filas sin número. La condición
-    // comparaba y (coordenadas del PADRE, las etiquetas empiezan en
-    // y = iRulerH) contra rcEdit.bottom (coordenadas del CONTROL, que mide
-    // iRulerH menos que el hueco del padre): con la regla activa el bucle
-    // dejaba de etiquetar 1-2 filas antes de tiempo (exactamente las dos
-    // últimas de la captura). El borde correcto es el del hueco completo
-    // en coordenadas del padre, y la condición "y < borde" (no
-    // "y + alto <= borde") para que una fila parcialmente visible reciba
-    // su número igual que recibe su texto: el recuento de etiquetas queda
-    // clavado al recuento de filas del WM_PAINT del control.
+    // 5.5: CRITICAL, the bug of the last rows without a number. The condition
+    // compared y (PARENT coordinates, the labels start at y = iRulerH) against
+    // rcEdit.bottom (CONTROL coordinates, which measures iRulerH less than the
+    // parent's span): with the ruler on, the loop stopped labelling 1-2 rows
+    // early (exactly the last two in the capture). The correct edge is the one
+    // of the full span in parent coordinates, and the test is "y < edge" (not
+    // "y + height <= edge") so a partially visible row receives its number
+    // exactly like it receives its text: the label count stays pinned to the
+    // control's WM_PAINT row count.
     int yGutBottom = iRulerH + rcEdit.bottom;
     int y = iRulerH;   // 5.4: labels start where the control starts
     // 10.39: the wrap walk's row bound (the same ceiling TV_WrapRowsOfLine's
@@ -32795,9 +33258,14 @@ void EnterZipMode(LPCWSTR pszPath)
             else if (lstrcmpiW(ext, L".epub") == 0)
             {
                 // Prefer chapter under Text/OEBPS, skip nav/toc/cover; else largest .xhtml
+                // 15.01: chapters and the fallback must not share one bestSz pool — a
+                // large cover.html (no chapter marker) pinned the pool and a smaller
+                // chapter never replaced it (the viewer opened the cover)
                 iAuto = -1;
                 int iBest = -1;
+                int iOther = -1;
                 unsigned long long bestSz = 0;
+                unsigned long long otherSz = 0;
                 const unsigned nZ = ZipCount(g_pZip);
                 for (unsigned zi = 0; zi < nZ && zi < 50000u; zi++)
                 {
@@ -32829,10 +33297,10 @@ void EnterZipMode(LPCWSTR pszPath)
                     {
                         if (ucomp >= bestSz) { bestSz = ucomp; iBest = (int)zi; }
                     }
-                    else if (iBest < 0 && ucomp >= bestSz)
-                    { bestSz = ucomp; iBest = (int)zi; }
+                    else if (ucomp >= otherSz)
+                    { otherSz = ucomp; iOther = (int)zi; }
                 }
-                iAuto = iBest;
+                iAuto = (iBest >= 0) ? iBest : iOther;
                 if (iAuto < 0) iAuto = ZipFindMemberEndsWith(g_pZip, ".xhtml");
                 if (iAuto < 0) iAuto = ZipFindMemberEndsWith(g_pZip, ".html");
             }
@@ -37448,23 +37916,31 @@ static WCHAR* DocXmlHarvestText(const BYTE* pUtf8, size_t cb, size_t* pCch)
             if (i + 5 < cch && src[i+1]==L'a' && src[i+2]==L'p' && src[i+3]==L'o' && src[i+4]==L's' && src[i+5]==L';') { out[o++] = L'\''; i += 5; continue; }
             if (i + 2 < cch && src[i+1]==L'#')
             {
-                int j = i + 2; unsigned v = 0; int nDig = 0;
+                int j = i + 2; unsigned v = 0;
                 if (j < cch && (src[j]==L'x' || src[j]==L'X'))
                 {
                     for (j++; j < cch && src[j] != L';'; j++)
                     {
                         WCHAR h = src[j];
+                        // 15.01: v only grows — once it reaches the acceptance bound no
+                        // further digit can bring it back, so break BEFORE the multiply.
+                        // The 14.08 digit cap ran AFTER it: a 9th hex digit wrapped mod
+                        // 2^32 and could land inside the accepted range.
+                        if (v >= 0x110000u) break;
                         if (h >= L'0' && h <= L'9') v = v * 16 + (unsigned)(h - L'0');
                         else if (h >= L'a' && h <= L'f') v = v * 16 + 10u + (unsigned)(h - L'a');
                         else if (h >= L'A' && h <= L'F') v = v * 16 + 10u + (unsigned)(h - L'A');
                         else break;
-                        if (++nDig > 8) break;   // 14.08: a long entity wrapped mod 2^32 and passed the range check
                     }
                 }
                 else
                 {
                     while (j < cch && src[j] >= L'0' && src[j] <= L'9')
-                    { v = v * 10 + (unsigned)(src[j] - L'0'); j++; if (++nDig > 10) break; }   // 14.08: same wrap guard
+                    {
+                        if (v >= 0x110000u) break;   // 15.01: same early bound (the 10-digit decimal cap wrapped too)
+                        v = v * 10 + (unsigned)(src[j] - L'0');
+                        j++;
+                    }
                 }
                 if (j < cch && src[j] == L';' && v > 0 && v < 0x110000u)
                 {

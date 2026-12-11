@@ -1,4 +1,4 @@
-// 4More.rc — recursos del visor (Build 14.01)
+// 4More.rc — recursos del visor (Build 14.03)
 //
 // 13.56: auditoría profunda post-13.55 — unificación de los cinco filtros
 // de rango de vistas (ViewIsEncoding / ViewIsAny) y tiendas muertas fuera
@@ -397,8 +397,8 @@
 // the About box shows: name, purpose, version. Synced with APP_VERSION
 // (4More.cpp) and the manifest at each release.
 1 VERSIONINFO
- FILEVERSION    14,1,0,0
- PRODUCTVERSION 14,1,0,0
+ FILEVERSION 14,20,0,0
+ PRODUCTVERSION 14,20,0,0
  FILEFLAGSMASK  0x3fL
  FILEFLAGS      0x0L
  FILEOS         0x40004L
@@ -409,11 +409,11 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription",  "4More - read-only file viewer: pages, encodings, hex."
-            VALUE "FileVersion",      "14.01.0.0"
+            VALUE "FileVersion", "14.20"
             VALUE "InternalName",     "4More"
             VALUE "OriginalFilename", "4More.exe"
             VALUE "ProductName",      "4More"
-            VALUE "ProductVersion",   "14.01.0.0"
+            VALUE "ProductVersion", "14.20"
         END
     END
     BLOCK "VarFileInfo"
@@ -521,6 +521,8 @@ BEGIN
         BEGIN
             MENUITEM "&Next Bookmark\tShift+F2",        ID_EDIT_NEXTBOOKMARK
             MENUITEM "&Previous Bookmark\tCtrl+F2",     ID_EDIT_PREVBOOKMARK
+            MENUITEM SEPARATOR
+            MENUITEM "&Manage Bookmarks...",             ID_EDIT_BOOKMARKS
         END
     END
     POPUP "&Search"
@@ -629,6 +631,9 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "Font &+\tCtrl++",                     ID_VIEW_FONTPLUS
         MENUITEM "Font &-\tCtrl+-",                      ID_VIEW_FONTMINUS
+        MENUITEM SEPARATOR
+        MENUITEM "Always on &Top",                       ID_VIEW_TOPMOST
+        MENUITEM "Document &Text (vs XML)",              ID_VIEW_DOCXML
     END
     POPUP "&Options"
     BEGIN
@@ -652,6 +657,8 @@ BEGIN
         END
         MENUITEM "&Highlight Current Line",              ID_VIEW_HILITE
         MENUITEM "ESC to E&xit",                         ID_VIEW_ESCEXIT
+        MENUITEM "Always on &Top",                       ID_VIEW_TOPMOST
+        MENUITEM "&Disable IFilter",                     ID_OPTIONS_NOIFILTER
         MENUITEM "&Load Session on Start",               ID_OPTIONS_LOADSESSION
         MENUITEM SEPARATOR
         MENUITEM "&Context Menu / Send To",              ID_OPTIONS_CTXMENU
@@ -907,11 +914,12 @@ BEGIN
     COMBOBOX        IDC_PREF_SYNTAX, 90, 108, 208, 160, CBS_DROPDOWNLIST | WS_TABSTOP
 END
 
-IDD_PREFPAGE_BEHAVIOR DIALOGEX 0, 0, 280, 154
+IDD_PREFPAGE_BEHAVIOR DIALOGEX 0, 0, 280, 168
 STYLE WS_CHILD | DS_CONTROL | DS_SETFONT
 FONT 8, "MS Shell Dlg 2", 400, 0, 0x1
 BEGIN
     AUTOCHECKBOX    "ESC e&xits 4More when idle", ID_VIEW_ESCEXIT, 10, 6, 200, 10
+    AUTOCHECKBOX    "&Disable IFilter (recommended; avoids Shell launch)", ID_OPTIONS_NOIFILTER, 10, 160, 260, 10
     AUTOCHECKBOX    "&Minimize to system tray", ID_PREF_MINTOTRAY, 10, 20, 200, 10
     AUTOCHECKBOX    "&Load session on start (tabs and positions)", ID_OPTIONS_LOADSESSION, 10, 34, 200, 10
     AUTOCHECKBOX    "Reopen &last file (single)", ID_PREF_REOPENLAST, 10, 48, 200, 10
@@ -967,6 +975,22 @@ END
 
 /////////////////////////////////////////////////////////////////////////////
 // Tabla de cadenas
+
+
+/////////////////////////////////////////////////////////////////////////////
+// 14.02: Bookmarks manager
+
+IDD_BOOKMARKS DIALOGEX 0, 0, 360, 200
+STYLE DS_MODALFRAME | WS_CAPTION | WS_SYSMENU | WS_POPUP
+CAPTION "Bookmarks"
+FONT 8, "MS Shell Dlg 2", 400, 0, 0x1
+BEGIN
+    LISTBOX         IDC_BM_LIST, 8, 8, 344, 150, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP
+    PUSHBUTTON      "&Go", IDC_BM_GOTO, 8, 166, 50, 14
+    PUSHBUTTON      "&Delete", IDC_BM_DELETE, 64, 166, 50, 14
+    PUSHBUTTON      "&Clear all", IDC_BM_CLEAR, 120, 166, 50, 14
+    DEFPUSHBUTTON   "Close", IDCANCEL, 302, 166, 50, 14
+END
 
 STRINGTABLE
 BEGIN

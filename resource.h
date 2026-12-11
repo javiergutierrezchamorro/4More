@@ -259,14 +259,28 @@
 #define ID_PREF_CLRGREEN                1144
 #define ID_PREF_CLRGUTTER               1145
 
+// 14.02: P1.5 Always on top / P1.2 mark manager / P1.6 copy listing / P1.3 document view
+#define ID_VIEW_TOPMOST                 32962   // View > Always on Top
+#define ID_EDIT_BOOKMARKS               32963   // Edit > Bookmarks... (manager dialog)
+#define ID_LISTER_COPYLIST              32964   // Lister context: Copy listing
+#define ID_LISTER_COPYLIST_TAGGED       32965   // Lister context: Copy tagged listing
+#define ID_VIEW_DOCXML                  32966   // toggle document text <-> raw XML
+#define ID_OPTIONS_NOIFILTER            32967   // Options > Disable IFilter
+
+#define IDD_BOOKMARKS                   142     // Bookmarks manager dialog
+#define IDC_BM_LIST                     1149
+#define IDC_BM_GOTO                     1150
+#define IDC_BM_DELETE                   1151
+#define IDC_BM_CLEAR                    1152
+
 // Next default values for new objects
 // 
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NO_MFC                     1
-#define _APS_NEXT_RESOURCE_VALUE        142
-#define _APS_NEXT_COMMAND_VALUE         32962
-#define _APS_NEXT_CONTROL_VALUE         1149
+#define _APS_NEXT_RESOURCE_VALUE        143
+#define _APS_NEXT_COMMAND_VALUE         32968
+#define _APS_NEXT_CONTROL_VALUE         1153
 #define _APS_NEXT_SYMED_VALUE           110
 #endif
 #endif

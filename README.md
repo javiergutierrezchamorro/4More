@@ -1,5 +1,29 @@
 # 4More
 
+## 14.03a — audit 14.00–14.03
+
+- **FIX:** `g_bDocText` only preference (toggle to XML no longer disables harvest on next doc).
+- **PERF:** IFilter runs *before* the binary page read (PDF/DOC/MSG skip multi-MB load when a filter works).
+- **PERF:** Lister InfoTip opens the file once; WIC size only for image-like rows.
+- **SIMP:** removed unused IFilter typedefs / STAT_CHUNK dummy struct.
+
+## 14.03 — IFilter text (PDF/DOC/MSG) + Lister image InfoTip/EXIF
+
+- **P2.8 IFilter:** `query.dll` `LoadIFilter` (dynamic). Registered filters turn PDF/DOC/MSG/… into searchable UTF-16 text; no filter → silent fallback to the previous view.
+- **P2.11 InfoTip:** Lister `LVN_GETINFOTIP` — type (magic), size, image dimensions (WIC, no full decode), JPEG EXIF (camera/date/orientation from APP1).
+
+## 14.02 — P1.1–P1.6 complete + TaskDialog bootstrap fix
+
+- **TaskDialog:** `AppTdBootstrapProcessV6` no longer `LoadLibraryW("comctl32")` before process-default actctx (was mapping 5.82 → plain MessageBox).
+- **P1.5 Always on Top:** View + Options; INI `TopMost`.
+- **P1.1 Pattern history:** last 16 for Find / Find Bytes / Go To (`[FindHistory]` / `[BytesHistory]` / `[GotoHistory]`).
+- **P1.2 Quick marks:** `Alt+Shift+0..9` set, `Alt+0..9` jump; **Edit → Bookmarks → Manage Bookmarks…**.
+- **P1.6 Copy listing:** Lister context **Copy listing** / **Copy tagged listing** (TSV).
+- **P1.3 Document text:**
+  - Auto-open primary member: `.docx` → `word/document.xml`, `.odt` → `content.xml`, `.epub` → first `.xhtml`/`.html`, `.xlsx` → `sheet1.xml`.
+  - Harvest to readable UTF-8; raw XML kept for toggle.
+  - **View → Document Text (vs XML)** (`ID_VIEW_DOCXML`).
+
 ## 14.01 — Lister F-keys work (pre-translate) + Refresh = Ctrl+R
 
 F2/F4/F5–F8/Del worked from the context menu but not from the keyboard: the

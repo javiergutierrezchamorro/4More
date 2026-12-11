@@ -1,5 +1,151 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
+   Build 14.20 (F3 raw vs Enter IFilter):
+   - F3 / ListerViewSelected: g_bLoadSkipIFilter — never IFilter or soft harvest.
+   - Enter/Space: still honour Disable IFilter preference.
+
+   Build 14.19 (paint paths):
+   - PaintGutter(HDC): reuse WM_PAINT DC (skip GetDC/ReleaseDC on expose).
+   - Lister NM_CUSTOMDRAW: use CDIS_SELECTED from uItemState (no GetItemState).
+
+   Build 14.18 (C2181 ListView macro else):
+   - ListerToggleSelect: brace if/else around ListView_SetItemState (macro has
+     inner if; bare else bound to the wrong if).
+
+   Build 14.17 (perceived speed):
+   - WM_CLOSE: ShowWindow hide first; no CoFree/Wait on prewarm at exit.
+   - First paint: PREVIEW_REST 32KB; gate uses DETECT_WINDOW_BYTES.
+   - Destroy joins 200->100 ms; IconPrewarmStop(0).
+
+   Build 14.16 (perf):
+   - IFilter: 8K GetText chunks, 256K initial buffer, no per-chunk ZeroMemory.
+   - IFilterExtNativeSkip: packed-extension fast path before string table.
+   - DocXmlHarvest: single MultiByteToWideChar (no size-query pass).
+
+   Build 14.15 (full-pass clean):
+   - DocXmlHarvest: no C++ lambdas (MSVC/ARM64-friendly static helpers).
+   - TaskDialog tier0 reuses s_pfnTdIndirect cache.
+   - 13.x–14.14 feature set re-checked; no lost P1/P2 entry points.
+
+   Build 14.14 (EPUB/FB2/HTML text + harvest fix):
+   - DocXmlHarvestText: all text outside tags (nested span OK); skip script/style;
+     block breaks; numeric entities; UTF-8 BOM.
+   - EPUB: open largest chapter-like .xhtml (skip nav/toc/cover), not first match.
+   - FB2/HTML/XHTML: harvest on load without IFilter.
+
+   Build 14.13 (13.00–14.12 regression pass):
+   - Verified 13.x core (Lister/ZIP/tabs/CSV/image/FIF/hash/compare/tray/themes)
+     and 14.x (history, marks, DocXml, TopMost, IFilter, TD, Ins select) present.
+   - FIX: empty if after CreateActCtx in TaskDialog context helper.
+
+   Build 14.12 (14.00–14.11 audit):
+   - IconPrewarmStop helper (WM_CLOSE / ListerReturn / restart).
+   - Exit: EmptyClipboard only if CF_HDROP present (keep user text).
+   - Features from 14.00–14.11 verified intact (IFilter, TD ESC, Ins select,
+     history, marks, TopMost, DocXml, copy listing).
+
+   Build 14.11 (TaskDialog ESC + Ins = select):
+   - AppMsgBox: TaskDialogIndirect first with TDF_ALLOW_DIALOG_CANCELLATION
+     so ESC/X closes like MessageBox; simple TaskDialog() only as fallback.
+   - Lister Ins: toggle ListView selection (Ctrl+Click style) + advance focus;
+     T still toggles the separate tag marker.
+
+   Build 14.10 (IFilter rewrite):
+   - FIX: IFILTER_INIT_INDEXING_ONLY was 64 (wrong); real flag is 0x4000.
+   - Prefer BindIFilterFromStream over LoadIFilter(path) (no shell open).
+   - Unified API resolve; removed dead IPersistFile GUID; leaner text cap 8M.
+   - CoFreeUnusedLibraries deferred (return/exit) — was on every extract.
+
+   Build 14.09 (real TaskDialog + 14.x audit):
+   - AppMsgBox: prefer TaskDialog() API (reliable); Indirect + private ctx fallback;
+     About reports last REAL dialog (not a probe that only checked GetProcAddress).
+   - Removed AppTdProbe false "direct"; dead per-file icon path cache.
+
+   Build 14.08 (Alt+F4 from Lister must not Open with):
+   - Root cause: F4 "Open with" (ShellExecuteEx) fired on Alt+F4 after ESC from
+     a preview (focus left on TextView / LVN_KEYDOWN without Alt guard).
+   - g_bAppExiting in WM_CLOSE; ListerOpOpenWith ignores Alt and shutdown;
+     SetFocus(ListView) on return; hide/disable LV before destroy.
+
+   Build 14.07 (Lister exit after preview: no Shell open; g_hIconPrewarm decl):
+   - g_hIconPrewarm declared with other globals (before WndProc) — C2065 fix.
+   - LvIconIndex: removed real-path SHGetFileInfo (loaded assoc apps on paint).
+   - ListerReturnFromFile: ReleaseViewContent + CoFreeUnusedLibraries + cancel prewarm.
+
+   Build 14.06 (Lister exit: no associated-app launch; real TaskDialog; prewarm join):
+   - WM_CLOSE: cancel icon prewarm + join handle (was holding CRT exit on SHGetFileInfo);
+     EmptyClipboard; CoFreeUnusedLibraries (IFilter out-of-proc hosts).
+   - IFilter: CoFreeUnusedLibraries after filter release.
+   - AppMsgBox: hInstance=NULL, always main instruction, no TDF_SIZE_TO_CONTENT
+     (failed call looked like MessageBox while About probe said direct).
+
+   Build 14.05 (IFilter off by default; no Shell on exit; faster close; TD probe):
+   - Disable IFilter defaults ON (INI IFilterDisable=1) — filters were launching
+     the associated app around exit via IPersistFile/LoadIFilter hosts.
+   - IFilter: IPersistStream only (IPersistFile::Load removed).
+   - Exit: worker joins 200 ms max; window already hidden on WM_CLOSE.
+   - TaskDialog: AppTdProbe at startup + About; reports capability not n/a.
+
+   Build 14.04 (audit 14.00–14.03e + TaskDialog process-default harden):
+   - TaskDialog: bootstrap tries RT_MANIFEST 1 then 401 then %%TEMP%%, handles
+     PROCESS_DEFAULT_ALREADY_SET; still no early LoadLibrary of comctl32.
+   - IFilter: IFILTER_INIT_* guards if filter.h absent.
+   - Close: WM_CLOSE still hides first (14.03e).
+
+   Build 14.03e (perceived close speed):
+   - WM_CLOSE hides the main window immediately, cancels workers, then
+     DestroyWindow — joins and SaveSettings run with no visible frozen UI.
+
+   Build 14.03d (IFilter no Shell launch + faster exit):
+   - IFilter prefers IPersistStream + IFILTER_INIT_INDEXING_ONLY (avoids
+     filters that ShellExecute the document / Open-with on IPersistFile::Load).
+   - GetText loop honours g_bLoadCancel; WM_DESTROY waits 3s not 10s on load.
+   - Lister Open-with: only if Lister visible; no SEE_MASK_FLAG_DDEWAIT.
+
+   Build 14.03c (dynamic IFilter format discovery):
+   - IFilter extensions come from HKCR\.ext\PersistentHandler (process cache);
+     no hardcoded PDF/DOC list. Native text/image/archive exts still skipped.
+   - Disable IFilter still short-circuits everything.
+
+   Build 14.03b (IFilter preview + ESC/Lister selection):
+   - NEW: Options > Disable IFilter (INI IFilterDisable=0 default).
+   - FIX: CoInitializeEx on the IFilter worker path (PDF was HEX: COM never inited).
+   - FIX: Lister Enter on .docx/.dotx/.pdf prefers IFilter text (LoadFile + skip ZIP);
+     pure .zip/.7z still EnterZipMode. Fallback to ZIP/Office list if filter fails.
+   - FIX: ESC order — ZipReturn before ListerReturn (document.xml leaf no longer
+     steals selection; back lands on the .docx in the Lister).
+   - FIX: LvSyncSel clears multi-select then focuses one row (no gray leftover).
+   - ADD: .dotx/.dotm/.docm and friends in IFilter extension list.
+
+   Build 14.03a (audit 14.00–14.03: fix/cleanup/perf):
+   - FIX: g_bDocText was both preference and view state — toggling to raw XML
+     disabled harvest on the next document. Split: harvest always on doc members;
+     g_bDocText only selects text vs XML display.
+   - FIX: IFilter only when DetectDefaultView returns VIEW_HEX (avoid slow
+     filter on already-readable text; silent still).
+   - FIX/PERF: Lister InfoTip opens the file ONCE (magic + EXIF share the head);
+     WIC size probe only for image-like extensions/magic.
+   - SIMP: drop dead IFilter typedefs / unused APP_STAT_CHUNK_LOOSE.
+   - PERF: ZipFindMemberEndsWith stops early; EXIF strings via CP_ACP.
+   - Version identity: APP_VERSION stays 14.03 (audit release).
+
+   Build 14.03 (P2.8 IFilter text + P2.11 Lister image InfoTip/EXIF):
+   - NEW P2.8: IFilter bridge via query.dll LoadIFilter (dynamic). PDF/DOC/MSG/…
+     become searchable text when a filter is registered; silent no-op otherwise.
+   - NEW P2.11: Lister LVN_GETINFOTIP — type, size, image dims (WIC), JPEG EXIF
+     (camera/date/orientation from APP1) without full decode.
+   - Version identity: APP_VERSION / rc / manifest / README -> 14.03.
+
+   Build 14.02 (P1.1–P1.6 + TaskDialog bootstrap fix):
+   - FIX: AppTdBootstrapProcessV6 no longer LoadLibraryW("comctl32") before the
+     process-default activation context (mapped 5.82 → every AppMsgBox fell to MessageBoxW).
+   - NEW P1.5: View/Options > Always on Top (g_bTopMost, INI TopMost).
+   - NEW P1.1: Find / Find Bytes / Go To history (16 each; INI FindHistory/BytesHistory/GotoHistory).
+   - NEW P1.2: Alt+Shift+0..9 set mark, Alt+0..9 jump; Edit > Manage Bookmarks...
+   - NEW P1.6: Lister context Copy listing / Copy tagged listing (TSV clipboard).
+   - NEW P1.3: DocXmlHarvestText for document.xml / content.xml / xhtml members → readable text.
+   - Version identity: APP_VERSION / rc / manifest / README -> 14.02.
+
    Build 14.01 (Lister F-keys actually fire — loop pre-translate + Ctrl+R refresh):
    - FIX: F2/F4/F5–F8/Del never reached the ListView: the accelerator table
      ate them (F2=Bookmark, F5=Refresh, F6–F8=CSV sort/filter/clear) and
@@ -2711,7 +2857,7 @@
 
 // Version shown in Help > About, the TaskDialog footer (13.54) and the tray.
 // Keep in sync with 4More.rc. Defined BEFORE AppMsgBox: its footer cites it.
-#define APP_VERSION L"14.01"
+#define APP_VERSION L"14.20"
 
 /* -------------------------------------------------------------------------------------------- */
 // 6.26: AppMsgBox — TaskDialog when available (Vista+ via dynamic comctl32), else MessageBoxW.
@@ -2790,6 +2936,7 @@ typedef struct APP_TASKDIALOGCONFIG {
 } APP_TASKDIALOGCONFIG;
 
 typedef HRESULT (WINAPI *PFN_TaskDialogIndirect)(const APP_TASKDIALOGCONFIG*, int*, int*, BOOL*);
+typedef HRESULT (WINAPI *PFN_TaskDialog)(HWND, HINSTANCE, PCWSTR, PCWSTR, PCWSTR, DWORD, PCWSTR, int*, BOOL*);   // 14.08: the 9th param (pfVerificationFlagChecked) is real — 8 broke the stack on x86 stdcall
 
 // Resolve TaskDialogIndirect on a GIVEN module handle. 13.58: the old
 // AppResolveTaskDialogIndirect / AppGetTaskDialogIndirect pair cached one
@@ -2828,7 +2975,9 @@ static PFN_TaskDialogIndirect AppTdResolveOnModule(HMODULE hComctl)
 // 13.57/13.61: which activation path served the LAST dialog (Help > About).
 //   0 = direct, 1 = ctx 401, 2 = ctx temp, 3 = MessageBoxW, -1 = none yet.
 // Field DebugView traces (AppTdTrace / OutputDebugStringW) removed in 13.61.
-static int s_nTdTierLast = -1;
+static int s_nTdTierLast = -1;          // last REAL AppMsgBox path (not probe)
+static PFN_TaskDialogIndirect s_pfnTdIndirect = nullptr;
+static PFN_TaskDialog         s_pfnTdSimple   = nullptr;
 static int AppMsgBoxLastTier(void)
 {
     return s_nTdTierLast;
@@ -2838,7 +2987,7 @@ static int AppMsgBoxLastTier(void)
 // resource living inside hModule. INVALID_HANDLE_VALUE on failure (resource
 // absent, wrong module) — the caller moves on to the next tier.
 static HANDLE AppTdEnsureContext(HANDLE* phCache, bool* pbTried, HMODULE hModule,
-                                 LPCWSTR pszResourceName, int nTier)
+                                 LPCWSTR pszResourceName)
 {
     if (!*pbTried)
     {
@@ -2850,9 +2999,6 @@ static HANDLE AppTdEnsureContext(HANDLE* phCache, bool* pbTried, HMODULE hModule
         act.hModule = hModule;
         act.lpResourceName = pszResourceName;
         *phCache = CreateActCtxW(&act);                     // INVALID_HANDLE_VALUE on failure
-        if (*phCache == INVALID_HANDLE_VALUE)
-        {
-                    }
     }
     return *phCache;
 }
@@ -2914,9 +3060,6 @@ static HANDLE AppTdEnsureTempContext(HANDLE* phCache, bool* pbTried)
             act.lpSource = szPath;
             *phCache = CreateActCtxW(&act);
         }
-        if (*phCache == INVALID_HANDLE_VALUE)
-        {
-                    }
     }
     return *phCache;
 }
@@ -2931,21 +3074,20 @@ static HANDLE AppTdEnsureTempContext(HANDLE* phCache, bool* pbTried)
 // the ladder cannot lose its v6 export mid-session.
 static HRESULT AppTdShowInContext(HANDLE hCtx, const APP_TASKDIALOGCONFIG* pCfg, int* pnButton, int nTier)
 {
+    UNREFERENCED_PARAMETER(nTier);
     ULONG_PTR ulCookie = 0;
+    if (hCtx == nullptr || hCtx == INVALID_HANDLE_VALUE)
+        return E_NOTIMPL;
     if (!ActivateActCtx(hCtx, &ulCookie))
-    {
-                return E_NOTIMPL;
-    }
+        return E_NOTIMPL;
     HRESULT hr = E_NOTIMPL;
+    // Resolve while the private context is active so SxS can map 6.x.
     HMODULE h = LoadLibraryW(L"comctl32.dll");
-    if (h != nullptr)
-    {
-        PFN_TaskDialogIndirect pfn = AppTdResolveOnModule(h);
-        if (pfn != nullptr)
-        {
-            hr = pfn(pCfg, pnButton, nullptr, nullptr);
-        }
-    }
+    if (h == nullptr)
+        h = GetModuleHandleW(L"comctl32.dll");
+    PFN_TaskDialogIndirect pfn = AppTdResolveOnModule(h);
+    if (pfn != nullptr)
+        hr = pfn(pCfg, pnButton, nullptr, nullptr);
     DeactivateActCtx(0, ulCookie);
     return hr;
 }
@@ -2986,35 +3128,43 @@ static HRESULT AppTdShowInContext(HANDLE hCtx, const APP_TASKDIALOGCONFIG* pCfg,
 // never deactivated — the context lives for the process.
 static void AppTdBootstrapProcessV6(void)
 {
-    HMODULE hAlready = GetModuleHandleW(L"comctl32.dll");
-    if (hAlready == nullptr)
+    // Never LoadLibraryW("comctl32") before a v6 activation context: the first
+    // mapping sticks for the process and private-context LoadLibrary may still
+    // return 5.82 (no TaskDialogIndirect) → every AppMsgBox becomes MessageBoxW.
     {
-        hAlready = LoadLibraryW(L"comctl32.dll");
-    }
-    if (AppTdResolveOnModule(hAlready) != nullptr)
-    {
-                return;
+        HMODULE hAlready = GetModuleHandleW(L"comctl32.dll");
+        if (hAlready != nullptr && AppTdResolveOnModule(hAlready) != nullptr)
+            return;   // already v6
     }
 
+    HMODULE hExe = GetModuleHandleW(nullptr);
     HANDLE hCtx = INVALID_HANDLE_VALUE;
 
-    // Prefer the inert RT_MANIFEST id 401 embedded by 4More.rc.
+    // Prefer RT_MANIFEST id 1 (process manifest from 4More.rc), then id 401, then %TEMP%.
+    static const LPCWSTR kRes[] = {
+        MAKEINTRESOURCEW(1),
+        MAKEINTRESOURCEW(IDR_MANIFEST_PRIV)
+    };
+    for (int i = 0; i < 2 && hCtx == INVALID_HANDLE_VALUE; i++)
     {
         ACTCTXW act;
         ZeroMemory(&act, sizeof(act));
         act.cbSize = sizeof(act);
         act.dwFlags = ACTCTX_FLAG_HMODULE_VALID | ACTCTX_FLAG_RESOURCE_NAME_VALID
                     | ACTCTX_FLAG_SET_PROCESS_DEFAULT;
-        act.hModule = GetModuleHandleW(nullptr);
-        act.lpResourceName = MAKEINTRESOURCEW(IDR_MANIFEST_PRIV);
+        act.hModule = hExe;
+        act.lpResourceName = kRes[i];
         hCtx = CreateActCtxW(&act);
-        if (hCtx == INVALID_HANDLE_VALUE)
+        // ERROR_SXS_PROCESS_DEFAULT_ALREADY_SET → OS already applied id 1; OK if that is v6
+        if (hCtx == INVALID_HANDLE_VALUE && GetLastError() == 0x000036B5 /* ERROR_SXS_PROCESS_DEFAULT_ALREADY_SET */)
         {
-                    }
+            HMODULE h = GetModuleHandleW(L"comctl32.dll");
+            if (h == nullptr)
+                h = LoadLibraryW(L"comctl32.dll");
+            if (AppTdResolveOnModule(h) != nullptr)
+                return;
+        }
     }
-
-    // Fallback: same %TEMP% manifest, but process-default (bootstrap needs
-    // ACTCTX_FLAG_SET_PROCESS_DEFAULT; the per-call tier does not).
     if (hCtx == INVALID_HANDLE_VALUE)
     {
         WCHAR szPath[MAX_PATH];
@@ -3026,32 +3176,22 @@ static void AppTdBootstrapProcessV6(void)
             act.dwFlags = ACTCTX_FLAG_SET_PROCESS_DEFAULT;
             act.lpSource = szPath;
             hCtx = CreateActCtxW(&act);
-            if (hCtx == INVALID_HANDLE_VALUE)
-            {
-                            }
         }
     }
-
     if (hCtx == INVALID_HANDLE_VALUE)
-    {
-                return;
-    }
-
+        return;
     ULONG_PTR ulCookie = 0;
     if (!ActivateActCtx(hCtx, &ulCookie))
+        return;
+    // First map of comctl32 under v6 process-default context
+    HMODULE h = LoadLibraryW(L"comctl32.dll");
+    if (h != nullptr && AppTdResolveOnModule(h) == nullptr)
     {
-                return;
+        // Context did not win over a pre-loaded 5.82 — still try private tiers per call
+        ;
     }
-    // Do NOT DeactivateActCtx: process-default context stays for life.
-    // Force a fresh LoadLibrary under the new default so 6.x is mapped.
-    HMODULE hV6 = LoadLibraryW(L"comctl32.dll");
-    if (AppTdResolveOnModule(hV6) != nullptr)
-    {
-            }
-    else
-    {
-            }
 }
+
 
 static HRESULT AppTaskDialogIndirect(const APP_TASKDIALOGCONFIG* pCfg, int* pnButton)
 {
@@ -3059,12 +3199,14 @@ static HRESULT AppTaskDialogIndirect(const APP_TASKDIALOGCONFIG* pCfg, int* pnBu
     // first-mapped comctl32 IS 6.x, and both the resolve and the call
     // succeed under the process default.
     {
-        HMODULE h = GetModuleHandleW(L"comctl32.dll");
-        if (h == nullptr)
+        PFN_TaskDialogIndirect pfn = s_pfnTdIndirect;
+        if (pfn == nullptr)
         {
-            h = LoadLibraryW(L"comctl32.dll");
+            HMODULE h = GetModuleHandleW(L"comctl32.dll");
+            if (h == nullptr) h = LoadLibraryW(L"comctl32.dll");
+            pfn = AppTdResolveOnModule(h);
+            if (pfn != nullptr) s_pfnTdIndirect = pfn;
         }
-        PFN_TaskDialogIndirect pfn = AppTdResolveOnModule(h);
         if (pfn != nullptr)
         {
             const HRESULT hr = pfn(pCfg, pnButton, nullptr, nullptr);
@@ -3073,10 +3215,7 @@ static HRESULT AppTaskDialogIndirect(const APP_TASKDIALOGCONFIG* pCfg, int* pnBu
                 s_nTdTierLast = 0;
                 return hr;
             }
-                    }
-        else
-        {
-                    }
+        }
     }
     // Either the export could not be resolved at all (the module the process
     // default maps without a v6 context is comctl32 5.82 on Vista..8.1) or
@@ -3089,7 +3228,7 @@ static HRESULT AppTaskDialogIndirect(const APP_TASKDIALOGCONFIG* pCfg, int* pnBu
     static bool   s_b401Tried = false;
     HANDLE hCtx = AppTdEnsureContext(&s_hCtx401, &s_b401Tried,
                                      GetModuleHandleW(nullptr),        // this exe
-                                     MAKEINTRESOURCEW(IDR_MANIFEST_PRIV), 1);
+                                     MAKEINTRESOURCEW(IDR_MANIFEST_PRIV));
     if (hCtx != INVALID_HANDLE_VALUE)
     {
         hr = AppTdShowInContext(hCtx, pCfg, pnButton, 1);   // resolve INSIDE the context (13.58)
@@ -3097,7 +3236,7 @@ static HRESULT AppTaskDialogIndirect(const APP_TASKDIALOGCONFIG* pCfg, int* pnBu
     if (SUCCEEDED(hr))
     {
         s_nTdTierLast = 1;
-                return hr;
+        return hr;
     }
 
     // Tier 2 (13.58): context from a manifest written to %TEMP%. Works even
@@ -3115,31 +3254,21 @@ static HRESULT AppTaskDialogIndirect(const APP_TASKDIALOGCONFIG* pCfg, int* pnBu
     if (SUCCEEDED(hr))
     {
         s_nTdTierLast = 2;
-                return hr;
+        return hr;
     }
     s_nTdTierLast = 3;
-        return hr;
+    return hr;
 }
 
 // Drop-in for MessageBoxW: maps the usual MB_* flags to TaskDialogIndirect.
 static int AppMsgBox(HWND hWnd, LPCWSTR pszText, LPCWSTR pszTitle, UINT uType)
 {
-    if (pszText == nullptr)
-    {
-        pszText = L"";
-    }
-    if (pszTitle == nullptr)
-    {
-        pszTitle = L"4More";
-    }
+    if (pszText == nullptr) pszText = L"";
+    if (pszTitle == nullptr) pszTitle = L"4More";
 
     const UINT uBtn = uType & 0x0000000Fu;
     const UINT uIcon = uType & 0x000000F0u;
 
-    // 13.54: the combos the TaskDialog cannot represent — MB_ABORTRETRYIGNORE
-    // has no TD common-button set, and any unknown set would have landed in
-    // the old default branch and shown a WRONG OK-only dialog. Those go to
-    // the real MessageBoxW, which honours every MB_* combination.
     switch (uBtn)
     {
     case MB_OK:
@@ -3149,183 +3278,104 @@ static int AppMsgBox(HWND hWnd, LPCWSTR pszText, LPCWSTR pszTitle, UINT uType)
     case MB_RETRYCANCEL:
         break;
     default:
+        s_nTdTierLast = 3;
         return MessageBoxW(hWnd, pszText, pszTitle, uType);
     }
 
-    // 13.55/13.58: AppTaskDialogIndirect also revives the TaskDialog when the
-    // process manifest lacks Common-Controls 6 — private activation contexts
-    // from the inert RT_MANIFEST id 401 resource (13.55) and, as the last
-    // resort, from a manifest written to %TEMP% (13.58). Every tier is
-    // traced and Help > About reports which one served the last dialog.
+    DWORD dwCommon = TDCBF_OK_BUTTON;
+    int nDefault = IDOK;
+    switch (uBtn)
     {
-        APP_TASKDIALOGCONFIG cfg;
-        ZeroMemory(&cfg, sizeof(cfg));
-        cfg.cbSize = sizeof(cfg);
-        cfg.hwndParent = hWnd;
-        cfg.pszWindowTitle = pszTitle;
-        cfg.pszContent = pszText;
-        // 13.54: TDF_POSITION_RELATIVE_TO_WINDOW centres the dialog over its
-        // owner (with no parent it stays screen-centred), and the footer
-        // names the build the way the old MessageBox could not.
-        cfg.dwFlags = TDF_SIZE_TO_CONTENT | TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
-        cfg.pszFooter = L"4More " APP_VERSION;
+    case MB_OKCANCEL:    dwCommon = TDCBF_OK_BUTTON | TDCBF_CANCEL_BUTTON; nDefault = IDOK; break;
+    case MB_YESNO:       dwCommon = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON; nDefault = IDYES; break;
+    case MB_YESNOCANCEL: dwCommon = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON | TDCBF_CANCEL_BUTTON; nDefault = IDYES; break;
+    case MB_RETRYCANCEL: dwCommon = TDCBF_RETRY_BUTTON | TDCBF_CANCEL_BUTTON; nDefault = IDRETRY; break;
+    default: break;
+    }
+    const UINT uDef = uType & 0x00000300u;
+    if (uDef == MB_DEFBUTTON2)
+    {
+        if (uBtn == MB_OKCANCEL || uBtn == MB_RETRYCANCEL) nDefault = IDCANCEL;
+        else if (uBtn == MB_YESNO || uBtn == MB_YESNOCANCEL) nDefault = IDNO;
+    }
+    else if (uDef == MB_DEFBUTTON3 && uBtn == MB_YESNOCANCEL)
+        nDefault = IDCANCEL;
 
-        // Optional: first paragraph (up to blank line) as main instruction.
-        // The look-aheads below are bounded by the string length: the loop
-        // used to read p[n+1..n+3] past the NUL when the text ended first
-        // (benign for literals, an out-of-bounds read all the same).
-        WCHAR szInstr[240];
-        szInstr[0] = 0;
-        {
-            const WCHAR* p = pszText;
-            const int cchText = lstrlenW(p);
-            int n = 0;
-            while (p[n] != 0 && n < 200)
-            {
-                // blank line: \r\n\r\n or \n\n
-                if (n + 3 < cchText && p[n] == 13 && p[n + 1] == 10 && p[n + 2] == 13 && p[n + 3] == 10)
-                {
-                    break;
-                }
-                if (n + 1 < cchText && p[n] == 10 && p[n + 1] == 10)
-                {
-                    break;
-                }
-                n++;
-            }
-            if (n > 0 && n < 200 && p[n] != 0)
-            {
-                int k;
-                for (k = 0; k < n && k < 239; k++)
-                {
-                    szInstr[k] = p[k];
-                }
-                szInstr[k] = 0;
-                cfg.pszMainInstruction = szInstr;
-                p += n;
-                while (*p == 13 || *p == 10)
-                {
-                    p++;
-                }
-                cfg.pszContent = p;
-            }
-        }
+    PCWSTR pszIcon = nullptr;
+    switch (uIcon)
+    {
+    case MB_ICONERROR:       pszIcon = TD_ERROR_ICON; break;
+    case MB_ICONWARNING:     pszIcon = TD_WARNING_ICON; break;
+    case MB_ICONINFORMATION: pszIcon = TD_INFORMATION_ICON; break;
+    case MB_ICONQUESTION:    pszIcon = TD_INFORMATION_ICON; break;
+    default: break;
+    }
 
-        // 13.58: a text with no blank line left the dialog without a main
-        // instruction — a one-line "Pattern not found." over an OK button is
-        // exactly the old MessageBox's look, which is how these dialogs kept
-        // being reported as MessageBoxes. A short single-paragraph text
-        // BECOMES the instruction (content stays empty — the Windows 11
-        // short-dialog look); a longer one gets the dialog title as the
-        // instruction and keeps the text as content.
-        if (szInstr[0] == 0)
+    if (s_pfnTdIndirect == nullptr && s_pfnTdSimple == nullptr)
+    {
+        HMODULE h = GetModuleHandleW(L"comctl32.dll");
+        if (h == nullptr) h = LoadLibraryW(L"comctl32.dll");
+        if (h != nullptr)
         {
-            const int cchMsg = lstrlenW(pszText);
-            if (cchMsg > 0 && cchMsg < 96)
-            {
-                int k;
-                for (k = 0; k < cchMsg && k < 239; k++)
-                {
-                    szInstr[k] = pszText[k];
-                }
-                szInstr[k] = 0;
-                cfg.pszMainInstruction = szInstr;
-                cfg.pszContent = L"";
-            }
-            else
-            {
-                cfg.pszMainInstruction = pszTitle;
-            }
-        }
-
-        switch (uIcon)
-        {
-        case MB_ICONERROR:
-            cfg.uMain.pszMainIcon = TD_ERROR_ICON;
-            break;
-        case MB_ICONWARNING:
-            cfg.uMain.pszMainIcon = TD_WARNING_ICON;
-            break;
-        case MB_ICONINFORMATION:
-            cfg.uMain.pszMainIcon = TD_INFORMATION_ICON;
-            break;
-        case MB_ICONQUESTION:
-            cfg.uMain.pszMainIcon = TD_INFORMATION_ICON;
-            break;
-        default:
-            break;
-        }
-
-        switch (uBtn)
-        {
-        case MB_OKCANCEL:
-            cfg.dwCommonButtons = TDCBF_OK_BUTTON | TDCBF_CANCEL_BUTTON;
-            cfg.nDefaultButton = IDOK;
-            break;
-        case MB_YESNO:
-            cfg.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON;
-            cfg.nDefaultButton = IDYES;
-            break;
-        case MB_YESNOCANCEL:
-            cfg.dwCommonButtons = TDCBF_YES_BUTTON | TDCBF_NO_BUTTON | TDCBF_CANCEL_BUTTON;
-            cfg.nDefaultButton = IDYES;
-            break;
-        case MB_RETRYCANCEL:
-            cfg.dwCommonButtons = TDCBF_RETRY_BUTTON | TDCBF_CANCEL_BUTTON;
-            cfg.nDefaultButton = IDRETRY;
-            break;
-        default:
-            cfg.dwCommonButtons = TDCBF_OK_BUTTON;
-            cfg.nDefaultButton = IDOK;
-            break;
-        }
-
-        // 13.54: MB_DEFBUTTON2..4 are now honoured on the TaskDialog path.
-        // MessageBoxW always applied them; here the bits were ignored and
-        // every dialog defaulted to its FIRST button. The answer maps onto
-        // the buttons the chosen combo actually has; a request past the last
-        // button (DEFBUTTON4 on a two-button combo) clamps to the LAST one.
-        {
-            int id2 = IDCANCEL, id3 = IDCANCEL, id4 = IDCANCEL;
-            switch (uBtn)
-            {
-            case MB_OK:            id2 = IDOK;     id3 = IDOK;     id4 = IDOK;     break;   // one button: everything clamps to it
-            case MB_OKCANCEL:      id2 = IDCANCEL; break;
-            case MB_YESNO:         id2 = IDNO;     id3 = IDNO;     id4 = IDNO;     break;
-            case MB_YESNOCANCEL:   id2 = IDNO;     id3 = IDCANCEL; break;
-            case MB_RETRYCANCEL:   id2 = IDCANCEL; break;
-            }
-            const UINT uDef = uType & 0x00000300u;          // MB_DEFBUTTON2 (0x100) .. MB_DEFBUTTON4 (0x300); MB_DEFBUTTON1 is 0
-            if (uDef == MB_DEFBUTTON2)
-            {
-                cfg.nDefaultButton = id2;
-            }
-            else if (uDef == MB_DEFBUTTON3)
-            {
-                cfg.nDefaultButton = id3;
-            }
-            else if (uDef == MB_DEFBUTTON4)
-            {
-                cfg.nDefaultButton = id4;
-            }
-        }
-
-        int nButton = IDOK;
-        if (SUCCEEDED(AppTaskDialogIndirect(&cfg, &nButton)))
-        {
-            // X / Esc close with no Cancel button on the dialog reports 0:
-            // map it like the MessageBox's IDCANCEL. 13.54 fell through to
-            // MessageBoxW here and re-showed the same text as a second
-            // dialog.
-            return (nButton != 0) ? nButton : IDCANCEL;
+            s_pfnTdIndirect = (PFN_TaskDialogIndirect)GetProcAddress(h, "TaskDialogIndirect");
+            if (s_pfnTdIndirect == nullptr)
+                s_pfnTdIndirect = (PFN_TaskDialogIndirect)GetProcAddress(h, (LPCSTR)(INT_PTR)345);
+            s_pfnTdSimple = (PFN_TaskDialog)GetProcAddress(h, "TaskDialog");
+            if (s_pfnTdSimple == nullptr)
+                s_pfnTdSimple = (PFN_TaskDialog)GetProcAddress(h, (LPCSTR)(INT_PTR)344);
         }
     }
-    // 13.57: the fallback is LOUD now — reached by the combos the TaskDialog
-    // cannot represent (MB_ABORTRETRYIGNORE and unknown sets, by design) and
-    // when every activation tier failed. DebugView tells the two apart, and
-    // Help > About shows the tier that served the last dialog. Silence was
-    // what kept the 13.54 regression invisible for two full releases.
-        return MessageBoxW(hWnd, pszText, pszTitle, uType);
+
+    // Prefer Indirect: TDF_ALLOW_DIALOG_CANCELLATION makes ESC / Alt+F4 / X work
+    // like MessageBox (TaskDialog() simple API ignores that flag).
+    APP_TASKDIALOGCONFIG cfg;
+    ZeroMemory(&cfg, sizeof(cfg));
+    cfg.cbSize = sizeof(cfg);
+    cfg.hwndParent = hWnd;
+    cfg.hInstance = nullptr;
+    cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    cfg.dwCommonButtons = dwCommon;
+    cfg.pszWindowTitle = pszTitle;
+    cfg.pszMainInstruction = pszTitle;
+    cfg.pszContent = pszText;
+    cfg.nDefaultButton = nDefault;
+    cfg.pszFooter = L"4More " APP_VERSION;
+    if (pszIcon != nullptr)
+        cfg.uMain.pszMainIcon = pszIcon;
+
+    int nButton = nDefault;
+    HRESULT hr = E_FAIL;
+    if (s_pfnTdIndirect != nullptr)
+        hr = s_pfnTdIndirect(&cfg, &nButton, nullptr, nullptr);
+    if (FAILED(hr))
+        hr = AppTaskDialogIndirect(&cfg, &nButton);  // private actctx tiers
+    if (SUCCEEDED(hr))
+    {
+        if (s_nTdTierLast < 0 || s_nTdTierLast == 3)
+            s_nTdTierLast = 0;
+        // ESC / X with ALLOW_DIALOG_CANCELLATION returns 0 or IDCANCEL.
+        // MB_OK MessageBox treats close as IDOK; multi-button → IDCANCEL.
+        if (nButton == 0)
+            nButton = (uBtn == MB_OK) ? IDOK : IDCANCEL;
+        return nButton;
+    }
+
+    // Last resort: simple TaskDialog (no ESC-without-Cancel guarantee).
+    if (s_pfnTdSimple != nullptr)
+    {
+        nButton = nDefault;
+        if (SUCCEEDED(s_pfnTdSimple(hWnd, nullptr, pszTitle, pszTitle, pszText,
+                                     dwCommon, pszIcon, &nButton, nullptr)))   // 14.08: the 9th (unused) verification out-param
+        {
+            s_nTdTierLast = 0;
+            if (nButton == 0)
+                nButton = (uBtn == MB_OK) ? IDOK : IDCANCEL;
+            return nButton;
+        }
+    }
+
+    s_nTdTierLast = 3;
+    return MessageBoxW(hWnd, pszText, pszTitle, uType);
 }
 
 #define MAX_LOADSTRING 100
@@ -3475,6 +3525,27 @@ HFONT hFontStatus;
 HWND hDlgFind;
 FINDREPLACEW fr;
 WCHAR szFind[128];
+// 14.02 P1.1 pattern history
+enum { kHistMax = 16 };
+static WCHAR g_szFindHist[kHistMax][128];
+static int   g_cFindHist = 0;
+static WCHAR g_szBytesHist[kHistMax][128];
+static int   g_cBytesHist = 0;
+static WCHAR g_szGotoHist[kHistMax][80];
+static int   g_cGotoHist = 0;
+// 14.02 P1.5
+bool g_bTopMost = false;
+bool g_bIFilterDisable = true;    // 14.04: Options > Disable IFilter (default ON — filters can Shell-launch apps)
+// 14.02 P1.2 numbered marks 0-9 (file offsets); (ULONGLONG)-1 = empty
+static ULONGLONG g_qwNumMark[10] = {
+    (ULONGLONG)-1,(ULONGLONG)-1,(ULONGLONG)-1,(ULONGLONG)-1,(ULONGLONG)-1,
+    (ULONGLONG)-1,(ULONGLONG)-1,(ULONGLONG)-1,(ULONGLONG)-1,(ULONGLONG)-1
+};
+// 14.02 P1.3: document text view (OOXML/ODF/EPUB harvest)
+static bool g_bDocText = true;          // preference only: text vs raw XML after harvest
+static bool g_bDocMode = false;         // current page is a harvested document member
+static BYTE* g_pDocXmlRaw = nullptr;    // original XML bytes for text↔XML toggle
+static DWORD g_cbDocXmlRaw = 0;
 static UINT uTaskbarCreatedMsg = 0;     // broadcast by Explorer when the taskbar is (re)created
 UINT uFindMsg;
 HWND hWndMain;                                  // main window: ESC close + View menu updates
@@ -3568,6 +3639,8 @@ static SessionDoc g_kSession[SESSION_MAX];      // parsed at LoadSettings
 static int g_cSession = 0;
 static int g_iSessionActive = 0;
 static SessionDoc g_kSessionQueue[SESSION_MAX]; // remaining docs to freeze+load
+static int g_iSessionCur = -1;                 // 14.08: session index of the doc currently in flight
+static int g_iSessionActiveTab = -1;           // 14.08: the tab the ACTIVE entry landed in (-1: none yet)
 static int g_cSessionQueue = 0;
 static bool g_bSessionRestoring = false;
 bool g_bLoadSession = true;                     // INI 4More\LoadSession: restore the tab set at startup
@@ -3575,6 +3648,7 @@ bool g_bLoadSession = true;                     // INI 4More\LoadSession: restor
 bool g_bCtxMenuPref = false;
 // 8.13 Phase 2: LIST.COM-style directory browser
 bool g_bListerMode = false;                    // true while the listing is the active view
+static volatile LONG g_bAppExiting = 0;         // 14.08: set in WM_CLOSE — block ShellExecute
 bool g_bListerReturn = false;                  // true after opening a file from the Lister (ESC returns)
 WCHAR g_szListerDir[MAX_PATH] = {};
 int g_iListerSel = 0;                          // selected entry index (0-based into g_pLister)
@@ -3623,6 +3697,7 @@ static bool g_bZipEnterBackwards = false;
 // 10.10: F3 opens the file with normal view detection (text or hex by type);
 // Space/Enter open archives as member lists. Never list ZIP/GZ on F3.
 static bool g_bLoadSkipArchive = false;   // next LoadFile skips EnterZipMode
+static bool g_bLoadSkipIFilter = false;   // 14.20: F3 = raw, never IFilter
 static bool g_bZipOpenAsFile = false;     // next ZIP member: normal detect, no auto-table push from F3
 
 // 9.00: background extract of one ZIP member (mirrors LoadJob, separate so a
@@ -3686,6 +3761,17 @@ static int   g_cListerHidden = 0;               // files the mask hid in the cur
 // 12.01: async directory scan
 static volatile LONG g_listerScanSeq = 0;
 static volatile LONG g_iconPrewarmSeq = 0;   // 12.06/12.09: icon prewarm generation
+static HANDLE g_hIconPrewarm = nullptr;     // 14.06/14.07: join on exit (before WndProc)
+static void IconPrewarmStop(DWORD msWait)
+{
+    InterlockedIncrement(&g_iconPrewarmSeq);
+    if (g_hIconPrewarm != nullptr)
+    {
+        WaitForSingleObject(g_hIconPrewarm, msWait);
+        CloseHandle(g_hIconPrewarm);
+        g_hIconPrewarm = nullptr;
+    }
+}
 // 12.10: while the prewarm worker runs, an extension the UI has not cached yet shows the generic file icon
 // instead of calling the shell inside the first paint (that cold SHGetFileInfo storm is what made the
 // Lister's first listing slow); WM_APP_ICONPREWARM clears the flag and repaints with the real icons.
@@ -4360,6 +4446,7 @@ struct LoadJob
     ULONGLONG qwImgDurHns = 0;                  // 13.46: video duration (100 ns) for the status bar
     ULONGLONG qwBase = 0;                       // file offset of the first byte to read (paged view)
     bool   bKeepView = false;                   // page navigation: keep the view on screen (no re-detection)
+    bool   bSkipIFilter = false;                // 14.20: F3 raw — skip IFilter + soft harvest
     bool   bTailJump = false;                   // scroll to the end once the page is applied (tail mode)
 
     // 3.08: serial number of this job, assigned on the UI thread in
@@ -4525,7 +4612,6 @@ static void CsvHdrSyncScroll(void);
 static void LvApplyColWidths(bool bFromContent);
 static void LvSaveColWidths(void);
 static int  LvIconIndex(LPCWSTR pszPath, bool bDir);
-static void LvIconPathCacheClear(void);
 static void ListerFocusSel(void);              // move caret/hilite to selected entry (no rebuild)
 static void ListerMoveSel(int delta);          // arrow / page navigation
 static void ListerSort(int iSort);             // 0=name 1=size 2=date 3=ext 4=time 5=attr
@@ -4534,7 +4620,8 @@ static void ListerLoadDir(const WCHAR* pszDir, const WCHAR* pszSelKeep, const st
 static void ListerMaskCmd(void);                 // 9.01: F
 static int  ListerFindName(const WCHAR* pszName);
 static int  ListerPageRows(void);                // 9.01: visible rows - 1 (PgUp / PgDn)
-static void ListerToggleTag(void);             // Ins: tag/untag selection
+static void ListerToggleTag(void);             // T: tag/untag (marker, not LV selection)
+static void ListerToggleSelect(void);          // 14.11: Ins = Ctrl+Click select/deselect
 static void ListerTagMatching(void);           // / : regex tag by name
 static void ListerClearTags(void);
 static void ListerOpenSelected(void);
@@ -4690,6 +4777,11 @@ static bool ImageFactoryCreate(IWICImagingFactory** pp)
 }
 
 static const WCHAR* ImageGuessFormat(const BYTE* p, DWORD cb);
+static bool IFilterExtractText(LPCWSTR pszPath, WCHAR** ppText, DWORD* pcch);
+static void ListerBuildInfoTip(int iRow, WCHAR* psz, int cch);
+static bool JpegReadExifTip(const BYTE* p, DWORD cb, WCHAR* tip, int cchTip);
+static bool ImageProbeSize(LPCWSTR path, UINT* pcx, UINT* pcy, WCHAR* fmt, int cchFmt);
+
 
 static bool ImageLooksLikeImage(const BYTE* p, DWORD cb, LPCWSTR pszPath)
 {
@@ -4739,7 +4831,9 @@ static bool ImageFmtIsVideo(const WCHAR* pszFmt)
 }
 
 // Video duration (100 ns units) -> "h:mm:ss" / "m:ss" for the status bar.
-// Bounded by construction: the largest representable span is ~ 12 chars.
+// Bounded: UINT hours clamp the span at ~497,000 years, so the worst output
+// is 16 chars + NUL — the status-bar caller's buffer is 24. (14.08: the old
+// "~12 chars" claim was false; any future caller trusting it overflows.)
 static void FmtVideoDuration(WCHAR* d, ULONGLONG qwDurHns)
 {
     const ULONGLONG t = qwDurHns / 10000000ull;      // whole seconds
@@ -4827,6 +4921,502 @@ static const WCHAR* ImageGuessFormat(const BYTE* p, DWORD cb)
     }
     return L"Image";
 }
+
+/* -------------------------------------------------------------------------------------------- */
+// 14.09 IFilter — text preview via system filters (query.dll). Silent if absent.
+// Prefer BindIFilterFromStream (no path → less "open with associated app").
+/* -------------------------------------------------------------------------------------------- */
+
+#ifndef IFILTER_INIT_CANON_PARAGRAPHS
+#define IFILTER_INIT_CANON_PARAGRAPHS        0x0001
+#define IFILTER_INIT_HARD_LINE_BREAKS       0x0002
+#define IFILTER_INIT_CANON_HYPHENS          0x0004
+#define IFILTER_INIT_CANON_SPACES           0x0008
+#endif
+#ifndef IFILTER_INIT_INDEXING_ONLY
+#define IFILTER_INIT_INDEXING_ONLY          0x4000
+#endif
+#ifndef FILTER_E_END_OF_CHUNKS
+#define FILTER_E_END_OF_CHUNKS              ((HRESULT)0x80041700L)
+#define FILTER_E_NO_MORE_TEXT               ((HRESULT)0x80041701L)
+#define FILTER_E_NO_TEXT                    ((HRESULT)0x80041705L)
+#define FILTER_S_LAST_TEXT                  ((HRESULT)0x00041709L)
+#endif
+
+struct AppIFilterVtbl {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(void*, REFIID, void**);
+    ULONG   (STDMETHODCALLTYPE *AddRef)(void*);
+    ULONG   (STDMETHODCALLTYPE *Release)(void*);
+    HRESULT (STDMETHODCALLTYPE *Init)(void*, ULONG, ULONG, void*, ULONG*);
+    HRESULT (STDMETHODCALLTYPE *GetChunk)(void*, void*);
+    HRESULT (STDMETHODCALLTYPE *GetText)(void*, ULONG*, WCHAR*);
+    HRESULT (STDMETHODCALLTYPE *GetValue)(void*, void**);
+    HRESULT (STDMETHODCALLTYPE *BindRegion)(void*, void*, REFIID, void**);
+};
+struct AppIFilter { AppIFilterVtbl* lpVtbl; };
+
+typedef HRESULT (WINAPI *PFN_LoadIFilter)(const WCHAR*, IUnknown*, void**);
+typedef HRESULT (WINAPI *PFN_BindIFilterFromStream)(IStream*, IUnknown*, void**);
+typedef HRESULT (WINAPI *PFN_SHCreateStreamOnFileEx)(LPCWSTR, DWORD, DWORD, BOOL, IStream*, IStream**);
+
+static PFN_LoadIFilter            s_pfnLoadIFilter = nullptr;
+static PFN_BindIFilterFromStream  s_pfnBindFromStream = nullptr;
+static PFN_SHCreateStreamOnFileEx s_pfnShStream = nullptr;
+static bool                       s_ifilterApiTried = false;
+
+static void IFilterEnsureApi(void)
+{
+    if (s_ifilterApiTried) return;
+    s_ifilterApiTried = true;
+    HMODULE hq = LoadLibraryW(L"query.dll");
+    if (hq != nullptr)
+    {
+        s_pfnBindFromStream = (PFN_BindIFilterFromStream)GetProcAddress(hq, "BindIFilterFromStream");
+        s_pfnLoadIFilter = (PFN_LoadIFilter)GetProcAddress(hq, "LoadIFilter");
+    }
+    HMODULE hs = GetModuleHandleW(L"shlwapi.dll");
+    if (hs == nullptr) hs = LoadLibraryW(L"shlwapi.dll");
+    if (hs != nullptr)
+        s_pfnShStream = (PFN_SHCreateStreamOnFileEx)GetProcAddress(hs, "SHCreateStreamOnFileEx");
+}
+
+// Extensions we always handle ourselves (text, images, plain archives).
+static bool IFilterExtNativeSkip(LPCWSTR ext)
+{
+    // True = we handle this type without IFilter (text/image/archive).
+    if (ext == nullptr || ext[0] != L'.' || ext[1] == 0) return true;
+    // Pack up to 4 lowercase chars after the dot for a fast reject path.
+    unsigned pack = 0;
+    int n = 0;
+    for (int i = 1; ext[i] && n < 4; i++, n++)
+    {
+        WCHAR c = ext[i];
+        if (c >= L'A' && c <= L'Z') c = (WCHAR)(c - L'A' + L'a');
+        if (c > 127) { pack = 0; break; }
+        pack = (pack << 8) | (unsigned)(c & 0xFF);
+    }
+    // Common 3-letter packs (shifted if only 3 chars: still unique in this set)
+    if (n == 3)
+    {
+        switch (pack)
+        {
+        case 0x747874: // txt
+        case 0x6c6f67: // log
+        case 0x637376: // csv
+        case 0x747376: // tsv
+        case 0x696e69: // ini
+        case 0x696e66: // inf
+        case 0x636667: // cfg
+        case 0x637070: // cpp
+        case 0x687070: // hpp
+        case 0x637373: // css
+        case 0x786d6c: // xml
+        case 0x626174: // bat
+        case 0x636d64: // cmd
+        case 0x707331: // ps1
+        case 0x6a7067: // jpg
+        case 0x706e67: // png
+        case 0x676966: // gif
+        case 0x626d70: // bmp
+        case 0x69636f: // ico
+        case 0x6d7034: // mp4
+        case 0x6d6b76: // mkv
+        case 0x617669: // avi
+        case 0x6d7033: // mp3
+        case 0x776176: // wav
+        case 0x7a6970: // zip
+        case 0x726172: // rar
+        case 0x746172: // tar
+        case 0x636162: // cab
+        case 0x69736f: // iso
+        case 0x73766c: // svl — no
+        case 0x73716c: // sql
+        case 0x706870: // php
+            return true;
+        default: break;
+        }
+        // 3-char: also c, h, go, rs, py, js, ts, sh, rb, md
+    }
+    if (n == 2 && (pack == 0x676f || pack == 0x7273 || pack == 0x7079 || pack == 0x6a73
+                   || pack == 0x7473 || pack == 0x7368 || pack == 0x7262 || pack == 0x6d64
+                   || pack == 0x6363 || pack == 0x6874)) // go rs py js ts sh rb md cc ht?
+        return true;
+    if (n == 1 && (pack == 0x63 || pack == 0x68)) // .c .h
+        return true;
+    if (n == 4)
+    {
+        switch (pack)
+        {
+        case 0x6a706567: // jpeg
+        case 0x74696666: // tiff
+        case 0x77656270: // webp
+        case 0x68656963: // heic
+        case 0x68746d6c: // html
+        case 0x79616d6c: // yaml
+        case 0x746f6d6c: // toml
+        case 0x6a736f6e: // json
+        case 0x636f6e66: // conf
+        case 0x666c6163: // flac
+            return true;
+        default: break;
+        }
+    }
+    // Fallback full list (less common / 2–4 letter leftovers)
+    static const WCHAR* kSkip[] = {
+        L".txt", L".log", L".csv", L".tsv", L".ini", L".inf", L".cfg", L".conf",
+        L".c", L".cpp", L".cc", L".cxx", L".h", L".hpp", L".cs", L".java", L".js",
+        L".ts", L".py", L".rb", L".go", L".rs", L".php", L".sql", L".md", L".json",
+        L".yml", L".yaml", L".toml", L".bat", L".cmd", L".ps1", L".sh", L".xml",
+        L".html", L".htm", L".css", L".svg", L".nfo", L".diz", L".reg", L".vbs",
+        L".jpg", L".jpeg", L".png", L".gif", L".bmp", L".tif", L".tiff", L".ico",
+        L".webp", L".heic", L".heif", L".jxr", L".wdp", L".mp4", L".mkv", L".avi",
+        L".mov", L".wmv", L".mp3", L".wav", L".flac",
+        L".zip", L".7z", L".rar", L".gz", L".tgz", L".bz2", L".xz", L".tar", L".cab", L".iso"
+    };
+    for (size_t i = 0; i < sizeof(kSkip)/sizeof(kSkip[0]); i++)
+        if (lstrcmpiW(ext, kSkip[i]) == 0) return true;
+    return false;
+}
+
+
+static bool IFilterExtInteresting(LPCWSTR path)
+{
+    if (g_bIFilterDisable) return false;
+    if (path == nullptr || path[0] == 0) return false;
+    const WCHAR* ext = PathFindExtensionW(path);
+    if (IFilterExtNativeSkip(ext)) return false;
+
+    // Cache PersistentHandler presence per extension (lowercased).
+    enum { kCap = 64 };
+    struct Ent { WCHAR ext[12]; BYTE has; BYTE pad; };
+    static Ent s_cache[kCap];
+    static int s_n = 0;
+
+    WCHAR el[12];
+    int n = 0;
+    for (; ext[n] && n < 11; n++)
+    {
+        WCHAR c = ext[n];
+        if (c >= L'A' && c <= L'Z') c = (WCHAR)(c - L'A' + L'a');
+        el[n] = c;
+    }
+    el[n] = 0;
+    if (n < 2) return false;
+
+    for (int i = 0; i < s_n; i++)
+        if (lstrcmpW(s_cache[i].ext, el) == 0)
+            return s_cache[i].has != 0;
+
+    WCHAR key[64];
+    // "\.pdf\PersistentHandler" — PathFindExtension already includes the dot
+    wsprintfW(key, L"%s\\PersistentHandler", el);
+    WCHAR clsid[80] = {};
+    DWORD cb = sizeof(clsid);
+    const bool has = (RegGetValueW(HKEY_CLASSES_ROOT, key, nullptr, RRF_RT_REG_SZ, nullptr, clsid, &cb) == ERROR_SUCCESS
+                      && clsid[0] == L'{');
+
+    if (s_n < kCap)
+    {
+        lstrcpynW(s_cache[s_n].ext, el, 12);
+        s_cache[s_n].has = has ? 1 : 0;
+        s_n++;
+    }
+    return has;
+}
+
+enum { kStatChunkBytes = 256 };
+enum { kIFilterTextCap = 8u * 1024u * 1024u };  // 8M WCHAR ceiling
+
+static bool IFilterExtractText(LPCWSTR pszPath, WCHAR** ppText, DWORD* pcch)
+{
+    if (ppText) *ppText = nullptr;
+    if (pcch) *pcch = 0;
+    if (pszPath == nullptr || pszPath[0] == 0) return false;
+    if (g_bIFilterDisable) return false;
+
+    IFilterEnsureApi();
+    if (s_pfnBindFromStream == nullptr && s_pfnLoadIFilter == nullptr)
+        return false;
+    if (s_pfnShStream == nullptr)
+        return false;
+
+    // Interesting check is cheap (cached); skip if no PersistentHandler.
+    if (!IFilterExtInteresting(pszPath))
+        return false;
+
+    const HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool bCo = (hrCo == S_OK || hrCo == S_FALSE);
+
+    IStream* pStm = nullptr;
+    if (FAILED(s_pfnShStream(pszPath, STGM_READ | STGM_SHARE_DENY_NONE, 0, FALSE, nullptr, &pStm)) || pStm == nullptr)
+    {
+        if (bCo) CoUninitialize();
+        return false;
+    }
+
+    IUnknown* pUnk = nullptr;
+    HRESULT hr = E_FAIL;
+    // Prefer stream bind — never hands the path to the filter host.
+    if (s_pfnBindFromStream != nullptr)
+        hr = s_pfnBindFromStream(pStm, nullptr, (void**)&pUnk);
+    if ((FAILED(hr) || pUnk == nullptr) && s_pfnLoadIFilter != nullptr)
+    {
+        // Fallback: LoadIFilter(path) + IPersistStream::Load(stream).
+        hr = s_pfnLoadIFilter(pszPath, nullptr, (void**)&pUnk);
+    }
+    if (FAILED(hr) || pUnk == nullptr)
+    {
+        pStm->Release();
+        if (bCo) CoUninitialize();
+        return false;
+    }
+
+    static const GUID IID_IFilter = {0x89BCB740,0x6119,0x101A,{0xBC,0xB7,0x00,0xDD,0x01,0x06,0x55,0xAF}};
+    AppIFilter* pFilter = nullptr;
+    hr = pUnk->QueryInterface(IID_IFilter, (void**)&pFilter);
+    pUnk->Release();
+    if (FAILED(hr) || pFilter == nullptr)
+    {
+        pStm->Release();
+        if (bCo) CoUninitialize();
+        return false;
+    }
+
+    // If we used LoadIFilter(path), re-bind via IPersistStream when possible.
+    static const GUID IID_IPersistStream = {0x00000109,0x0000,0x0000,{0xC0,0x00,0x00,0x00,0x00,0x00,0x00,0x46}};
+    IPersistStream* pPs = nullptr;
+    if (SUCCEEDED(pFilter->lpVtbl->QueryInterface(pFilter, IID_IPersistStream, (void**)&pPs)) && pPs != nullptr)
+    {
+        // Rewind stream; BindIFilterFromStream may have consumed it.
+        LARGE_INTEGER z = {};
+        pStm->Seek(z, STREAM_SEEK_SET, nullptr);
+        (void)pPs->Load(pStm);
+        pPs->Release();
+    }
+    pStm->Release();
+    pStm = nullptr;
+
+    ULONG flagsOut = 0;
+    hr = pFilter->lpVtbl->Init(pFilter,
+        IFILTER_INIT_CANON_PARAGRAPHS | IFILTER_INIT_HARD_LINE_BREAKS |
+        IFILTER_INIT_CANON_HYPHENS | IFILTER_INIT_CANON_SPACES |
+        IFILTER_INIT_INDEXING_ONLY, 0, nullptr, &flagsOut);
+    if (FAILED(hr))
+    {
+        pFilter->lpVtbl->Release(pFilter);
+        if (bCo) CoUninitialize();
+        return false;
+    }
+
+    DWORD cchAlloc = 262144; // 256K WCHAR — fewer reallocs on PDF/DOC
+    WCHAR* buf = AllocViewText(cchAlloc);
+    if (buf == nullptr)
+    {
+        pFilter->lpVtbl->Release(pFilter);
+        if (bCo) CoUninitialize();
+        return false;
+    }
+
+    DWORD cch = 0;
+    bool any = false;
+    BYTE statBuf[kStatChunkBytes];
+    for (;;)
+    {
+        if (InterlockedCompareExchange(&g_bLoadCancel, 0, 0) != 0)
+            break;
+        hr = pFilter->lpVtbl->GetChunk(pFilter, statBuf);
+        if (hr == FILTER_E_END_OF_CHUNKS) break;
+        if (FAILED(hr)) break;
+
+        for (;;)
+        {
+            if (InterlockedCompareExchange(&g_bLoadCancel, 0, 0) != 0)
+                goto done;
+            WCHAR tmp[8192];
+            ULONG n = (ULONG)(_countof(tmp) - 1);
+            HRESULT ht = pFilter->lpVtbl->GetText(pFilter, &n, tmp);
+            if (ht == FILTER_E_NO_MORE_TEXT || ht == FILTER_E_NO_TEXT) break;
+            if (FAILED(ht) && ht != FILTER_S_LAST_TEXT) break;
+            if (n == 0)
+            {
+                if (ht == FILTER_S_LAST_TEXT) break;
+                continue;
+            }
+            if (cch + n + 2 > cchAlloc)
+            {
+                DWORD neu = cchAlloc << 1;
+                if (neu < cch + n + 2) neu = cch + n + 2;
+                if (neu > kIFilterTextCap) neu = kIFilterTextCap;
+                if (cch + n + 2 > neu) { any = true; goto done; }
+                WCHAR* nb = AllocViewText(neu);
+                if (nb == nullptr) goto done;
+                memcpy(nb, buf, cch * sizeof(WCHAR));
+                FreeViewText(buf);
+                buf = nb;
+                cchAlloc = neu;
+            }
+            memcpy(buf + cch, tmp, n * sizeof(WCHAR));
+            cch += n;
+            any = true;
+            if (ht == FILTER_S_LAST_TEXT) break;
+            if (cch >= kIFilterTextCap - 8) goto done;
+        }
+    }
+done:
+    pFilter->lpVtbl->Release(pFilter);
+    if (bCo) CoUninitialize();
+    // CoFreeUnusedLibraries is deferred to ListerReturn / WM_CLOSE (expensive).
+
+    if (!any || cch == 0)
+    {
+        FreeViewText(buf);
+        return false;
+    }
+    buf[cch] = 0;
+    if (ppText) *ppText = buf; else FreeViewText(buf);
+    if (pcch) *pcch = cch;
+    return ppText != nullptr;
+}
+
+
+
+/* -------------------------------------------------------------------------------------------- */
+// 14.03 P2.11 — JPEG APP1 EXIF (IFD0) light walker: camera, date, orientation
+/* -------------------------------------------------------------------------------------------- */
+static WORD ExifGet16(const BYTE* p, bool be)
+{
+    return be ? (WORD)((p[0] << 8) | p[1]) : (WORD)(p[0] | (p[1] << 8));
+}
+static DWORD ExifGet32(const BYTE* p, bool be)
+{
+    return be ? ((DWORD)p[0] << 24) | ((DWORD)p[1] << 16) | ((DWORD)p[2] << 8) | p[3]
+              : (DWORD)p[0] | ((DWORD)p[1] << 8) | ((DWORD)p[2] << 16) | ((DWORD)p[3] << 24);
+}
+
+static bool JpegReadExifTip(const BYTE* p, DWORD cb, WCHAR* tip, int cchTip)
+{
+    if (tip == nullptr || cchTip < 8 || p == nullptr || cb < 20) return false;
+    tip[0] = 0;
+    if (!(p[0] == 0xFF && p[1] == 0xD8)) return false;
+    DWORD i = 2;
+    while (i + 4 < cb)
+    {
+        if (p[i] != 0xFF) break;
+        BYTE marker = p[i + 1];
+        if (marker == 0xDA || marker == 0xD9) break; // SOS / EOI
+        if (i + 4 >= cb) break;
+        WORD seglen = (WORD)((p[i + 2] << 8) | p[i + 3]);
+        if (seglen < 2 || i + 2 + seglen > cb) break;
+        if (marker == 0xE1 && seglen > 16 && i + 10 < cb &&
+            p[i + 4] == 'E' && p[i + 5] == 'x' && p[i + 6] == 'i' && p[i + 7] == 'f' && p[i + 8] == 0)
+        {
+            const BYTE* tiff = p + i + 10;
+            DWORD tiffCb = seglen - 8;
+            if (tiffCb < 8) break;
+            bool be = (tiff[0] == 'M' && tiff[1] == 'M');
+            if (!(be || (tiff[0] == 'I' && tiff[1] == 'I'))) break;
+            DWORD ifd0 = ExifGet32(tiff + 4, be);
+            if (ifd0 + 2 > tiffCb) break;
+            WORD nTags = ExifGet16(tiff + ifd0, be);
+            WCHAR make[40] = {}, model[40] = {}, date[24] = {};
+            int orient = 0;
+            for (WORD t = 0; t < nTags; t++)
+            {
+                const BYTE* e = tiff + ifd0 + 2 + t * 12;
+                if (e + 12 > tiff + tiffCb) break;
+                WORD tag = ExifGet16(e, be);
+                WORD type = ExifGet16(e + 2, be);
+                DWORD cnt = ExifGet32(e + 4, be);
+                DWORD valOff = ExifGet32(e + 8, be);
+                const BYTE* vp = (type == 2 && cnt > 4) ? (tiff + valOff) : (e + 8);
+                if (type == 2 && cnt > 0 && cnt < 64 && vp + cnt <= tiff + tiffCb)
+                {
+                    char tmp[64];
+                    DWORD n = cnt < 63 ? cnt : 63;
+                    memcpy(tmp, vp, n);
+                    tmp[n] = 0;
+                    // strip trailing NULs
+                    while (n > 0 && tmp[n - 1] == 0) n--;
+                    tmp[n] = 0;
+                    WCHAR wtmp[64];
+                    MultiByteToWideChar(CP_ACP, 0, tmp, -1, wtmp, 64);
+                    if (tag == 0x010F) lstrcpynW(make, wtmp, 40);
+                    else if (tag == 0x0110) lstrcpynW(model, wtmp, 40);
+                    else if (tag == 0x0132) lstrcpynW(date, wtmp, 24);
+                }
+                else if (tag == 0x0112 && type == 3)
+                    orient = (int)ExifGet16(e + 8, be);
+            }
+            WCHAR* d = tip;
+            int left = cchTip;
+#define EXIF_APP(s) do { LPCWSTR _s = (s); if (_s && _s[0] && left >= 4) { int _n = lstrlenW(_s); if (_n >= left) _n = left - 1; memcpy(d, _s, (size_t)_n * sizeof(WCHAR)); d += _n; left -= _n; *d = 0; } } while (0)
+            if (make[0] || model[0])
+            {
+                EXIF_APP(L"Camera: ");
+                EXIF_APP(make);
+                if (make[0] && model[0]) EXIF_APP(L" ");
+                EXIF_APP(model);
+            }
+            if (date[0])
+            {
+                if (tip[0]) EXIF_APP(L"\r\n");
+                EXIF_APP(L"Date: ");
+                EXIF_APP(date);
+            }
+            if (orient > 0)
+            {
+                if (tip[0]) EXIF_APP(L"\r\n");
+                WCHAR o[32];
+                wsprintfW(o, L"Orientation: %d", orient);
+                EXIF_APP(o);
+            }
+#undef EXIF_APP
+
+            return tip[0] != 0;
+        }
+        i += 2 + seglen;
+    }
+    return false;
+}
+
+static bool ImageProbeSize(LPCWSTR path, UINT* pcx, UINT* pcy, WCHAR* fmt, int cchFmt)
+{
+    if (pcx) *pcx = 0;
+    if (pcy) *pcy = 0;
+    if (fmt && cchFmt > 0) fmt[0] = 0;
+    if (path == nullptr) return false;
+    IWICImagingFactory* fac = nullptr;
+    if (!ImageFactoryCreate(&fac) || fac == nullptr) return false;
+    IWICBitmapDecoder* dec = nullptr;
+    HRESULT hr = fac->CreateDecoderFromFilename(path, nullptr, GENERIC_READ,
+        WICDecodeMetadataCacheOnDemand, &dec);
+    fac->Release();
+    if (FAILED(hr) || dec == nullptr) return false;
+    GUID ctn = {};
+    if (SUCCEEDED(dec->GetContainerFormat(&ctn)) && fmt && cchFmt > 0)
+    {
+        // short labels matching ImageGuessFormat style
+        if (ctn == GUID_ContainerFormatJpeg) lstrcpynW(fmt, L"JPEG", cchFmt);
+        else if (ctn == GUID_ContainerFormatPng) lstrcpynW(fmt, L"PNG", cchFmt);
+        else if (ctn == GUID_ContainerFormatGif) lstrcpynW(fmt, L"GIF", cchFmt);
+        else if (ctn == GUID_ContainerFormatBmp) lstrcpynW(fmt, L"BMP", cchFmt);
+        else if (ctn == GUID_ContainerFormatTiff) lstrcpynW(fmt, L"TIFF", cchFmt);
+        else if (ctn == GUID_ContainerFormatIco) lstrcpynW(fmt, L"ICO", cchFmt);
+        else lstrcpynW(fmt, L"Image", cchFmt);
+    }
+    IWICBitmapFrameDecode* fr = nullptr;
+    hr = dec->GetFrame(0, &fr);
+    dec->Release();
+    if (FAILED(hr) || fr == nullptr) return false;
+    UINT cx = 0, cy = 0;
+    hr = fr->GetSize(&cx, &cy);
+    fr->Release();
+    if (FAILED(hr)) return false;
+    if (pcx) *pcx = cx;
+    if (pcy) *pcy = cy;
+    return true;
+}
+
 
 // Map a WIC container GUID to the same short labels used by ImageGuessFormat.
 static const WCHAR* ImageFormatFromGuid(const GUID& g)
@@ -7318,13 +7908,25 @@ void ListAlternateStreams(void);                // File > Alternate Data Streams
 void ToggleBookmark(void);
 void NextBookmark(bool bForward);
 void ClearBookmarks(void);
+static void HistPushW(WCHAR* histBase, int stride, int* pc, int maxCch, LPCWSTR psz);
+static void HistLoadSection(LPCWSTR sec, WCHAR* histBase, int stride, int* pc, int maxCch);
+static void HistSaveSection(LPCWSTR sec, const WCHAR* histBase, int stride, int c, int maxCch);
+static void ApplyTopMost(void);
+static void SetNumMark(int i);
+static void GotoNumMark(int i);
+static void BookmarksDialog(void);
+static void ListerCopyListing(bool bTaggedOnly);
+static WCHAR* DocXmlHarvestText(const BYTE* pUtf8, size_t cb, size_t* pCch);
+static int ZipFindMemberEndsWith(ZipArc* z, const char* suffixUtf8);
+static void DocToggleXmlView(void);
+static void DocFreeRaw(void);
 bool OffsetOfLine(DWORD iLine, ULONGLONG& rqw);  // 5.9.2: file offset of a line's first byte
 void RebindBookmarksToView(void);                // 5.9.2: recompute bookmark lines for the view on screen
 void StatusFlash(LPCWSTR pszText);              // one-shot status bar note (next update restores)
 int GutterWidth(void);                          // painted column width: hex offsets / line numbers
 DWORD PageCapBytes(void);                       // 3.04: bytes per page of the ACTIVE view (the loader/dump caps)
 ULONGLONG LastPageBase(ULONGLONG cbSize);       // 3.04: base of the last full page ending at cbSize
-void PaintGutter(void);                         // 3.00: the one column painter (hex / line numbers)
+void PaintGutter(HDC hdcOpt);                  // 14.19: pass paint DC when available (nullptr = GetDC)
 BOOL ParseU64(LPCWSTR psz, ULONGLONG& rqw);      // decimal or 0x hex, no CRT dependency
 void JumpFilePage(bool bLast);                  // Ctrl+Home/End: first / last page of the file
 void AddRecentEntry(LPCWSTR pszEntry);          // MRU: promote/prepend + rebuild the menu
@@ -7416,7 +8018,7 @@ int g_iFontIndex = 4;                           // -12, the shipped default
 // rest over the detection window itself previews: the decode of 64 KB is
 // microseconds, the UI delivery is O(1), and the full page replaces it.
 #ifndef PREVIEW_REST_BYTES
-#define PREVIEW_REST_BYTES (64 * 1024)
+#define PREVIEW_REST_BYTES (32 * 1024)
 #endif
 
 
@@ -7486,6 +8088,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
     {
         return FALSE;
     }
+    ApplyTopMost();                             // 14.02
 
     HACCEL hAccelTable = LoadAccelerators(hInstance, MAKEINTRESOURCE(IDC_MY4MORE));
 
@@ -7767,15 +8370,20 @@ void ReleaseViewContent(void)
 
 /* -------------------------------------------------------------------------------------------- */
 // 11.04: one bounded-join spelling for the WM_DESTROY worker teardowns —
-// wait, close, null; a dying UI must not join an unbounded scan.
-static void StopWorker(HANDLE* ph, DWORD ms)
+// wait, close, null; a dying UI must not join an unbounded scan. 14.08: the
+// answer says whether the worker REALLY exited — a caller freeing a buffer
+// the worker still reads (the export's g_pExportCopy) must know when the
+// bounded wait gave up.
+static bool StopWorker(HANDLE* ph, DWORD ms)
 {
     if (*ph != nullptr)
     {
-        WaitForSingleObject(*ph, ms);
+        const bool bJoined = (WaitForSingleObject(*ph, ms) == WAIT_OBJECT_0);
         CloseHandle(*ph);
         *ph = nullptr;
+        return bJoined;
     }
+    return true;                     // nothing was running
 }
 
 LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
@@ -7801,6 +8409,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         if (pfr->Flags & FR_FINDNEXT)
         {
+            if (szFind[0] != L'\0')
+                HistPushW(&g_szFindHist[0][0], 128, &g_cFindHist, 128, szFind);
             SearchNext(hWnd, true);
         }
         return(0);
@@ -7837,6 +8447,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                     AppendMenuW(hMenu, MF_STRING, ID_LV_OPEN,      L"&Open	Enter");
                     AppendMenuW(hMenu, MF_STRING, ID_LV_VIEW,      L"&View as file	F3");
                     AppendMenuW(hMenu, MF_STRING, ID_LV_OPENWITH,  L"Open wit&h...	F4");
+                    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+                    AppendMenuW(hMenu, MF_STRING, ID_LISTER_COPYLIST, L"&Copy listing");
+                    AppendMenuW(hMenu, MF_STRING, ID_LISTER_COPYLIST_TAGGED, L"Copy &tagged listing");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
                     AppendMenuW(hMenu, MF_STRING, ID_LV_CUT,       L"Cu&t	Ctrl+X");
                     AppendMenuW(hMenu, MF_STRING, ID_LV_COPY,      L"&Copy	Ctrl+C");
@@ -7884,6 +8497,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                     else if (iCmd == ID_LV_SORTSIZE) ListerSort(1);
                     else if (iCmd == ID_LV_SORTDATE) ListerSort(2);
                     else if (iCmd == ID_LV_REFRESH) ListerRescan();
+                    else if (iCmd == ID_LISTER_COPYLIST) ListerCopyListing(false);
+                    else if (iCmd == ID_LISTER_COPYLIST_TAGGED) ListerCopyListing(true);
                 }
             }
             else if (pnm->code == NM_RCLICK && g_bLvZip)
@@ -7923,6 +8538,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 }
                 else if (pk->wVKey == VK_F4)
                 {
+                    // 14.08: Alt+F4 must not Open with (GetKeyState checked inside)
                     if (g_bListerMode && !g_bLvZip) ListerOpOpenWith();
                 }
                 else if (pk->wVKey == VK_F5)
@@ -7975,7 +8591,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                     // 12.01: Lister shortcuts with ListView focus
                     if (pk->wVKey == VK_INSERT)
                     {
-                        ListerToggleTag();
+                        ListerToggleSelect();
                         LvFillFromLister();
                     }
                     else if (pk->wVKey == L'F'
@@ -8023,6 +8639,13 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 LvGetDispInfo((NMLVDISPINFOW*)lParam);
                 return 0;
             }
+            else if (pnm->code == LVN_GETINFOTIP)
+            {
+                NMLVGETINFOTIPW* pit = (NMLVGETINFOTIPW*)lParam;
+                if (pit != nullptr && pit->pszText != nullptr && pit->cchTextMax > 1)
+                    ListerBuildInfoTip(pit->iItem, pit->pszText, pit->cchTextMax);
+                return 0;
+            }
             else if (pnm->code == LVN_COLUMNCLICK)
             {
                 LPNMLISTVIEW p = (LPNMLISTVIEW)lParam;
@@ -8043,7 +8666,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 if (pcd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT)
                 {
                     const int iRow = (int)pcd->nmcd.dwItemSpec;
-                    const bool bSel = (ListView_GetItemState(g_hLv, iRow, LVIS_SELECTED) & LVIS_SELECTED) != 0;
+                    // 14.19: uItemState is already filled at ITEMPREPAINT — no LV message.
+                    const bool bSel = (pcd->nmcd.uItemState & CDIS_SELECTED) != 0;
                     if (!bSel)
                     {
                         if (g_bDark)
@@ -8078,8 +8702,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 return 0;
             }
         }
-        if (g_hCsvHdr != nullptr && pnm->hwndFrom == g_hCsvHdr
-            && (pnm->code == HDN_ITEMCLICKW || pnm->code == HDN_ITEMCLICKA))
+        if (pnm != nullptr && g_hCsvHdr != nullptr && pnm->hwndFrom == g_hCsvHdr
+            && (pnm->code == HDN_ITEMCLICKW || pnm->code == HDN_ITEMCLICKA))   // 14.08: the same null guard the two checks above use
         {
             LPNMHEADERW ph = (LPNMHEADERW)lParam;
             const int iCol = ph->iItem - 1; // 0 = "#" gutter
@@ -8174,7 +8798,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             DialogBox(hInst, MAKEINTRESOURCE(IDD_ABOUTBOX), hWnd, About);
             break;
         case ID_EXIT:
-            DestroyWindow(hWnd);
+            PostMessage(hWnd, WM_CLOSE, 0, 0);   // 14.03e: same fast-hide path as Alt+F4
             break;
             // ID_UNDO/ID_CUT/ID_PASTE/ID_CLEAR have no handlers: the
             // control is ES_READONLY, so those commands can never
@@ -8237,7 +8861,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         case ID_HEX_BPL8:
         case ID_HEX_BPL16:
         case ID_HEX_BPL32:
-            g_iHexBpl = (LOWORD(wParam) == ID_HEX_BPL8) ? 8 : (LOWORD(wParam) == ID_HEX_BPL32) ? 32 : 16;
+            g_iHexBpl = (wmId == ID_HEX_BPL8) ? 8 : (wmId == ID_HEX_BPL32) ? 32 : 16;
             if (iView == VIEW_HEX && pFileBytes != nullptr)
             {
                 ShowViewSafely();
@@ -8247,8 +8871,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         case ID_HEX_GRP2:
         case ID_HEX_GRP4:
         case ID_HEX_GRP8:
-            g_iHexGroup = (LOWORD(wParam) == ID_HEX_GRP1) ? 1 : (LOWORD(wParam) == ID_HEX_GRP2) ? 2
-                        : (LOWORD(wParam) == ID_HEX_GRP4) ? 4 : 8;
+            g_iHexGroup = (wmId == ID_HEX_GRP1) ? 1 : (wmId == ID_HEX_GRP2) ? 2
+                        : (wmId == ID_HEX_GRP4) ? 4 : 8;
             if (iView == VIEW_HEX && pFileBytes != nullptr)
             {
                 ShowViewSafely();
@@ -8454,6 +9078,29 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             break;
         case ID_VIEW_ESCEXIT:                 // 5.8
             ToggleEscExit();
+            break;
+        case ID_VIEW_TOPMOST:                 // 14.02
+            g_bTopMost = !g_bTopMost;
+            ApplyTopMost();
+            UpdateViewMenu();
+            StatusFlash(g_bTopMost ? L"Always on top: on." : L"Always on top: off.");
+            break;
+        case ID_OPTIONS_NOIFILTER:            // 14.03b
+            g_bIFilterDisable = !g_bIFilterDisable;
+            UpdateViewMenu();
+            StatusFlash(g_bIFilterDisable ? L"IFilter: disabled." : L"IFilter: enabled.");
+            break;
+        case ID_VIEW_DOCXML:                  // 14.02 P1.3 text ↔ XML
+            DocToggleXmlView();
+            break;
+        case ID_EDIT_BOOKMARKS:               // 14.02
+            BookmarksDialog();
+            break;
+        case ID_LISTER_COPYLIST:
+            ListerCopyListing(false);
+            break;
+        case ID_LISTER_COPYLIST_TAGGED:
+            ListerCopyListing(true);
             break;
         case ID_OPTIONS_PREFERENCES:          // 11.01: the one dialog for every option
             OpenPreferences(hWnd);
@@ -8845,20 +9492,18 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 InterlockedExchange(&g_bZipExtractCancel, 1);
                 StatusFlash(L"Cancelling ZIP extract…");
             }
-            else if (g_bListerReturn && !g_bListerMode)
-            {
-                // 8.13: ESC from a file opened via Lister → back to the directory
-                ListerReturnFromFile();
-            }
             else if (g_bZipReturn && !g_bZipMode)
             {
-                // 9.00: ESC from a ZIP member → back to the archive list
+                // 14.03b: member return before Lister return (avoids leaf document.xml)
                 ZipReturnFromEntry();
             }
             else if (g_bZipMode)
             {
-                // 9.00: ESC from ZIP entry list → parent Lister
                 ZipExitToLister();
+            }
+            else if (g_bListerReturn && !g_bListerMode)
+            {
+                ListerReturnFromFile();
             }
             else if (g_bEscExit)
             {
@@ -8899,7 +9544,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         if (g_pLister != nullptr) { free(g_pLister); g_pLister = nullptr; }
         g_pLister = pNew;
         g_cLister = (pNew != nullptr) ? n : 0;
-        LvIconPathCacheClear();                 // 13.15: per-file icons are folder-local
         g_iListerSel = 0;                       // 12.10: the worker already sorted job->ents
         // 12.11: restore what F5 / the same-folder re-entry stashed in the
         // job. The list is group → size/date → name ordered (not by name), so
@@ -9468,7 +10112,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         // 3.00: the gutter column is the PARENT's territory. 5.6: this path
         // (expose/resize) always repaints it and clears the control's dirty
         // flag; scroll ticks inside the control use the flag instead.
-        PaintGutter();
+        PaintGutter(hdc);
         g_tv.bGutterDirty = false;
         CsvHdrSyncScroll();
         g_tv.iPaintedRulerX = g_tv.iScrollX;   // 5.7: the parent just painted the ruler
@@ -9639,8 +10283,39 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             return(1);
         }
         return(DefWindowProc(hWnd, message, wParam, lParam));
+    case WM_CLOSE:
+        // 14.17: hide first so Alt+F4 feels instant, then cancel without blocking.
+        InterlockedExchange(&g_bAppExiting, 1);
+        if (IsWindowVisible(hWnd) || IsIconic(hWnd))
+            ShowWindow(hWnd, SW_HIDE);
+        if (g_hLv != nullptr)
+        {
+            EnableWindow(g_hLv, FALSE);
+            ShowWindow(g_hLv, SW_HIDE);
+        }
+        TrayRemove();
+        InterlockedExchange(&g_bLoadCancel, 1);
+        InterlockedExchange(&g_bZipExtractCancel, 1);
+        InterlockedExchange(&g_bSearchCancel, 1);
+        InterlockedIncrement(&g_iconPrewarmSeq);
+        WfWorkerCancelAll();
+        HideLoadProgress();
+        if (IsClipboardFormatAvailable(CF_HDROP) && OpenClipboard(hWnd))
+        {
+            EmptyClipboard();
+            CloseClipboard();
+        }
+        // Process is exiting: skip CoFree and prewarm Wait (OS reclaims).
+        if (g_hIconPrewarm != nullptr)
+        {
+            CloseHandle(g_hIconPrewarm);
+            g_hIconPrewarm = nullptr;
+        }
+        DestroyWindow(hWnd);
+        return 0;
     case WM_DESTROY:
         SaveFilePosition();                 // 6.17: while the view still exists
+        // TrayRemove already done in WM_CLOSE when present; safe to call again
         TrayRemove();
         InterlockedIncrement(&g_iconPrewarmSeq); // 12.09: drop in-flight icon prewarm posts
         SaveSettings();                     // 2.94: while the window still exists
@@ -9661,7 +10336,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             HANDLE hThread = g_hLoadThread;
             if (hThread != nullptr)
             {
-                if (WaitForSingleObject(hThread, 10000) == WAIT_OBJECT_0)
+                // 14.04: 200 ms — window already hidden; abandon stuck filter/worker
+                if (WaitForSingleObject(hThread, 200) == WAIT_OBJECT_0)
                 {
                     // The worker is done. This delete is ALWAYS ours to make:
                     // the worker never frees the job (it only raises
@@ -9692,7 +10368,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         if (g_hZipThread != nullptr)
         {
             InterlockedExchange(&g_bZipExtractCancel, 1);
-            if (WaitForSingleObject(g_hZipThread, 10000) == WAIT_OBJECT_0)
+            if (WaitForSingleObject(g_hZipThread, 100) == WAIT_OBJECT_0)
             {
                 CloseHandle(g_hZipThread);
                 g_hZipThread = nullptr;
@@ -9712,25 +10388,34 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         if (g_hSearchThread != nullptr)
         {
             InterlockedExchange(&g_bSearchCancel, 1);   // this one signals its own flag: WfWorkerCancelAll does not know it
-            StopWorker(&g_hSearchThread, 5000);
+            StopWorker(&g_hSearchThread, 100);
         }
         // 6.22: the hash and export workers stop the same way (bounded waits;
         // the export leaves the partial file it managed to write).
         WfWorkerCancelAll();
-        StopWorker(&g_hHashThread, 5000);       // 11.04: one bounded-join spelling for the four worker teardowns below
-        StopWorker(&g_hExportThread, 10000);
+        StopWorker(&g_hHashThread, 100);       // 11.04: one bounded-join spelling for the four worker teardowns below
+        // 14.08: free the export snapshot ONLY when the worker really exited —
+        // its single uninterruptible write pass easily outlives the 100 ms join
+        // on a 32 MB page; freeing under it was a use-after-free at shutdown.
+        // 14.08a: the join verdict is consumed right here instead of a case-scope
+        // initializer — a declaration ahead of the switch's default label is
+        // MSVC C2361. An abandoned worker keeps its buffer until process exit,
+        // the same documented abandon as every other bounded teardown here.
+        if (StopWorker(&g_hExportThread, 100))
+        {
+            delete[] g_pExportCopy;
+            g_pExportCopy = nullptr;
+            g_cchExportCopy = 0;
+        }
         // Find in Files (6.24) and Compare (6.25) run on their own threads
         // with their own cancel flags: WfWorkerCancelAll signals both above;
         // without a bounded join the threads kept walking the tree / the
         // diff while the window tore down, and their handles leaked when the
         // final done-post had nobody to receive it.
-        StopWorker(&g_hFifThread, 5000);
-        StopWorker(&g_hCmpThread, 5000);
+        StopWorker(&g_hFifThread, 100);
+        StopWorker(&g_hCmpThread, 100);
         g_bExportBusy = false;
         FilterClear(false);
-        delete[] g_pExportCopy;
-        g_pExportCopy = nullptr;
-        g_cchExportCopy = 0;
         delete[] pFileBytes;        // raw bytes of the last loaded file
         pFileBytes = nullptr;
         ListerFree();               // 8.13: directory list (was leaked on exit)
@@ -9956,14 +10641,15 @@ INT_PTR CALLBACK About(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
         // THIS file shows "TaskDialog: ..." here, and an About box without
         // that label is not running this file. Short labels fit the existing
         // single-line static — no .rc change, survives partial merges.
+        // 14.09: tier of the last REAL AppMsgBox (n/a until one is shown).
         LPCWSTR pszTd;
         switch (AppMsgBoxLastTier())
         {
-        case 0:  pszTd = L"direct"; break;         // process manifest has Common-Controls 6
-        case 1:  pszTd = L"ctx 401"; break;        // private context: exe manifest resource id 401
-        case 2:  pszTd = L"ctx temp"; break;       // private context: manifest written to %TEMP% (13.58)
-        case 3:  pszTd = L"MSGBOX!"; break;        // MessageBoxW fallback — no TaskDialog
-        default: pszTd = L"n/a"; break;            // no dialog shown yet this session
+        case 0:  pszTd = L"TaskDialog"; break;
+        case 1:  pszTd = L"ctx 401"; break;
+        case 2:  pszTd = L"ctx temp"; break;
+        case 3:  pszTd = L"MSGBOX!"; break;
+        default: pszTd = L"n/a (open Help>Command Line once)"; break;
         }
         wsprintfW(szInfo, L"4More, Version %s (%s) - TaskDialog: %s", APP_VERSION, pszArch, pszTd);
         SetDlgItemTextW(hDlg, IDC_ABOUT_VERSION, szInfo);
@@ -11499,7 +12185,7 @@ static bool WfDecodeChunk(int iView, UINT uCP, const BYTE* p, DWORD cb, ULONGLON
 // the wrong length, phantom anchors and races on the whole-word flag.
 static bool WfScanChunkText(const WfChunk* pChunk, int iView, UINT uCP, const std::wregex* pre,
     ULONGLONG qwChunkBase, const BYTE* pRaw, DWORD cbRaw, WfHit* pHit,
-    const WCHAR* szPat, DWORD dwFlags, bool bChunkAtLineStart)
+    const WCHAR* szPat, DWORD dwFlags, bool bChunkAtLineStart, ULONGLONG qwSpanEnd)
 {
     const WCHAR* pT = pChunk->pText;
     const int cchT = pChunk->cch;
@@ -11598,6 +12284,17 @@ static bool WfScanChunkText(const WfChunk* pChunk, int iView, UINT uCP, const st
         int lo = -1, hi = -1;
         if (FxPlainScan(pT, cchT, &lo, &hi, szPat, dwFlags, bChunkAtLineStart, -1, false))
         {
+            // 14.08: a whole-word candidate ending exactly at the synthetic window
+            // edge (qwScanEnd = qwEnd + 512, short of the span end) is NOT proven
+            // to end on a word boundary — the next character was never decoded.
+            // Defer to the next chunk: a pattern-sized match ending at the edge
+            // always starts at or after qwEnd (the next window's base), so nothing
+            // is lost and the verdict comes back with full right context.
+            if ((dwFlags & FR_WHOLEWORD) != 0 && hi == cchT
+                && qwChunkBase + (ULONGLONG)WfBytesOfChars(iView, uCP, pRaw, cbRaw, cchT, qwChunkBase) < qwSpanEnd)
+            {
+                return false;
+            }
             iHit = lo;
             cchHit = hi - lo;
         }
@@ -11903,7 +12600,7 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
                                 // pass &chunk — WfDecodeChunk already answers
                                 // pText == pDecBuf / cch; the hand copy said it
                                 // a second time.)
-                                (void)WfScanChunkText(&chunk, iViewWf, uCPWf, pre, qwPos, pChunk, cbChunk, &hit, szPat, dwFlags, bChunkLineStart);
+                                (void)WfScanChunkText(&chunk, iViewWf, uCPWf, pre, qwPos, pChunk, cbChunk, &hit, szPat, dwFlags, bChunkLineStart, cbSearch);
                             }
                         }
                     }
@@ -12638,7 +13335,7 @@ void ShowCharInspector(void)
             }
             // selection CRC when the selection spans more than one caret cell
             DWORD dwLo = (dwS < dwE) ? dwS : dwE, dwHi = (dwS < dwE) ? dwE : dwS;
-            if (dwHi > dwLo && pFileBytes != nullptr)
+            if (dwHi > dwLo)               // 14.08: pFileBytes != nullptr re-test was dead (the block's guard above)
             {
                 ULONGLONG q0 = HexCharOffsetUnclamped(dwLo);    // 9.10: one formula (the copy lacked the iLS<0 guard)
                 ULONGLONG q1 = HexCharOffsetUnclamped(dwHi);
@@ -13739,6 +14436,7 @@ void ResetViewer(void)
     if (g_bListerMode) { g_bListerMode = false; ListerFree(); }  // 8.13
     if (g_bZipMode || g_pZip != nullptr) { g_bZipMode = false; g_bZipReturn = false; ZipFree(); }  // 9.00
     g_bLoadSkipArchive = false;  // 10.15: never carry F3/Enter intent across a full reset
+    g_bLoadSkipIFilter = false;
     g_bZipOpenAsFile = false;
     delete[] pFileBytes;
     pFileBytes = nullptr;
@@ -14353,6 +15051,8 @@ static void SessionStartRestore(void)
     }
     g_iSessionActive = (g_iSessionActive >= 0 && g_iSessionActive < g_cSession) ? g_iSessionActive : 0;
     g_bSessionRestoring = true;
+    g_iSessionCur = 0;                          // 14.08: the doc in flight is session entry 0
+    g_iSessionActiveTab = -1;                   // 14.08: recorded as the active entry lands (see SessionRestoreNext)
     g_qwPendingLine = (g_kSession[0].iLine > 0) ? (ULONGLONG)g_kSession[0].iLine : 0;
     LoadFile(g_kSession[0].szPath);
 }
@@ -14367,9 +15067,18 @@ static void SessionRestoreNext(bool bFreezeCurrent)
     if (g_cSessionQueue == 0 || g_cTabs >= TABS_MAX)
     {
         g_bSessionRestoring = false;
-        if (g_iSessionActive > 0 && g_iSessionActive < g_cTabs)
+        // 14.08: the saved Active indexed the SESSION entry list, but tabs
+        // exist only for entries that actually LANDED — one missing file
+        // shifted every later tab left of its session index (the restore
+        // landed on the wrong tab, or none when the drift reached g_cTabs).
+        // The freeze below records the active entry's real tab instead.
+        if (bFreezeCurrent && g_iSessionCur == g_iSessionActive && g_iSessionActiveTab < 0)
         {
-            TabSwitchTo(g_iSessionActive);      // the tab the session was closed on
+            g_iSessionActiveTab = g_iTab;       // the last doc stayed live in its own tab
+        }
+        if (g_iSessionActiveTab >= 0 && g_iSessionActiveTab < g_cTabs)
+        {
+            TabSwitchTo(g_iSessionActiveTab);   // the tab the session was closed on
         }
         return;
     }
@@ -14381,10 +15090,15 @@ static void SessionRestoreNext(bool bFreezeCurrent)
     g_cSessionQueue--;
     if (bFreezeCurrent)
     {
+        if (g_iSessionCur == g_iSessionActive)
+        {
+            g_iSessionActiveTab = g_iTab;       // 14.08: this doc's landing tab IS the saved active tab
+        }
         SaveFilePosition();                     // where the landing doc was left
         TabSaveLive(g_tabs[g_iTab]);            // freeze it into its slot
         g_iTab = g_cTabs++;
     }
+    g_iSessionCur++;                            // 14.08: the popped entry is now the doc in flight
     g_qwPendingLine = (d.iLine > 0) ? (ULONGLONG)d.iLine : 0;
     LoadFile(d.szPath);
 }
@@ -14713,6 +15427,7 @@ static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam,
     case WM_INITDIALOG:
     {
         CheckDlgButton(hDlg, ID_VIEW_ESCEXIT, g_bEscExit ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, ID_OPTIONS_NOIFILTER, g_bIFilterDisable ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, ID_PREF_MINTOTRAY, g_bMinToTray ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, ID_OPTIONS_LOADSESSION, g_bLoadSession ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, ID_PREF_REOPENLAST, g_bReopenLast ? BST_CHECKED : BST_UNCHECKED);
@@ -14737,6 +15452,7 @@ static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam,
     case WM_APP_PREFAPPLY:
     {
         g_bEscExit = (IsDlgButtonChecked(hDlg, ID_VIEW_ESCEXIT) == BST_CHECKED);
+        g_bIFilterDisable = (IsDlgButtonChecked(hDlg, ID_OPTIONS_NOIFILTER) == BST_CHECKED);
         g_bMinToTray = (IsDlgButtonChecked(hDlg, ID_PREF_MINTOTRAY) == BST_CHECKED);
         g_bLoadSession = (IsDlgButtonChecked(hDlg, ID_OPTIONS_LOADSESSION) == BST_CHECKED);
         g_bReopenLast = (IsDlgButtonChecked(hDlg, ID_PREF_REOPENLAST) == BST_CHECKED);
@@ -15229,6 +15945,12 @@ void LoadFile(const WCHAR* pacFilename)
         && wcschr(pacFilename, L'|') == nullptr
         && ZipLooksLikeZip(pacFilename))
     {
+        // 14.03b: Office containers are ZIP-shaped; prefer IFilter text when enabled
+        if (!g_bIFilterDisable && IFilterExtInteresting(pacFilename))
+        {
+            StartAsyncLoad(pacFilename, bNav);
+            return;
+        }
         g_bZipEnterBackwards = bZipEnterBack;   // hand the one-shot over to EnterZipMode
         if (g_bSessionRestoring)
         {
@@ -15277,6 +15999,8 @@ LoadJob* BeginLoadJob(bool bStdin)
     pJob->bStdin = bStdin;
     pJob->hWnd = hWndMain;
     pJob->uSeq = ++s_uLoadSeq;              // 3.08: every message of this job carries it
+    pJob->bSkipIFilter = g_bLoadSkipIFilter; // 14.20: F3 raw
+    g_bLoadSkipIFilter = false;
     InterlockedExchange(&g_bLoadCancel, 0);  // 3.20: interlocked for consistency + memory barrier
     InterlockedExchange(&g_bLoadJobWorkerFreed, 0); // 5.9.9: reset per job (one job at a time, UI thread)
     return(pJob);
@@ -16423,6 +17147,70 @@ void RunLoadJob(LoadJob* pJob)
     if (!pJob->bStdin && pJob->qwBase == 0)
         DocOrdScanPath(pJob->szPath, &pJob->iDocOrd, &pJob->cDocOrd);
 
+    // 14.03a PERF: IFilter first for PDF/DOC/MSG — skip multi-MB binary page read
+    // when a registered filter returns text. Page nav / forced view / F3 raw skip this.
+    if (!pJob->bSkipIFilter && !pJob->bStdin && pJob->qwBase == 0 && !pJob->bKeepView
+        && !ViewIsAny(g_iForcedView) && IFilterExtInteresting(pJob->szPath))
+    {
+        WCHAR* pFilt = nullptr;
+        DWORD cchFilt = 0;
+        if (IFilterExtractText(pJob->szPath, &pFilt, &cchFilt) && pFilt != nullptr && cchFilt > 16)
+        {
+            WIN32_FILE_ATTRIBUTE_DATA fad = {};
+            if (GetFileAttributesExW(pJob->szPath, GetFileExInfoStandard, &fad))
+                pJob->cbOnDisk = ((ULONGLONG)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
+            pJob->pText = pFilt;
+            pJob->cchText = cchFilt;
+            pJob->iDetected = VIEW_UTF16;
+            pJob->cbFile = 0;
+            pJob->pBytes = nullptr;
+            TV_BuildLineIndex(pJob->pText, (int)pJob->cchText, &pJob->pLineStarts, &pJob->cLines, &pJob->iMaxLineChars);
+            return;
+        }
+        // 14.14: FB2 (XML) and lone XHTML/HTML ebooks — harvest without IFilter/ZIP
+        {
+            const WCHAR* e = PathFindExtensionW(pJob->szPath);
+            if (e && (lstrcmpiW(e, L".fb2") == 0 || lstrcmpiW(e, L".htm") == 0
+                      || lstrcmpiW(e, L".html") == 0 || lstrcmpiW(e, L".xhtml") == 0))
+            {
+                HANDLE hf = CreateFileW(pJob->szPath, GENERIC_READ,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+                if (hf != INVALID_HANDLE_VALUE)
+                {
+                    LARGE_INTEGER li = {};
+                    if (GetFileSizeEx(hf, &li) && li.QuadPart > 0 && li.QuadPart < 32 * 1024 * 1024)
+                    {
+                        DWORD cb = (DWORD)li.QuadPart;
+                        BYTE* raw = new (std::nothrow) BYTE[cb + 2];
+                        DWORD rd = 0;
+                        if (raw && ReadFile(hf, raw, cb, &rd, nullptr) && rd > 32)
+                        {
+                            size_t cchH = 0;
+                            WCHAR* harv = DocXmlHarvestText(raw, rd, &cchH);
+                            delete[] raw;
+                            CloseHandle(hf);
+                            if (harv && cchH > 16)
+                            {
+                                pJob->pText = harv;
+                                pJob->cchText = (DWORD)cchH;
+                                pJob->iDetected = VIEW_UTF16;
+                                pJob->cbFile = 0;
+                                pJob->pBytes = nullptr;
+                                pJob->cbOnDisk = li.QuadPart;
+                                TV_BuildLineIndex(pJob->pText, (int)pJob->cchText, &pJob->pLineStarts, &pJob->cLines, &pJob->iMaxLineChars);
+                                return;
+                            }
+                            if (harv) delete[] harv;
+                        }
+                        else { delete[] raw; CloseHandle(hf); }
+                    }
+                    else CloseHandle(hf);
+                }
+            }
+        }
+    }
+
     if (pJob->bStdin)
     {
         // Filtered input through a pipe (dir | 4more.exe) or redirection (4more.exe < file).
@@ -16622,8 +17410,8 @@ void RunLoadJob(LoadJob* pJob)
             }
             else
             {
-                // 3.20: cbPage already holds min(rest on disk, cap) — no need to re-derive.
-                bMoreComing = (cbPage > (ULONGLONG)PREVIEW_REST_BYTES);
+                // 14.17: preview when page exceeds detection window (earlier first paint).
+                bMoreComing = (cbPage > (ULONGLONG)DETECT_WINDOW_BYTES);
             }
             if (bMoreComing)
             {
@@ -21150,6 +21938,14 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
         {
             while (i + 1 < iHi && !(p[i] == L'*' && p[i + 1] == L'/')) i++;
             if (i + 1 < iHi) { i += 2; bIn = false; }
+            else if (i + 1 == iHi && p[i] == L'*' && p[i + 1] == L'/')
+            {
+                // 14.08: wrap-mode hard cut between the '*' and the '/' — close
+                // here; the '/' is the next row's first char (one glyph painted
+                // as code, the block state right). At iHi == cch p[iHi] is the
+                // buffer's NUL, and a no-wrap cut ends at CR/LF — never a '/'.
+                i = iHi; bIn = false;
+            }
             else i = iHi;
         }
         else if (bHtml)
@@ -21157,6 +21953,10 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
             // 13.41: an <!-- comment --> carried from a previous row
             while (i + 2 < iHi && !(p[i] == L'-' && p[i + 1] == L'-' && p[i + 2] == L'>')) i++;
             if (i + 2 < iHi) { i += 3; bIn = false; }
+            else if (i + 2 == iHi && p[i] == L'-' && p[i + 1] == L'-' && p[i + 2] == L'>')
+            {
+                i = iHi; bIn = false;    // 14.08: straddled --> across a wrap hard cut
+            }
             else i = iHi;
         }
         else if (bPas)
@@ -21166,6 +21966,7 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
                 // 9.06: the closer must match the opener (see SynBlockStateAt)
                 if (!bInParen && p[i] == L'}') { i++; bIn = false; break; }
                 if (bInParen && p[i] == L'*' && i + 1 < iHi && p[i + 1] == L')') { i += 2; bIn = false; break; }
+                if (bInParen && p[i] == L'*' && i + 1 == iHi && p[i + 1] == L')') { i = iHi; bIn = false; break; }   // 14.08: straddled *) across a wrap hard cut
                 i++;
             }
         }
@@ -21186,6 +21987,7 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
             const int a = i; i += 4;
             while (i + 2 < iHi && !(p[i] == L'-' && p[i + 1] == L'-' && p[i + 2] == L'>')) i++;
             if (i + 2 < iHi) i += 3;
+            else if (i + 2 == iHi && p[i] == L'-' && p[i + 1] == L'-' && p[i + 2] == L'>') i = iHi;   // 14.08: straddled --> — no carry
             else { i = iHi; bIn = true; }   // 13.41: unterminated <!-- carries to the next row
             pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_COMMENT; c++; continue;
         }
@@ -21261,6 +22063,7 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
             const int a = i; i += 2;
             while (i + 1 < iHi && !(p[i] == L'*' && p[i + 1] == L'/')) i++;
             if (i + 1 < iHi) i += 2;
+            else if (i + 1 == iHi && p[i] == L'*' && p[i + 1] == L'/') i = iHi;   // 14.08: straddled */ — no carry
             else { i = iHi; bIn = true; }
             pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_COMMENT; c++; continue;
         }
@@ -21300,7 +22103,9 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
         {
             const int a = i; i += 2;
             while (i + 1 < iHi && !(p[i] == L'*' && p[i + 1] == L')')) i++;
-            if (i + 1 < iHi) i += 2; else { i = iHi; bIn = true; bInParen = true; }
+            if (i + 1 < iHi) i += 2;
+            else if (i + 1 == iHi && p[i] == L'*' && p[i + 1] == L')') i = iHi;   // 14.08: straddled *) — no carry
+            else { i = iHi; bIn = true; bInParen = true; }
             pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_COMMENT; c++; continue;
         }
 
@@ -21314,11 +22119,18 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
             const int a = i++;
             if (bPas && qch == L'\'')
             {
-                // Pascal: no backslash escapes; '' is a literal quote
-                while (i < iHi && p[i] != qch && p[i] != L'\r' && p[i] != L'\n')
+                // Pascal: no backslash escapes; '' is a literal quote. 14.08: the
+                // pair test must run BEFORE the terminator test — the old loop
+                // condition exited at the first quote, so the pair branch was
+                // dead and 'don''t' colored as string-word-string.
+                while (i < iHi && p[i] != L'\r' && p[i] != L'\n')
                 {
-                    if (p[i] == L'\'' && i + 1 < iHi && p[i + 1] == L'\'') i += 2;
-                    else i++;
+                    if (p[i] == qch)
+                    {
+                        if (i + 1 < iHi && p[i + 1] == qch) { i += 2; continue; }
+                        break;
+                    }
+                    i++;
                 }
             }
             else
@@ -21485,15 +22297,36 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
         // to advance the BLOCK-COMMENT state, or a "/*" opened in the dropped
         // tokens left every following row uncolored until the comment closed
         // (the state this function reports is the row's carry-over). State
-        // only — nothing is emitted.
+        // only — nothing is emitted. 14.08: strings and line comments are
+        // skipped too, exactly like SynBlockStateAt — a "/*" inside a dropped
+        // string literal or after a // poisoned the carry for every row after.
+        WCHAR q = 0;                            // open string quote, 0 = none
         while (i < iHi)
         {
+            if (q != 0)
+            {
+                if (p[i] == L'\n') { q = 0; }
+                else if (p[i] == L'\\' && bBlockSlash && i + 1 < iHi) { i++; }   // the escaped char is no quote
+                else if (p[i] == q) { q = 0; }
+                i++;
+                continue;
+            }
+            const bool bNext = (i + 1 < iHi);
+            const bool bLine = (bDash) ? (p[i] == L'-' && bNext && p[i + 1] == L'-')
+                                      : (bBlockSlash && p[i] == L'/' && bNext && p[i + 1] == L'/');
+            if (bLine)
+            {
+                while (i < iHi && p[i] != L'\n') i++;
+                continue;
+            }
+            if (!bHtml && (p[i] == L'"' || p[i] == L'\'')) { q = p[i]; i++; continue; }
             if (bBlockSlash && p[i] == L'/' && i + 1 < iHi && p[i + 1] == L'*')
             {
                 i += 2;
                 bIn = true;
                 while (i + 1 < iHi && !(p[i] == L'*' && p[i + 1] == L'/')) i++;
                 if (i + 1 < iHi) { i += 2; bIn = false; }
+                else if (i + 1 == iHi && p[i] == L'*' && p[i + 1] == L'/') { i = iHi; bIn = false; }   // 14.08: straddled */
                 else i = iHi;
             }
             else if (bPas && p[i] == L'{')
@@ -21511,6 +22344,7 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
                 bInParen = true;
                 while (i + 1 < iHi && !(p[i] == L'*' && p[i + 1] == L')')) i++;
                 if (i + 1 < iHi) { i += 2; bIn = false; }
+                else if (i + 1 == iHi && p[i] == L'*' && p[i + 1] == L')') { i = iHi; bIn = false; }   // 14.08: straddled *)
                 else i = iHi;
             }
             else if (bHtml && p[i] == L'<' && i + 3 < iHi && p[i + 1] == L'!' &&
@@ -21524,6 +22358,7 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
                 bIn = true;
                 while (i + 2 < iHi && !(p[i] == L'-' && p[i + 1] == L'-' && p[i + 2] == L'>')) i++;
                 if (i + 2 < iHi) { i += 3; bIn = false; }
+                else if (i + 2 == iHi && p[i] == L'-' && p[i + 1] == L'-' && p[i + 2] == L'>') { i = iHi; bIn = false; }   // 14.08: straddled -->
                 else i = iHi;
             }
             else i++;
@@ -21583,6 +22418,20 @@ static COLORREF TvZebraClr(void)
 {
     if (g_bBorland) return RGB(0, 0, 110);
     return g_bDark ? RGB(38, 40, 44) : RGB(0xF2, 0xF5, 0xF9);
+}
+
+// 14.08: the shared "visible column window" of the overlay probes (deco runs,
+// tab stops, whitespace glyphs): from the first visible column a little past
+// the right edge, capped like every expansion buffer. One spelling — the +3
+// and the 4096 cap had to be kept in sync in three places.
+static FORCEINLINE int TvVisColWindow(int colA, int cxClient, int iCharW)
+{
+    int colB = colA + cxClient / iCharW + 3;
+    if (colB - colA > 4096)
+    {
+        colB = colA + 4096;
+    }
+    return colB;
 }
 
 // Text colour of a whole line; *pBand = the row's background: 0 none, 1 the
@@ -21652,8 +22501,7 @@ static void TV_PaintSynRuns(HDC hdc, const WCHAR* pText, int xBase, int y, int i
             // huge CSV field walked iA..iB whole on every repaint when there
             // was no left scroll (only the xBase < 0 case was clamped).
             int iA2 = iA + ((xBase < 0) ? ((-xBase) / iHexCharW) : 0);
-            int iB2 = iA2 + cxClient / iHexCharW + 3;
-            if (iB2 - iA2 > 4096) iB2 = iA2 + 4096;    // match the expansion buffer's cap
+            int iB2 = TvVisColWindow(iA2, cxClient, iHexCharW);   // the expansion buffer's cap
             if (iA2 > iB) iA2 = iB;
             if (iB2 > iB) iB2 = iB;
             if (iB2 < iA2) iB2 = iA2;
@@ -21687,7 +22535,21 @@ static void TV_PaintSynRuns(HDC hdc, const WCHAR* pText, int xBase, int y, int i
             // 13.41: floor, not ceil — the DECO clamp and TV_DrawRun keep the
             // partially visible character at the left edge; ceil dropped it.
             const int cSkip = (-xBase) / iHexCharW;
-            if (cSkip > 0 && cSkip < iB - iA)
+            if (cSkip >= iB - iA)
+            {
+                // 14.08: the WHOLE run is left of the window (a shorter line
+                // scrolled past): the old cSkip < iB - iA guard skipped the left
+                // clamp and the still-negative x2 kept the right clamp from
+                // firing too, so SynTokenize walked the whole row on every
+                // repaint — the freeze class 9.09 killed, re-entered by
+                // scrolling right. Nothing is drawn; the carry for the next
+                // row comes from the same bounded back-scan the clamp path
+                // uses (it sets s_bSynInParen too).
+                s_bSynInBlock = SynBlockStateAt(pText, iB, iLang);
+                SetTextColor(hdc, clrText);
+                return;
+            }
+            if (cSkip > 0)
             {
                 iA2 = iA + cSkip;
                 x2 = xBase + cSkip * iHexCharW;
@@ -21820,19 +22682,21 @@ static void CsvBandFillRow(HDC hdc, int y, int lineH)
 }
 
 // the edge pen: created once per color (the band fn used to Create/Delete a
-// pen on every call, twice under freeze columns)
+// pen on every call, twice under freeze columns). 14.08: the cache moved to
+// file scope so TextViewProc's WM_DESTROY can retire it (it was exit-leaked).
+static HPEN s_hpenCsvBand = nullptr;
+static COLORREF s_clrCsvBand = 0;
+
 static HPEN CsvBandPen(COLORREF clr)
 {
-    static HPEN s_hpen = nullptr;
-    static COLORREF s_clrPen = 0;
-    if (s_hpen == nullptr || s_clrPen != clr)
+    if (s_hpenCsvBand == nullptr || s_clrCsvBand != clr)
     {
-        if (s_hpen != nullptr)
-            DeleteObject(s_hpen);
-        s_hpen = CreatePen(PS_SOLID, 1, clr);
-        s_clrPen = clr;
+        if (s_hpenCsvBand != nullptr)
+            DeleteObject(s_hpenCsvBand);
+        s_hpenCsvBand = CreatePen(PS_SOLID, 1, clr);
+        s_clrCsvBand = clr;
     }
-    return s_hpen;
+    return s_hpenCsvBand;
 }
 
 static void CsvBandEdges(HDC hdc, int y, int lineH)
@@ -21957,8 +22821,7 @@ static void TV_PaintChunkTabs(HDC hdc, const TextViewState* pState, int xBase, i
     // output-identical (a tab beyond it moves nothing on screen, and the
     // plain painter clips its runs to the visible window anyway).
     const int colA0 = (xBase < 0) ? (-xBase) / iHexCharW : 0;                // first visible column
-    int colB0 = colA0 + cxClient / iHexCharW + 3;                            // exclusive, a little past the edge
-    if (colB0 - colA0 > 4096) colB0 = colA0 + 4096;                          // the expansion buffer's cap (enum EX_MAX below)
+    int colB0 = TvVisColWindow(colA0, cxClient, iHexCharW);                   // exclusive, a little past the edge (enum EX_MAX below)
     int iProbeEnd = iChunkEnd - iPos;
     if (iProbeEnd > colB0) iProbeEnd = colB0;
     if (!pState->bTabs || pState->bWrap || g_iTabWidth <= 0 || iHexCharW <= 0 || iChunkEnd <= iPos ||
@@ -22128,9 +22991,8 @@ static void TV_PaintWhitespace(HDC hdc, const TextViewState* pState, int xBase, 
         return;
     }
     const int colA = (xBase < 0) ? (-xBase) / iHexCharW : 0;
-    int colB = colA + cxClient / iHexCharW + 3;
     enum { OV_MAX = 4096 };
-    if (colB - colA > OV_MAX) colB = colA + OV_MAX;
+    int colB = TvVisColWindow(colA, cxClient, iHexCharW);
     WCHAR ov[OV_MAX + 2];
     bool bAny = false;
     const int nOv = TvBuildWsOverlay(pState->pText, pState->cch, iPos, iChunkEnd, colA, colB, TV_TabsOn(), g_iTabWidth, ov, &bAny);
@@ -22168,6 +23030,14 @@ static COLORREF TV_HexShade(COLORREF c, int lightPct, int darkAdd)
 
 static COLORREF TV_HexAsciiBg(COLORREF c)  { return TV_HexShade(c, 93, 18); }       // 6.16: the ASCII block tint
 static COLORREF TV_HexCaretBg(COLORREF c)  { return TV_HexShade(c, 88, 34); }       // 9.11: the current-byte highlight
+
+// 14.08: the inverse of HexByteOfCol's walk — the text column of byte b's
+// first hex digit. Spelled twice before (the caret highlight and the ASCII
+// mirror); a group-size change had to be fixed in two places.
+static FORCEINLINE int HexColOfByte(int b, int grp)
+{
+    return 3 * b + b / grp;
+}
 
 static COLORREF TV_HexAsciiText(COLORREF clrBg)
 {
@@ -22391,7 +23261,7 @@ static void TV_PaintChunk(HDC hdc, const TextViewState* pState, int xBase, int y
             HBRUSH hbrCur = ThBrush(clrCur);
             if (hbrCur != nullptr)
             {
-                const int c0 = 3 * iByte + iByte / HexGrp();    // inverse of HexByteOfCol's walk (b < bpl)
+                const int c0 = HexColOfByte(iByte, HexGrp());    // inverse of HexByteOfCol's walk (b < bpl)
                 const int cAsc = iAsciiC + iByte;
                 const int xHex0 = xBase + c0 * iHexCharW;
                 const int xAsc = xBase + cAsc * iHexCharW;      // == xSplit + iByte * iHexCharW
@@ -22744,8 +23614,8 @@ static bool HexMirrorSelRow(int iPos, int iChunkEnd, int iSelLo, int iSelHi, int
         {
             return false;
         }
-        const int c0 = 3 * bLo + bLo / grp;             // inverse of HexByteOfCol's walk
-        const int c1 = 3 * bHi + 2 + bHi / grp;         // last digit of byte bHi
+        const int c0 = HexColOfByte(bLo, grp);           // inverse of HexByteOfCol's walk
+        const int c1 = HexColOfByte(bHi, grp) + 2;       // last digit of byte bHi
         *piMirLo = iPos + c0;
         *piMirHi = iPos + c1 + 1;
         return (*piMirHi <= iChunkEnd);
@@ -23657,14 +24527,19 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         HBITMAP hbmMem = nullptr;
         if (hdcMem != nullptr && rc.right > 0 && rc.bottom > 0)
         {
-            if (s_hbmPaintBuf == nullptr || s_cxPaintBuf < rc.right || s_cyPaintBuf < rc.bottom)
+            // 14.19: grow as needed; shrink when the window is much smaller (free RAM).
+            const bool bGrow = (s_hbmPaintBuf == nullptr || s_cxPaintBuf < rc.right || s_cyPaintBuf < rc.bottom);
+            const bool bShrink = (s_hbmPaintBuf != nullptr
+                && s_cxPaintBuf > rc.right * 2 && s_cyPaintBuf > rc.bottom * 2);
+            if (bGrow || bShrink)
             {
                 if (s_hbmPaintBuf != nullptr)
                 {
                     DeleteObject(s_hbmPaintBuf);
+                    s_hbmPaintBuf = nullptr;
                 }
-                s_cxPaintBuf = (rc.right > s_cxPaintBuf) ? rc.right : s_cxPaintBuf;
-                s_cyPaintBuf = (rc.bottom > s_cyPaintBuf) ? rc.bottom : s_cyPaintBuf;
+                s_cxPaintBuf = rc.right;
+                s_cyPaintBuf = rc.bottom;
                 s_hbmPaintBuf = CreateCompatibleBitmap(hdc, s_cxPaintBuf, s_cyPaintBuf);
                 if (s_hbmPaintBuf == nullptr)
                 {
@@ -24010,7 +24885,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         if (bGutWasDirty)
         {
             pState->bGutterDirty = false;
-            PaintGutter();
+            PaintGutter(nullptr);
         }
         // 5.7: the ruler strip only follows the HORIZONTAL scroll (its
         // column ticks and labels move with iScrollX). A selection drag or
@@ -24153,6 +25028,20 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         if (pState == nullptr) return 0;
         bool bShift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         bool bCtrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool bAlt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        // 14.02 P1.2: Alt+Shift+0..9 set mark; Alt+0..9 jump
+        if (bAlt && !bCtrl && wParam >= '0' && wParam <= '9')
+        {
+            const int i = (int)(wParam - '0');
+            if (bShift) SetNumMark(i); else GotoNumMark(i);
+            return 0;
+        }
+        if (bAlt && !bCtrl && wParam >= VK_NUMPAD0 && wParam <= VK_NUMPAD9)
+        {
+            const int i = (int)(wParam - VK_NUMPAD0);
+            if (bShift) SetNumMark(i); else GotoNumMark(i);
+            return 0;
+        }
         const int iStage = TV_KeyStage(wParam, lParam);   // 6.13: 0..3 by how long this key has been held
         // 8.13 Phase 2: Lister keyboard navigation takes priority
         if (g_bListerMode)
@@ -24182,11 +25071,11 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             case VK_RETURN:
             case VK_SPACE:  ListerOpenSelected(); return 0;  // Space also opens (LIST.COM style)
             case VK_BACK:   ListerGoParent(); return 0;
-            case VK_INSERT: ListerToggleTag(); return 0;
+            case VK_INSERT: ListerToggleSelect(); return 0;
             // 14.01: F-keys are pre-translated at loop level when the table is
             // present; these remain the table-less / non-accel fallback.
             case VK_F2:     ListerOpRename(); return 0;
-            case VK_F4:     ListerOpOpenWith(); return 0;
+            case VK_F4:     ListerOpOpenWith(); return 0;  // guards: Alt / exiting / Lister visible
             case VK_F5:     ListerOpCopyMove(false); return 0;
             case VK_F6:     ListerOpCopyMove(true); return 0;
             case VK_F7:     ListerOpNewFolder(); return 0;
@@ -24738,6 +25627,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         if (g_tv.hbrBookmark != nullptr) { DeleteObject(g_tv.hbrBookmark); g_tv.hbrBookmark = nullptr; }
         if (g_tv.hbrBmDot != nullptr) { DeleteObject(g_tv.hbrBmDot); g_tv.hbrBmDot = nullptr; }
         if (g_tv.hpenBmDot != nullptr) { DeleteObject(g_tv.hpenBmDot); g_tv.hpenBmDot = nullptr; }
+        if (s_hpenCsvBand != nullptr) { DeleteObject(s_hpenCsvBand); s_hpenCsvBand = nullptr; }   // 14.08
         if (s_hbmPaintBuf != nullptr) { DeleteObject(s_hbmPaintBuf); s_hbmPaintBuf = nullptr; s_cxPaintBuf = s_cyPaintBuf = 0; }   // 6.04
         g_tv.hWnd = nullptr;   // V5: clear the dangling window handle
         return 0;
@@ -24960,6 +25850,11 @@ void UpdateViewMenu(void)
         CheckMenuItem(hBar, ID_VIEW_RULER, MF_BYCOMMAND | (g_bRuler ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(hBar, ID_VIEW_HILITE, MF_BYCOMMAND | (g_bHiliteLine ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(hBar, ID_VIEW_ESCEXIT, MF_BYCOMMAND | (g_bEscExit ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(hBar, ID_VIEW_TOPMOST, MF_BYCOMMAND | (g_bTopMost ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(hBar, ID_OPTIONS_NOIFILTER, MF_BYCOMMAND | (g_bIFilterDisable ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(hBar, ID_VIEW_DOCXML, MF_BYCOMMAND | ((g_bDocMode && g_bDocText) ? MF_CHECKED : MF_UNCHECKED));
+        EnableMenuItem(hBar, ID_VIEW_DOCXML, MF_BYCOMMAND | (g_bDocMode ? MF_ENABLED : MF_GRAYED));
+
         CheckMenuItem(hBar, ID_FIND_REGEX, MF_BYCOMMAND | (g_bRegexFind ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(hBar, ID_VIEW_WHITESPACE, MF_BYCOMMAND | (g_bShowWS ? MF_CHECKED : MF_UNCHECKED));                 // 6.18
         // 6.22: the new toggles
@@ -25993,7 +26888,7 @@ void UpdateStatusBar(bool bForce)
             // 11.06 (2nd pass): V-style selection range ("Offset: 4Eh->73h Len=38").
             // The length is the INCLUSIVE byte count between the two ends.
             const ULONGLONG qwA = HexCaretOffset(dwSelStart);
-            const ULONGLONG qwLen = (qwOff > qwA) ? (qwOff - qwA + 1) : 1;
+            const ULONGLONG qwLen = (qwOff > qwA) ? (qwOff - qwA + 1) : (qwA > qwOff ? qwA - qwOff + 1 : 1);   // 14.08: backward selections count too
             WCHAR szHexA[24], szLen[32];
             U64ToHex(szHexA, qwA);
             FormatU64Locale(szLen, _countof(szLen), qwLen);
@@ -26388,13 +27283,18 @@ void SearchNext(HWND hWnd, bool bShowError)
         pFound = FindPatternFrom(pText, 0);
     }
     int iPos = (pFound != nullptr) ? (int)(pFound - pText) : -1;
+    // 9.10: an invalid regex cannot be found in the whole file either — and
+    // (14.08) it must not reach the generic box below: the pattern scan has
+    // already flashed "Invalid regular expression." and a "Cannot find" box
+    // on top described the wrong thing.
+    const bool bRegexBad = (g_bRegexFind && GetCachedRegex() == nullptr);
 
     if (iPos >= 0)
     {
         SelectHit(iPos, true);
     }
     else if (g_szCurrentFile[0] != L'\0' && bShowError && !g_bInByteSearch && iView != VIEW_HEX
-        && !(g_bRegexFind && GetCachedRegex() == nullptr))    // 9.10: an invalid regex cannot be found in the whole file either
+        && !bRegexBad)
     {
         // 6.22: the page does not hold the pattern — the WHOLE FILE continues
         // the search in a worker (ESC cancels, progress in the status bar).
@@ -26405,7 +27305,7 @@ void SearchNext(HWND hWnd, bool bShowError)
         // the old code stacked a wrong "Cannot find on the page" box on top.
         (void)StartWholeFileFind();
     }
-    else if (bShowError)
+    else if (bShowError && !bRegexBad)
     {
         WCHAR szText[160];
         wnsprintfW(szText, (int)_countof(szText), L"Cannot find \"%s\".", szFind);
@@ -27466,7 +28366,7 @@ static BYTE* DbfLoadMemo(LPCWSTR pszDbfPath, size_t* pLen, int* pBlockSize, int*
     // CreateFileW is case-insensitive on Windows — one try per extension.
     const WCHAR* tryExt[] = { L".fpt", L".dbt", nullptr };
     HANDLE h = INVALID_HANDLE_VALUE;
-    WCHAR path[MAX_PATH];
+    WCHAR path[MAX_PATH + 8];        // 14.08: a 256-char base (a 259-char .dbf.gz) + ".fpt" + NUL overran by one
     int isFpt = 0;
     for (int e = 0; tryExt[e]; e++)
     {
@@ -29424,6 +30324,106 @@ static void TV_GutterRepaint(void)
     }
 }
 
+
+// 14.02 P1.2: Bookmarks manager
+static INT_PTR CALLBACK BookmarksProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    UNREFERENCED_PARAMETER(lParam);
+    switch (message)
+    {
+    case WM_INITDIALOG:
+    {
+        HWND hList = GetDlgItem(hDlg, IDC_BM_LIST);
+        for (int i = 0; i < g_cBookmarks; i++)
+        {
+            WCHAR line[256];
+            const DWORD ln = g_pBookmarks[i];
+            const ULONGLONG off = (g_pBookmarkOffs != nullptr) ? g_pBookmarkOffs[i] : 0;
+            WCHAR prev[48] = L"";
+            if (g_tv.pText != nullptr && g_tv.pLineStarts != nullptr && (int)ln < g_tv.cLines)
+            {
+                const int a = g_tv.pLineStarts[ln];
+                const int b = (ln + 1 < (DWORD)g_tv.cLines) ? g_tv.pLineStarts[ln + 1] : g_tv.cch;
+                int n = b - a;
+                if (n > 40) n = 40;
+                int k = 0;
+                for (int j = 0; j < n && k < 46; j++)
+                {
+                    WCHAR c = g_tv.pText[a + j];
+                    if (c == L'\r' || c == L'\n') break;
+                    if (c == L'\t') c = L' ';
+                    prev[k++] = c;
+                }
+                prev[k] = 0;
+            }
+            wsprintfW(line, L"%2d  line %u  off %I64u  %s", i + 1, ln + 1, off, prev);
+            SendMessageW(hList, LB_ADDSTRING, 0, (LPARAM)line);
+        }
+        if (g_cBookmarks > 0)
+            SendMessageW(hList, LB_SETCURSEL, 0, 0);
+        return TRUE;
+    }
+    case WM_COMMAND:
+        switch (LOWORD(wParam))
+        {
+        case IDC_BM_GOTO:
+        case IDOK:
+        {
+            HWND hList = GetDlgItem(hDlg, IDC_BM_LIST);
+            int sel = (int)SendMessageW(hList, LB_GETCURSEL, 0, 0);
+            if (sel >= 0 && sel < g_cBookmarks && g_pBookmarkOffs != nullptr)
+            {
+                ULONGLONG off = g_pBookmarkOffs[sel];
+                EndDialog(hDlg, 1);
+                GoToOffset(off);
+                return TRUE;
+            }
+            break;
+        }
+        case IDC_BM_DELETE:
+        {
+            HWND hList = GetDlgItem(hDlg, IDC_BM_LIST);
+            int sel = (int)SendMessageW(hList, LB_GETCURSEL, 0, 0);
+            if (sel >= 0 && sel < g_cBookmarks)
+            {
+                for (int k = sel; k < g_cBookmarks - 1; k++)
+                {
+                    g_pBookmarks[k] = g_pBookmarks[k + 1];
+                    g_pBookmarkOffs[k] = g_pBookmarkOffs[k + 1];
+                }
+                g_cBookmarks--;
+                SendMessageW(hList, LB_DELETESTRING, (WPARAM)sel, 0);
+                if (g_cBookmarks > 0)
+                    SendMessageW(hList, LB_SETCURSEL, (WPARAM)(sel < g_cBookmarks ? sel : g_cBookmarks - 1), 0);
+                TV_GutterRepaint();
+            }
+            return TRUE;
+        }
+        case IDC_BM_CLEAR:
+            ClearBookmarks();
+            SendMessageW(GetDlgItem(hDlg, IDC_BM_LIST), LB_RESETCONTENT, 0, 0);
+            TV_GutterRepaint();
+            return TRUE;
+        case IDCANCEL:
+            EndDialog(hDlg, 0);
+            return TRUE;
+        }
+        if (HIWORD(wParam) == LBN_DBLCLK && LOWORD(wParam) == IDC_BM_LIST)
+        {
+            PostMessageW(hDlg, WM_COMMAND, MAKEWPARAM(IDC_BM_GOTO, 0), 0);
+            return TRUE;
+        }
+        break;
+    }
+    return FALSE;
+}
+
+static void BookmarksDialog(void)
+{
+    DialogBox(hInst, MAKEINTRESOURCE(IDD_BOOKMARKS), hWndMain, BookmarksProc);
+}
+
+
 void ToggleBookmark(void)
 {
     if (hEdit == nullptr)
@@ -29621,6 +30621,7 @@ INT_PTR CALLBACK GoToProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
         {
             WCHAR szValue[80];
             GetDlgItemTextW(hDlg, IDC_GOTO_EDIT, szValue, _countof(szValue));
+            HistPushW(&g_szGotoHist[0][0], 80, &g_cGotoHist, 80, szValue);
             ULONGLONG qwVal = 0;
             const int iKind = ParseGotoText(szValue, &qwVal);
             if (iKind == 0)
@@ -29992,7 +30993,12 @@ INT_PTR CALLBACK FindBytesProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
     switch (message)
     {
     case WM_INITDIALOG:
-        SetDlgItemTextW(hDlg, IDC_BYTES_EDIT, g_szBytesPattern);
+        {
+            const WCHAR* seed = g_szBytesPattern;
+            if ((seed == nullptr || seed[0] == L'\0') && g_cBytesHist > 0)
+                seed = g_szBytesHist[0];
+            SetDlgItemTextW(hDlg, IDC_BYTES_EDIT, seed ? seed : L"");
+        }
         CheckDlgButton(hDlg, IDC_BYTES_HEX, g_bBytesHex ? BST_CHECKED : BST_UNCHECKED);
         SendDlgItemMessageW(hDlg, IDC_BYTES_EDIT, EM_SETSEL, 0, -1);
         return (INT_PTR)TRUE;
@@ -30182,6 +31188,7 @@ INT_PTR CALLBACK FindBytesProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
                 return (INT_PTR)TRUE;
             }
             (void)lstrcpynW(g_szBytesPattern, szPat, _countof(g_szBytesPattern));  // dialog default next time
+            HistPushW(&g_szBytesHist[0][0], 128, &g_cBytesHist, 128, szPat);
             g_bBytesHex = bHex;
             EndDialog(hDlg, 1);
             RunByteSearch(bPat, cbPat);
@@ -30973,7 +31980,7 @@ static bool GutterClick(int x, int y, bool bShift)
 // (the 5.4 loop still compared the parent-space y against the control's own
 // height and stopped 1-2 rows early), and an partially visible row keeps
 // its label, clipped to the column, exactly like its text.
-void PaintGutter(void)
+void PaintGutter(HDC hdcOpt)
 {
     bool bHex = (iView == VIEW_HEX);
     if (hWndMain == nullptr || hEdit == nullptr || hFont == nullptr || iHexLineH <= 0 || g_bListerMode)
@@ -31012,7 +32019,9 @@ void PaintGutter(void)
     // occupies the same strip the text ruler uses).
     // 11.00: LayoutEdit's offset includes the tab strip when it is shown.
     int iRulerH = ((g_bRuler && iHexLineH > 0 && !g_bListerMode && !(g_bZipMode && !g_bZipReturn)) ? iHexLineH : 0) + TabStripHeight();
-    HDC hdc = GetDC(hWndMain);
+    // 14.19: reuse the parent's paint HDC when provided (one less GetDC/ReleaseDC per frame).
+    const bool bOwnDc = (hdcOpt == nullptr);
+    HDC hdc = bOwnDc ? GetDC(hWndMain) : hdcOpt;
     if (UNLIKELY(hdc == nullptr))
     {
         return;
@@ -31252,7 +32261,8 @@ void PaintGutter(void)
     }
     SelectClipRgn(hdc, nullptr);   // 5.5: restore the default clip before releasing
     SelectObject(hdc, hOldFont);
-    ReleaseDC(hWndMain, hdc);
+    if (bOwnDc)
+        ReleaseDC(hWndMain, hdc);
 }
 
 // 7.03: RecreateEditControl is GONE. Its recreate-with-content branch died
@@ -31478,6 +32488,8 @@ static void ZipTeardownAll(void)
     g_iZipSel = 0;
     g_bZipMode = false;
     g_bZipReturn = false;
+    DocFreeRaw();
+    g_bDocMode = false;
 }
 
 static void ZipFree(void)
@@ -31607,6 +32619,88 @@ static void ViewerStateReset(void)
     ClearBookmarks();
 }
 
+
+// 14.02 P1.3 helpers
+static int ZipFindMemberEndsWith(ZipArc* z, const char* suffixUtf8)
+{
+    if (z == nullptr || suffixUtf8 == nullptr || suffixUtf8[0] == 0) return -1;
+    const unsigned n = ZipCount(z);
+    const size_t sl = strlen(suffixUtf8);
+    for (unsigned i = 0; i < n && i < 200000u; i++)
+    {
+        if (ZipEntryIsDir(z, i)) continue;
+        char name[512];
+        ZipEntryStat(z, i, name, (unsigned)sizeof(name), nullptr, nullptr, nullptr);
+        const size_t nl = strlen(name);
+        if (nl < sl) continue;
+        bool ok = true;
+        for (size_t k = 0; k < sl; k++)
+        {
+            unsigned char a = (unsigned char)name[nl - sl + k];
+            unsigned char b = (unsigned char)suffixUtf8[k];
+            if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + 32);
+            if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + 32);
+            if (a != b) { ok = false; break; }
+        }
+        if (ok) return (int)i;
+    }
+    return -1;
+}
+
+static void DocFreeRaw(void)
+{
+    delete[] g_pDocXmlRaw;
+    g_pDocXmlRaw = nullptr;
+    g_cbDocXmlRaw = 0;
+}
+
+static void DocToggleXmlView(void)
+{
+    if (!g_bDocMode || g_pDocXmlRaw == nullptr || g_cbDocXmlRaw == 0)
+    {
+        StatusFlash(L"No document text/XML pair to toggle.");
+        return;
+    }
+    if (g_bDocText)
+    {
+        BYTE* show = new (std::nothrow) BYTE[(size_t)g_cbDocXmlRaw];   // 14.08: the guard above rejects 0 — the :1 and the retest were dead
+        if (show == nullptr) return;
+        memcpy(show, g_pDocXmlRaw, (size_t)g_cbDocXmlRaw);
+        delete[] pFileBytes;
+        pFileBytes = show;
+        cbFile = g_cbDocXmlRaw;
+        g_bDocText = false;
+        iView = VIEW_UTF8;
+        ShowViewSafely();
+        UpdateViewMenu();
+        StatusFlash(L"Document: raw XML.");
+        return;
+    }
+    size_t cchOut = 0;
+    WCHAR* harvested = DocXmlHarvestText(g_pDocXmlRaw, (size_t)g_cbDocXmlRaw, &cchOut);
+    if (harvested == nullptr || cchOut == 0)
+    {
+        delete[] harvested;
+        StatusFlash(L"Document: harvest failed.");
+        return;
+    }
+    int cbU8 = WideCharToMultiByte(CP_UTF8, 0, harvested, (int)cchOut, nullptr, 0, nullptr, nullptr);
+    if (cbU8 <= 0) { delete[] harvested; return; }
+    BYTE* u8 = new (std::nothrow) BYTE[(size_t)cbU8 + 3];
+    if (u8 == nullptr) { delete[] harvested; return; }
+    WideCharToMultiByte(CP_UTF8, 0, harvested, (int)cchOut, (LPSTR)u8, cbU8, nullptr, nullptr);
+    delete[] harvested;
+    delete[] pFileBytes;
+    pFileBytes = u8;
+    cbFile = (DWORD)cbU8;
+    g_bDocText = true;
+    iView = VIEW_UTF8;
+    ShowViewSafely();
+    UpdateViewMenu();
+    StatusFlash(L"Document: readable text.");
+}
+
+
 void EnterZipMode(LPCWSTR pszPath)
 {
     // 9.08: capture the backwards-arrival one-shot FIRST — every early return
@@ -31687,6 +32781,75 @@ void EnterZipMode(LPCWSTR pszPath)
     ZipRefreshView();
     ZipFocusSel();     // 9.08: the backwards entry may have picked the last row — bring it into view
     AddRecentEntry(pszPath);
+    // 14.02 P1.3: Office/ODF/EPUB → open the primary content member as document text
+    if (!bEnterBack && g_pZip != nullptr)
+    {
+        const WCHAR* ext = PathFindExtensionW(pszPath);
+        int iAuto = -1;
+        if (ext != nullptr)
+        {
+            if (lstrcmpiW(ext, L".docx") == 0 || lstrcmpiW(ext, L".docm") == 0)
+                iAuto = ZipFindMemberEndsWith(g_pZip, "word/document.xml");
+            else if (lstrcmpiW(ext, L".odt") == 0 || lstrcmpiW(ext, L".ods") == 0 || lstrcmpiW(ext, L".odp") == 0)
+                iAuto = ZipFindMemberEndsWith(g_pZip, "content.xml");
+            else if (lstrcmpiW(ext, L".epub") == 0)
+            {
+                // Prefer chapter under Text/OEBPS, skip nav/toc/cover; else largest .xhtml
+                iAuto = -1;
+                int iBest = -1;
+                unsigned long long bestSz = 0;
+                const unsigned nZ = ZipCount(g_pZip);
+                for (unsigned zi = 0; zi < nZ && zi < 50000u; zi++)
+                {
+                    if (ZipEntryIsDir(g_pZip, zi)) continue;
+                    char nm[512];
+                    ULONGLONG ucomp = 0;
+                    ZipEntryStat(g_pZip, zi, nm, (unsigned)sizeof(nm), nullptr, &ucomp, nullptr);
+                    // lower-case check for suffix
+                    size_t nl = strlen(nm);
+                    bool isHtml = false;
+                    if (nl >= 4)   // 14.08: >= 4 — "a.htm" (5) and a bare ".xhtml" (6) were skipped by the old > 6 gate
+                    {
+                        if (nl >= 6 && _stricmp(nm + nl - 6, ".xhtml") == 0)
+                            isHtml = true;
+                        if (nl >= 5 && _stricmp(nm + nl - 5, ".html") == 0)
+                            isHtml = true;
+                        if (_stricmp(nm + nl - 4, ".htm") == 0)
+                            isHtml = true;
+                    }
+                    if (!isHtml) continue;
+                    // skip nav/toc/cover/ncx
+                    bool skip = false;
+                    if (StrStrIA(nm, "nav") || StrStrIA(nm, "toc") || StrStrIA(nm, "cover")
+                        || StrStrIA(nm, "ncx") || StrStrIA(nm, "titlepage"))
+                        skip = true;
+                    if (skip) continue;
+                    if (StrStrIA(nm, "/Text/") || StrStrIA(nm, "/text/") || StrStrIA(nm, "OEBPS")
+                        || StrStrIA(nm, "chapter") || StrStrIA(nm, "Section"))
+                    {
+                        if (ucomp >= bestSz) { bestSz = ucomp; iBest = (int)zi; }
+                    }
+                    else if (iBest < 0 && ucomp >= bestSz)
+                    { bestSz = ucomp; iBest = (int)zi; }
+                }
+                iAuto = iBest;
+                if (iAuto < 0) iAuto = ZipFindMemberEndsWith(g_pZip, ".xhtml");
+                if (iAuto < 0) iAuto = ZipFindMemberEndsWith(g_pZip, ".html");
+            }
+            else if (lstrcmpiW(ext, L".xlsx") == 0 || lstrcmpiW(ext, L".xlsm") == 0)
+            {
+                // Prefer first worksheet XML; harvest path treats it as text; sharedStrings merged below after extract
+                iAuto = ZipFindMemberEndsWith(g_pZip, "xl/worksheets/sheet1.xml");
+                if (iAuto < 0) iAuto = ZipFindMemberEndsWith(g_pZip, "/sheet1.xml");
+            }
+        }
+        if (iAuto >= 0)
+        {
+            g_iZipSel = iAuto;
+            ZipStartExtract((unsigned)iAuto);
+            return;
+        }
+    }
     StatusFlash(L"ZIP — arrows select, Enter opens member, ESC closes ZIP to Lister.");
 }
 
@@ -31913,9 +33076,8 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
         // 13.41: a nested-list exit deferred behind this extract — run the
         // pop now (the archive is idle again; the extracted bytes are dropped).
         g_bZipOpenAsFile = false;
-        pJob->pBytes = nullptr;       // 13.42: ~ZipExtractJob frees pBytes exactly once —
-        delete pJob;                  //        the explicit delete[] here double-freed it
-        ZipExitToLister();
+        delete pJob;                  // ~ZipExtractJob frees pBytes exactly once (13.42's null here
+        ZipExitToLister();            // made the dropped extract bytes a LEAK — never freed; 14.08)
         return;
     }
 
@@ -31948,6 +33110,54 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
     pFileBytes = pJob->pBytes;
     pJob->pBytes = nullptr;   // ownership transferred
     cbFile = pJob->cb;
+    // 14.02 P1.3: document members → readable text (keep raw for toggle)
+    delete[] g_pDocXmlRaw;
+    g_pDocXmlRaw = nullptr;
+    g_cbDocXmlRaw = 0;
+    g_bDocMode = false;
+    if (pFileBytes != nullptr && cbFile > 0 && pJob->szDisplay[0] != 0)
+    {
+        const WCHAR* leaf = pJob->szDisplay;
+        for (const WCHAR* q = leaf; *q; q++)
+            if (*q == L'\\' || *q == L'/') leaf = q + 1;
+        const int leafLen = lstrlenW(leaf);
+        const bool bDocXml =
+            lstrcmpiW(leaf, L"document.xml") == 0 ||
+            lstrcmpiW(leaf, L"content.xml") == 0 ||
+            (leafLen > 5 && lstrcmpiW(leaf + leafLen - 5, L".xhtml") == 0) ||
+            (leafLen > 4 && lstrcmpiW(leaf + leafLen - 4, L".html") == 0);
+        if (bDocXml)
+        {
+            size_t cchOut = 0;
+            WCHAR* harvested = DocXmlHarvestText(pFileBytes, (size_t)cbFile, &cchOut);
+            if (harvested != nullptr && cchOut > 0)
+            {
+                int cbU8 = WideCharToMultiByte(CP_UTF8, 0, harvested, (int)cchOut, nullptr, 0, nullptr, nullptr);
+                if (cbU8 > 0)
+                {
+                    BYTE* u8 = new (std::nothrow) BYTE[(size_t)cbU8 + 3];
+                    if (u8 != nullptr)
+                    {
+                        WideCharToMultiByte(CP_UTF8, 0, harvested, (int)cchOut, (LPSTR)u8, cbU8, nullptr, nullptr);
+                        // keep original XML for ID_VIEW_DOCXML toggle
+                        g_pDocXmlRaw = pFileBytes;
+                        g_cbDocXmlRaw = cbFile;
+                        g_bDocMode = true;
+                        if (g_bDocText)
+                        {
+                            pFileBytes = u8;
+                            cbFile = (DWORD)cbU8;
+                        }
+                        else
+                        {
+                            delete[] u8;   // preference: show raw; text regenerated on toggle
+                        }
+                    }
+                }
+                delete[] harvested;
+            }
+        }
+    }
     // 9.09 (2nd pass): g_cbFileTotal stays the SHOWN size — the pager treats
     // the member as one whole page (its "file" is a synthetic path that no
     // page load could open). The real member size drives an explicit notice
@@ -31965,7 +33175,7 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
     g_qwBase = 0;
     lstrcpynW(g_szCurrentFile, pJob->szDisplay, MAX_PATH);
 
-    iView = pJob->iDetected;
+    iView = g_bDocMode ? VIEW_UTF8 : pJob->iDetected;
     const bool bOpenAsFile = g_bZipOpenAsFile;   // F3: view only, no auto-table / no nest
     g_bZipOpenAsFile = false;
 
@@ -32540,8 +33750,10 @@ static bool ListerBuildFullPath(int iRow, WCHAR* pszOut, int cchOut)
     if (g_pLister[iRow].isUp)
         return false;
     lstrcpynW(pszOut, g_szListerDir, cchOut);
-    PathAppendW(pszOut, LName(g_pLister[iRow]));
-    return true;
+    // 14.08: a dir+name over the buffer makes PathAppendW fail and leave a
+    // truncated path — copy/delete/rename then acted on the WRONG thing (a
+    // delete could take the whole directory for one selected file).
+    return PathAppendW(pszOut, LName(g_pLister[iRow])) != FALSE;
 }
 
 // CF_HDROP of selected paths + Preferred DropEffect (copy or move).
@@ -32558,13 +33770,14 @@ static void ListerClipboardSet(bool bCut)
     }
     // Measure DROPFILES payload: DROPFILES + paths (each double-NUL ended) + final NUL
     size_t cchAll = 0;
-    WCHAR paths[512][MAX_PATH];
+    std::vector<WCHAR> paths((size_t)n * MAX_PATH);   // 14.08: 512*MAX_PATH on the WndProc stack was a 266 KB frame
     int nPath = 0;
     for (int k = 0; k < n && nPath < 512; k++)
     {
-        if (!ListerBuildFullPath(aIdx[k], paths[nPath], MAX_PATH))
+        WCHAR* dst = paths.data() + (size_t)nPath * MAX_PATH;
+        if (!ListerBuildFullPath(aIdx[k], dst, MAX_PATH))
             continue;
-        cchAll += (size_t)lstrlenW(paths[nPath]) + 1;
+        cchAll += (size_t)lstrlenW(dst) + 1;
         nPath++;
     }
     if (nPath == 0)
@@ -32589,8 +33802,9 @@ static void ListerClipboardSet(bool bCut)
     WCHAR* dest = (WCHAR*)(p + sizeof(DROPFILES));
     for (int k = 0; k < nPath; k++)
     {
-        const int cch = lstrlenW(paths[k]);
-        memcpy(dest, paths[k], (size_t)(cch + 1) * sizeof(WCHAR));
+        const WCHAR* src = paths.data() + (size_t)k * MAX_PATH;
+        const int cch = lstrlenW(src);
+        memcpy(dest, src, (size_t)(cch + 1) * sizeof(WCHAR));
         dest += cch + 1;
     }
     *dest = L'\0';
@@ -32602,7 +33816,7 @@ static void ListerClipboardSet(bool bCut)
         return;
     }
     EmptyClipboard();
-    SetClipboardData(CF_HDROP, hMem);
+    if (SetClipboardData(CF_HDROP, hMem) == nullptr) GlobalFree(hMem);   // 14.08: a refused handover keeps us owning the block
     // Preferred drop effect (cut = move, copy = copy)
     UINT cfEff = RegisterClipboardFormatW(L"Preferred DropEffect");
     if (cfEff != 0)
@@ -32615,7 +33829,7 @@ static void ListerClipboardSet(bool bCut)
             {
                 *pe = bCut ? (DWORD)DROPEFFECT_MOVE : (DWORD)DROPEFFECT_COPY;
                 GlobalUnlock(hEff);
-                SetClipboardData(cfEff, hEff);
+                if (SetClipboardData(cfEff, hEff) == nullptr) GlobalFree(hEff);   // 14.08: same handover rule
             }
             else
                 GlobalFree(hEff);
@@ -32693,9 +33907,6 @@ static void ListerClipboardPaste(void)
     op.wFunc = (effect & DROPEFFECT_MOVE) ? FO_MOVE : FO_COPY;
     op.pFrom = from.data();
     op.pTo = to;
-    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR | FOF_MULTIDESTFILES;
-    // Actually for FO_COPY/MOVE into a directory, pTo is the directory with single trailing NUL is OK
-    // and FOF_MULTIDESTFILES should NOT be set when dest is one folder.
     op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR;
     const int err = SHFileOperationW(&op);
     if (err == 0 && !op.fAnyOperationsAborted)
@@ -32757,7 +33968,14 @@ static void ListerOpRename(void)
 
 static void ListerOpOpenWith(void)
 {
-    if (!g_bListerMode || g_bLvZip)
+    // 14.08: Alt+F4 was reaching F4 "Open with" (LVN_KEYDOWN / TextView focus
+    // after ESC from a preview). ShellExecuteEx then launched the associated
+    // app — slow exit + the file opened. Block during shutdown and with Alt down.
+    if (InterlockedCompareExchange(&g_bAppExiting, 0, 0) != 0)
+        return;
+    if ((GetKeyState(VK_MENU) & 0x8000) != 0)
+        return;   // Alt held → system close / menu, never Open with
+    if (!g_bListerMode || g_bLvZip || g_hLv == nullptr || !IsWindowVisible(g_hLv))
         return;
     int aIdx[64];
     const int n = ListerCollectSelection(aIdx, 64);
@@ -32773,19 +33991,18 @@ static void ListerOpOpenWith(void)
         WCHAR full[MAX_PATH];
         if (!ListerBuildFullPath(aIdx[k], full, MAX_PATH))
             continue;
+        // 14.03d: no DDEWAIT (could hang the UI on exit); no auto openas —
+        // that dialog was appearing after IFilter/view when open failed.
         SHELLEXECUTEINFOW sei = {};
         sei.cbSize = sizeof(sei);
-        sei.fMask = SEE_MASK_FLAG_DDEWAIT | SEE_MASK_INVOKEIDLIST;
+        sei.fMask = SEE_MASK_INVOKEIDLIST | SEE_MASK_FLAG_NO_UI;
         sei.hwnd = hWndMain;
         sei.lpVerb = L"open";
         sei.lpFile = full;
         sei.nShow = SW_SHOWNORMAL;
-        if (!ShellExecuteExW(&sei))
-        {
-            // Fallback: openas dialog
-            sei.lpVerb = L"openas";
-            ShellExecuteExW(&sei);
-        }
+        // 14.08: no openas fallback — a failed open must not pop another UI
+        // and must not extend shutdown if this was a spurious F4.
+        (void)ShellExecuteExW(&sei);
     }
 }
 
@@ -32927,6 +34144,11 @@ static void ZipExtractToFolder(void)
 {
     if (!g_bZipMode || g_pZip == nullptr)
         return;
+    if (g_pZipJob != nullptr)
+    {
+        StatusFlash(L"ZIP extraction is running — wait for it.");   // 14.08: the sibling paths' guard — F9 here raced the worker on g_pZip
+        return;
+    }
     WCHAR destDir[MAX_PATH];
     if (!ListerPickFolder(destDir, MAX_PATH, L"Extract to folder"))
         return;
@@ -32970,7 +34192,7 @@ static void ZipExtractToFolder(void)
         // Skip absolute / drive-relative
         while (rel[0] == L'\\')
             memmove(rel, rel + 1, (lstrlenW(rel) + 1) * sizeof(WCHAR));
-        if (wcsstr(rel, L"..\\") != nullptr || wcsstr(rel, L"../") != nullptr)
+        if (wcsstr(rel, L"..\\") != nullptr)   // 14.08: the '/' twin was dead — every '/' is a '\\' by now
         {
             nFail++;
             continue;
@@ -33017,6 +34239,43 @@ static void ListerClearTags(void)
     for (int i = 0; i < g_cLister; i++)
         g_pLister[i].tagged = false;
     g_cListerTagged = 0;                       // 12.18: keep footer count live
+}
+
+
+// 14.11: Ins toggles ListView selection on the focused row (same as Ctrl+Click)
+// and advances the focus — does NOT use the separate .tagged marker (that is T).
+static void ListerToggleSelect(void)
+{
+    if (!g_bListerMode || g_hLv == nullptr || !IsWindowVisible(g_hLv) || g_cLister <= 0)
+        return;
+    int i = ListView_GetNextItem(g_hLv, -1, LVNI_FOCUSED);
+    if (i < 0) i = g_iListerSel;
+    if (i < 0 || i >= g_cLister)
+        return;
+    if (g_pLister[i].isUp)
+        return;
+
+    const UINT st = ListView_GetItemState(g_hLv, i, LVIS_SELECTED);
+    // ListView_SetItemState is a macro with an inner if — always brace the arms.
+    if (st & LVIS_SELECTED)
+    {
+        ListView_SetItemState(g_hLv, i, 0, LVIS_SELECTED);
+    }
+    else
+    {
+        ListView_SetItemState(g_hLv, i, LVIS_SELECTED, LVIS_SELECTED);
+    }
+
+    // Advance focus only (keep multi-selection), like Norton-style Ins.
+    int next = i + 1;
+    if (next < g_cLister)
+    {
+        ListView_SetItemState(g_hLv, i, 0, LVIS_FOCUSED);
+        ListView_SetItemState(g_hLv, next, LVIS_FOCUSED, LVIS_FOCUSED);
+        ListView_EnsureVisible(g_hLv, next, FALSE);
+        g_iListerSel = next;
+    }
+    UpdateStatusBar(true);
 }
 
 static void ListerToggleTag(void)
@@ -33258,9 +34517,16 @@ static void ListerOpenSelected(void)
     // F3 "view as file" intent so a prior cancelled F3 cannot force raw/Hex.
     g_bLoadSkipArchive = false;
     g_bZipOpenAsFile = false;
-    // 10.16/10.18: known archive/Office extensions go straight to EnterZipMode
-    // — never depend on LoadFile's skip-flag path. Magic-only archives (no
-    // recognized extension) still go through LoadFile → ZipLooksLikeZip.
+    // 14.03b: Office/PDF → IFilter text preview (skip ZIP diversion for PK Office).
+    // Pure archives still EnterZipMode. If IFilter disabled, Office uses ZIP path.
+    if (!g_bIFilterDisable && IFilterExtInteresting(szPath))
+    {
+        g_bLoadSkipArchive = true;
+        LoadFile(szPath);
+        g_iDocOrd = ListerFileOrdOfRow(g_iListerSel);
+        g_cDocOrd = g_cListerFiles;
+        return;
+    }
     if (ZipExtIsOpenable(szPath))
     {
         EnterZipMode(szPath);
@@ -33296,6 +34562,7 @@ static void ListerViewSelected(void)
     g_bListerMode = false;
     LvShow(false, false);                       // 11.07
     g_bLoadSkipArchive = true;   // do not EnterZipMode — view raw bytes only
+    g_bLoadSkipIFilter = true;   // 14.20: F3 = text/hex raw, never IFilter
     g_bZipOpenAsFile = false;    // not a member extract
     LoadFile(szPath);
     g_iDocOrd = ListerFileOrdOfRow(g_iListerSel);   // 13.48: files-only, in the list's own order
@@ -33341,6 +34608,15 @@ static void ListerReturnFromFile(void)
         const WCHAR* leaf = PathFindFileNameW(g_szCurrentFile);
         if (leaf != nullptr && leaf[0] != L'\0')
             lstrcpynW(szKeep, leaf, MAX_PATH);
+        // 14.03b: member preview path ends in document.xml — select the archive
+        if (szKeep[0] != L'\0' && g_szZipPath[0] != L'\0'
+            && (lstrcmpiW(szKeep, L"document.xml") == 0
+                || lstrcmpiW(szKeep, L"content.xml") == 0))
+        {
+            const WCHAR* zleaf = PathFindFileNameW(g_szZipPath);
+            if (zleaf != nullptr && zleaf[0] != L'\0')
+                lstrcpynW(szKeep, zleaf, MAX_PATH);
+        }
     }
     // Prefer restoring the cached listing (fast); fall back to a rescan
     if (g_pLister != nullptr && g_cLister > 0)
@@ -33356,7 +34632,17 @@ static void ListerReturnFromFile(void)
         g_iLastTextView = VIEW_UTF16;
         const int i = ListerFindName(szKeep);
         if (i >= 0) g_iListerSel = i;
+        // 14.07: drop IFilter/out-of-proc hosts now — waiting until Alt+F4 made
+        // the associated app appear on exit from the Lister.
+        ReleaseViewContent();
+        ImageFree();
+        CoFreeUnusedLibraries();
+        IconPrewarmStop(0);
         ListerRefreshView();
+        // 14.08: focus the ListView — after a preview, focus often stayed on the
+        // hidden TextView; F4/Alt+F4 then hit TextViewProc → Open with.
+        if (g_hLv != nullptr && IsWindowVisible(g_hLv))
+            SetFocus(g_hLv);
         StatusFlash(L"Back to Lister.");
         return;
     }
@@ -33416,34 +34702,40 @@ static void ViewSiblingFile(int delta)
                 }
             }
         }
-        if (iCur < 0)
-            iCur = g_iListerSel;
-        int i = iCur;
-        for (int step = 0; step < g_cLister; step++)
+        if (iCur >= 0)
         {
-            i += delta;
-            if (i < 0) i = g_cLister - 1;
-            else if (i >= g_cLister) i = 0;
-            if (i == iCur)
-                break;
-            if (g_pLister[i].isDir || g_pLister[i].isUp)
-                continue;
-            g_iListerSel = i;
-            g_bListerReturn = true;
-            WCHAR szPath[MAX_PATH];
-            ListerJoinPath(szPath, MAX_PATH, g_szListerDir, LName(g_pLister[i]));
-            g_bLoadSkipArchive = false;
-            g_bZipOpenAsFile = false;
-            g_bZipEnterBackwards = (delta < 0) && ZipLooksLikeZip(szPath);
-            g_bNavLoad = true;                        // 13.50: sibling walk — errors flash, no modal
-            LoadFile(szPath);
-            g_iDocOrd = ListerFileOrdOfRow(i);      // 13.48: the ordinal follows the walk (files-only, list order)
-            g_cDocOrd = g_cListerFiles;
+            int i = iCur;
+            for (int step = 0; step < g_cLister; step++)
+            {
+                i += delta;
+                if (i < 0) i = g_cLister - 1;
+                else if (i >= g_cLister) i = 0;
+                if (i == iCur)
+                    break;
+                if (g_pLister[i].isDir || g_pLister[i].isUp)
+                    continue;
+                g_iListerSel = i;
+                g_bListerReturn = true;
+                WCHAR szPath[MAX_PATH];
+                ListerJoinPath(szPath, MAX_PATH, g_szListerDir, LName(g_pLister[i]));
+                g_bLoadSkipArchive = false;
+                g_bZipOpenAsFile = false;
+                g_bZipEnterBackwards = (delta < 0) && ZipLooksLikeZip(szPath);
+                g_bNavLoad = true;                        // 13.50: sibling walk — errors flash, no modal
+                LoadFile(szPath);
+                g_iDocOrd = ListerFileOrdOfRow(i);      // 13.48: the ordinal follows the walk (files-only, list order)
+                g_cDocOrd = g_cListerFiles;
+                return;
+            }
+            MessageBeep(MB_ICONASTERISK);
+            StatusFlash(L"No more files in the Lister list.");
             return;
         }
-        MessageBeep(MB_ICONASTERISK);
-        StatusFlash(L"No more files in the Lister list.");
-        return;
+        // 14.08: iCur < 0 — the leaf is NOT in the cached table (the file came
+        // from another directory; File > Open keeps the old Lister cache and
+        // g_bListerReturn alive). The old stale g_iListerSel fallback walked
+        // the OLD directory's files; fall through to the one-shot scan of
+        // the file's own folder below instead.
     }
 
     // --- Path B: no Lister cache — one-shot directory scan, name order ---
@@ -33527,11 +34819,8 @@ static void ViewSiblingFile(int delta)
     int iNext = iCur + delta;
     if (iNext < 0) iNext = cNames - 1;
     else if (iNext >= cNames) iNext = 0;
-    if (iNext == iCur)
-    {
-        MessageBeep(MB_ICONASTERISK);
-        return;
-    }
+    // 14.08: iNext == iCur was dead — cNames >= 2 (the <= 1 early-out above)
+    // and delta = ±1 can never land the wrap on the same entry.
     WCHAR szPath[MAX_PATH];
     ListerJoinPath(szPath, MAX_PATH, szDir, pPool + offs[iNext]);
 
@@ -33748,7 +35037,7 @@ static void ListerLoadDir(const WCHAR* pszDir, const WCHAR* pszSelKeep, const st
 // Directories always use a fixed dummy name so SHGFI_USEFILEATTRIBUTES returns
 // the real folder icon (passing "C:\foo" or "." can yield a drive/special icon).
 enum { kIconCacheN = 96 };
-static struct { DWORD h; WCHAR ext[16]; int idx; } s_iconCache[kIconCacheN];
+static struct { DWORD h; WCHAR ext[40]; int idx; } s_iconCache[kIconCacheN];   // 14.08: 15-char keys collided — two long extensions sharing the prefix got each other's icon
 static int s_iconCacheN = 0;
 static int s_iconCacheRR = 0;                   // 13.55: round-robin slot once full
 static int s_iconDir = -1;
@@ -33764,38 +35053,6 @@ static void LvAttachSysImageList(HIMAGELIST hil)
     if (g_hLv != nullptr)
         ListView_SetImageList(g_hLv, g_hLvSys, LVSIL_SMALL);
 }
-
-// Types whose icon is often embedded in the file (exe/dll/ico/…).
-// Packed 3-letter compare — no lstrcmpi on the LVN_GETDISPINFO path.
-static bool LvExtWantsPerFileIcon(const WCHAR* key)
-{
-    if (key == nullptr || key[0] != L'.' || key[1] == 0 || key[2] == 0 || key[3] == 0 || key[4] != 0)
-        return false;
-    const unsigned u = ((unsigned)(key[1] | 32) << 16)
-                     | ((unsigned)(key[2] | 32) << 8)
-                     |  (unsigned)(key[3] | 32);
-    switch (u)
-    {
-    case 0x657865u: // exe
-    case 0x646c6cu: // dll
-    case 0x69636fu: // ico
-    case 0x6c6e6bu: // lnk
-    case 0x736372u: // scr
-    case 0x63706cu: // cpl
-    case 0x6f6378u: // ocx
-    case 0x737973u: // sys
-        return true;
-    default:
-        return false;
-    }
-}
-
-// Leaf-keyed cache for per-file icons in the CURRENT folder (cleared on rescan).
-enum { kIconPathCacheN = 128 };
-static struct { DWORD h; WCHAR leaf[80]; int idx; } s_iconPathCache[kIconPathCacheN];
-static int s_iconPathCacheN = 0;
-static int s_iconPathCacheRR = 0;               // 13.55: round-robin slot once full
-static void LvIconPathCacheClear(void) { s_iconPathCacheN = 0; }
 
 static int LvIconIndex(LPCWSTR pszPath, bool bDir)
 {
@@ -33814,55 +35071,17 @@ static int LvIconIndex(LPCWSTR pszPath, bool bDir)
         return s_iconDir;
     }
     // Files: cache by extension; query with "x.ext" so attributes path is stable
-    WCHAR key[16] = {};
+    WCHAR key[40] = {};             // 14.08: widened with the cache field — 15-char keys collided
     const WCHAR* dot = (pszPath != nullptr) ? PathFindExtensionW(pszPath) : nullptr;
     if (dot != nullptr && dot[0] == L'.' && dot[1] != 0)
-        lstrcpynW(key, dot, 16);
+        lstrcpynW(key, dot, 40);
     else
-        lstrcpynW(key, L".", 16);   // no extension
+        lstrcpynW(key, L".", 40);   // no extension
 
-    // 13.15: real-path icons only after prewarm, and only for embedded types.
-    // During s_bIconWarm fall through to the cheap "x.exe" association icon.
-    if (!s_bIconWarm
-        && LvExtWantsPerFileIcon(key)
-        && pszPath != nullptr && pszPath[0] != L'\0'
-        && g_bListerMode && g_szListerDir[0] != L'\0')
-    {
-        // Leaf only (Lister passes the name, not a full path).
-        const WCHAR* leaf = pszPath;
-        const WCHAR* slash = wcsrchr(pszPath, L'\\');
-        if (slash != nullptr && slash[1] != 0)
-            leaf = slash + 1;
-        const DWORD hLeaf = IconKeyHash(leaf);
-        for (int i = 0; i < s_iconPathCacheN; i++)
-        {
-            if (s_iconPathCache[i].h == hLeaf && lstrcmpiW(s_iconPathCache[i].leaf, leaf) == 0)
-                return s_iconPathCache[i].idx;
-        }
-        WCHAR full[MAX_PATH];
-        lstrcpynW(full, g_szListerDir, MAX_PATH);
-        PathAppendW(full, leaf);
-        SHFILEINFOW sfi = {};
-        const DWORD_PTR r = SHGetFileInfoW(full, 0, &sfi, sizeof(sfi),
-            SHGFI_SYSICONINDEX | SHGFI_SMALLICON);   // embedded icon; one open, then cached
-        if (r != 0)
-        {
-            LvAttachSysImageList((HIMAGELIST)r);
-            const int idx = (int)sfi.iIcon;
-            // 13.55: round-robin once full. A cache that silently stopped
-            // inserting made every NEW leaf past the cap pay SHGetFileInfoW
-            // per cell per paint again; replacing the oldest slot keeps the
-            // O(1) hit path alive (entries are leaf-keyed, so a hit can
-            // never answer a wrong icon).
-            const int slot = (s_iconPathCacheN < kIconPathCacheN)
-                ? s_iconPathCacheN++ : (s_iconPathCacheRR++ % kIconPathCacheN);
-            s_iconPathCache[slot].h = hLeaf;
-            lstrcpynW(s_iconPathCache[slot].leaf, leaf, 80);
-            s_iconPathCache[slot].idx = idx;
-            return idx;
-        }
-        // fall through to association icon if the file cannot be opened
-    }
+    // 14.07: NEVER SHGetFileInfo on a real path. Opening the file for an
+    // embedded icon loads shell handlers / associated apps (PDF, Office) and
+    // those processes surface when 4More exits from the Lister after a preview.
+    // Association icons via "x.ext" + USEFILEATTRIBUTES are enough.
 
     const DWORD hKey = IconKeyHash(key);
     for (int i = 0; i < s_iconCacheN; i++)
@@ -33878,11 +35097,11 @@ static int LvIconIndex(LPCWSTR pszPath, bool bDir)
             return LvIconIndex(L"x", false);
         s_bIconWarm = false;
     }
-    WCHAR probe[32];
+    WCHAR probe[48];                // 14.08: "x" + a 39-char key + NUL
     if (key[0] == L'.' && key[1] != 0)
         wsprintfW(probe, L"x%s", key);   // "x.txt", "x.zip", …
     else
-        lstrcpynW(probe, L"x", 32);
+        lstrcpynW(probe, L"x", 48);
     SHFILEINFOW sfi = {};
     const DWORD_PTR r = SHGetFileInfoW(probe, FILE_ATTRIBUTE_NORMAL, &sfi, sizeof(sfi),
         SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
@@ -33893,9 +35112,135 @@ static int LvIconIndex(LPCWSTR pszPath, bool bDir)
     // 13.55: round-robin once full (same reasoning as the leaf cache above).
     const int slot = (s_iconCacheN < kIconCacheN) ? s_iconCacheN++ : (s_iconCacheRR++ % kIconCacheN);
     s_iconCache[slot].h = hKey;
-    lstrcpynW(s_iconCache[slot].ext, key, 16);
+    lstrcpynW(s_iconCache[slot].ext, key, 40);
     s_iconCache[slot].idx = idx;
     return idx;
+}
+
+
+// 14.03 P2.11: Lister InfoTip — type, size, image dims, JPEG EXIF (one file open)
+static bool ListerExtLooksImage(LPCWSTR path)
+{
+    const WCHAR* e = PathFindExtensionW(path);
+    if (e == nullptr) return false;
+    return lstrcmpiW(e, L".jpg") == 0 || lstrcmpiW(e, L".jpeg") == 0
+        || lstrcmpiW(e, L".png") == 0 || lstrcmpiW(e, L".gif") == 0
+        || lstrcmpiW(e, L".bmp") == 0 || lstrcmpiW(e, L".tif") == 0
+        || lstrcmpiW(e, L".tiff") == 0 || lstrcmpiW(e, L".ico") == 0
+        || lstrcmpiW(e, L".webp") == 0 || lstrcmpiW(e, L".heic") == 0
+        || lstrcmpiW(e, L".jxr") == 0;
+}
+
+static void ListerBuildInfoTip(int iRow, WCHAR* psz, int cch)
+{
+    if (psz == nullptr || cch < 8) return;
+    psz[0] = 0;
+    if (g_bLvZip)
+    {
+        if (g_pZip == nullptr || iRow < 0) return;
+        const unsigned n = ZipCount(g_pZip);
+        if ((unsigned)iRow >= n) return;
+        char name[512];
+        int isDir = 0;
+        ULONGLONG sz = 0;
+        ZipEntryStat(g_pZip, (unsigned)iRow, name, (unsigned)sizeof(name), &isDir, &sz, nullptr);
+        WCHAR wname[512];
+        ZipUtf8ToWide(name, wname, 512);
+        if (isDir)
+            wnsprintfW(psz, cch, L"%s\n(directory)", wname);
+        else
+        {
+            WCHAR szSize[40];
+            FormatU64Locale(szSize, 40, sz);
+            wnsprintfW(psz, cch, L"%s\n%s bytes", wname, szSize);
+        }
+        return;
+    }
+    if (!g_bListerMode || g_pLister == nullptr || iRow < 0 || iRow >= g_cLister)
+        return;
+    const ListerEntry& e = g_pLister[iRow];
+    if (e.isUp)
+    {
+        lstrcpynW(psz, L"..  (parent folder)", cch);
+        return;
+    }
+    WCHAR path[MAX_PATH];
+    if (!ListerBuildFullPath(iRow, path, MAX_PATH))
+        return;
+    const WCHAR* name = LName(e);
+    WCHAR line[512];
+    int n = wnsprintfW(line, 512, L"%s", name);
+    if (e.isDir)
+    {
+        wnsprintfW(line + n, 512 - n, L"\n(folder)");
+        lstrcpynW(psz, line, cch);
+        return;
+    }
+    const WCHAR* szSize = (e.sizeOff) ? (g_listerPool.data() + e.sizeOff) : L"";
+    if (szSize[0])
+        n += wnsprintfW(line + n, 512 - n, L"\nSize: %s", szSize);
+
+    // One open: magic + optional EXIF from the same head buffer
+    BYTE head[65536];
+    DWORD rd = 0;
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        ReadFile(h, head, sizeof(head), &rd, nullptr);
+        CloseHandle(h);
+    }
+    bool looksImg = false;
+    if (rd >= 4)
+    {
+        const WCHAR* fmt = ImageGuessFormat(head, rd);
+        if (fmt != nullptr && lstrcmpW(fmt, L"Image") != 0)
+        {
+            n += wnsprintfW(line + n, 512 - n, L"\nType: %s", fmt);
+            looksImg = true;
+        }
+        else if (head[0] == 0x50 && head[1] == 0x4B)
+            n += wnsprintfW(line + n, 512 - n, L"\nType: ZIP/Office");
+        else if (rd >= 5 && head[0] == '%' && head[1] == 'P' && head[2] == 'D' && head[3] == 'F')
+            n += wnsprintfW(line + n, 512 - n, L"\nType: PDF");
+        else if (rd >= 2 && head[0] == 0xFF && head[1] == 0xD8)
+            looksImg = true;
+    }
+    if (looksImg || ListerExtLooksImage(path))
+    {
+        UINT cx = 0, cy = 0;
+        WCHAR ifmt[16] = {};
+        if (ImageProbeSize(path, &cx, &cy, ifmt, 16) && cx > 0 && cy > 0)
+        {
+            n += wnsprintfW(line + n, 512 - n, L"\nImage: %u x %u", cx, cy);
+            if (ifmt[0])
+                n += wnsprintfW(line + n, 512 - n, L" (%s)", ifmt);
+        }
+        if (rd > 100)
+        {
+            WCHAR ex[256];
+            if (JpegReadExifTip(head, rd, ex, 256) && ex[0])
+                n += wnsprintfW(line + n, 512 - n, L"\n%s", ex);
+        }
+    }
+    lstrcpynW(psz, line, cch);
+}
+
+// 12.26: three probes — an early call can return null before the shell is
+// fully up; LvIconIndex attaches later via LvAttachSysImageList. 14.08: one
+// spelling (the retry-attach and the create paths carried the same triplet).
+static HIMAGELIST LvProbeSysImageList(void)
+{
+    SHFILEINFOW sfi = {};
+    HIMAGELIST hil = (HIMAGELIST)SHGetFileInfoW(L".", FILE_ATTRIBUTE_DIRECTORY, &sfi,
+        sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
+    if (hil == nullptr)
+        hil = (HIMAGELIST)SHGetFileInfoW(L"Folder", FILE_ATTRIBUTE_DIRECTORY, &sfi,
+            sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
+    if (hil == nullptr)
+        hil = (HIMAGELIST)SHGetFileInfoW(L"C:\\", 0, &sfi, sizeof(sfi),
+            SHGFI_SYSICONINDEX | SHGFI_SMALLICON);
+    return hil;
 }
 
 static void LvEnsure(void)
@@ -33907,19 +35252,7 @@ static void LvEnsure(void)
     if (g_hLv != nullptr)
     {
         if (g_hLvSys == nullptr)
-        {
-            SHFILEINFOW sfi = {};
-            HIMAGELIST hil = (HIMAGELIST)SHGetFileInfoW(L".", FILE_ATTRIBUTE_DIRECTORY, &sfi,
-                sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
-            if (hil == nullptr)
-                hil = (HIMAGELIST)SHGetFileInfoW(L"Folder", FILE_ATTRIBUTE_DIRECTORY, &sfi,
-                    sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
-            if (hil == nullptr)
-                hil = (HIMAGELIST)SHGetFileInfoW(L"C:\\", 0, &sfi, sizeof(sfi),
-                    SHGFI_SYSICONINDEX | SHGFI_SMALLICON);
-            if (hil != nullptr)
-                LvAttachSysImageList(hil);
-        }
+            LvAttachSysImageList(LvProbeSysImageList());
         return;
     }
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES };
@@ -33933,7 +35266,7 @@ static void LvEnsure(void)
         return;
     ListView_SetExtendedListViewStyle(g_hLv,
         LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_HEADERDRAGDROP
-        | LVS_EX_LABELTIP | LVS_EX_GRIDLINES | LVS_EX_HEADERINALLVIEWS);
+        | LVS_EX_LABELTIP | LVS_EX_INFOTIP | LVS_EX_GRIDLINES | LVS_EX_HEADERINALLVIEWS);
     // Explorer look (light list / dark still handled by custom-draw below).
     {
         HMODULE hUx = LoadLibraryW(L"uxtheme.dll");
@@ -33946,19 +35279,7 @@ static void LvEnsure(void)
     }
 
     // System small-icon list (shared — never DestroyImageList).
-    // 12.26: try several probes — early call can return null before the shell
-    // is fully up; later LvIconIndex will attach via LvAttachSysImageList.
-    SHFILEINFOW sfi = {};
-    HIMAGELIST hil = (HIMAGELIST)SHGetFileInfoW(L".", FILE_ATTRIBUTE_DIRECTORY, &sfi,
-        sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
-    if (hil == nullptr)
-        hil = (HIMAGELIST)SHGetFileInfoW(L"Folder", FILE_ATTRIBUTE_DIRECTORY, &sfi,
-            sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
-    if (hil == nullptr)
-        hil = (HIMAGELIST)SHGetFileInfoW(L"C:\\", 0, &sfi, sizeof(sfi),
-            SHGFI_SYSICONINDEX | SHGFI_SMALLICON);
-    if (hil != nullptr)
-        LvAttachSysImageList(hil);
+    LvAttachSysImageList(LvProbeSysImageList());   // 14.08: the 12.26 probe triplet, one spelling
 
     WCHAR colName[] = L"Name"; WCHAR colExt[] = L"Ext"; WCHAR colSize[] = L"Size";
     WCHAR colDate[] = L"Date"; WCHAR colTime[] = L"Time"; WCHAR colAttr[] = L"Attr";
@@ -34056,8 +35377,7 @@ static void LvFillFromZip(void)
         // the head of the pool so no real slice can start at 0.
         if (i == 0)
         {
-            g_zipSnapFmt.clear();
-            g_zipSnapFmt.push_back(L'\0');
+            g_zipSnapFmt.push_back(L'\0');   // 14.08: the pool was cleared before the loop — the inner clear was redundant
         }
         // 12.19: preformat size/date/time once per fill
         if (!rs.isDir)
@@ -34116,32 +35436,16 @@ static void LvGetDispInfo(NMLVDISPINFOW* pInfo)
         if (UNLIKELY(i < 0 || i >= n))
             return;
         // 12.12: the per-cell central-directory re-parse is gone — read the
-        // snapshot LvFillFromZip built. The direct parse stays as the
-        // fallback for a paint that arrives before the first fill.
-        const WCHAR* nameW = nullptr;
-        WCHAR nameWLocal[260] = {};
-        int isDir = 0;
-        ULONGLONG sz = 0;
-        FILETIME ft = {};
-        unsigned zipSizeOff = 0, zipDateOff = 0, zipTimeOff = 0;  // 12.19 preformat
-        if (LIKELY(i < (int)g_zipSnap.size()))
-        {
-            const ZipRowSnap& rs = g_zipSnap[(size_t)i];
-            nameW = g_zipSnapNames.data() + rs.nameOff;
-            isDir = rs.isDir;
-            sz = rs.size;
-            ft = rs.ft;
-            zipSizeOff = rs.sizeOff;
-            zipDateOff = rs.dateOff;
-            zipTimeOff = rs.timeOff;
-        }
-        else
-        {
-            char nameA[260] = {};
-            ZipEntryStat(g_pZip, (unsigned)i, nameA, (unsigned)sizeof(nameA), &isDir, &sz, &ft);
-            ZipUtf8ToWide(nameA, nameWLocal, 260);
-            nameW = nameWLocal;
-        }
+        // snapshot LvFillFromZip built. 14.08: the guard above already pinned i
+        // to the snapshot, so the ZipEntryStat fallback below it (and its
+        // "paint before the first fill" story — an empty snapshot returns at
+        // that guard, n == 0) was unreachable dead code.
+        const ZipRowSnap& rs = g_zipSnap[(size_t)i];
+        const WCHAR* nameW = g_zipSnapNames.data() + rs.nameOff;
+        int isDir = rs.isDir;
+        ULONGLONG sz = rs.size;
+        FILETIME ft = rs.ft;
+        unsigned zipSizeOff = rs.sizeOff, zipDateOff = rs.dateOff, zipTimeOff = rs.timeOff;  // 12.19 preformat
         if (pInfo->item.mask & LVIF_IMAGE)
         {
             pInfo->item.iImage = LvIconIndex(nameW, isDir != 0);
@@ -34264,7 +35568,7 @@ static void LvGetDispInfo(NMLVDISPINFOW* pInfo)
 // 12.06: background icon prewarm for unique extensions currently listed
 struct IconPrewarmJob {
     LONG seq;
-    std::vector<std::wstring> keys; // ".txt", ".cpp", ...
+    std::vector<std::wstring> keys;
 };
 static unsigned __stdcall IconPrewarmThread(void* pv)
 {
@@ -34275,11 +35579,11 @@ static unsigned __stdcall IconPrewarmThread(void* pv)
         if (InterlockedCompareExchange(&g_iconPrewarmSeq, 0, 0) != job->seq)
             break;
         const WCHAR* key = job->keys[i].c_str();
-        WCHAR probe[32];
+        WCHAR probe[48];            // 14.08: "x" + a 39-char key + NUL
         if (key[0] == L'.' && key[1] != 0)
             wsprintfW(probe, L"x%s", key);
         else
-            lstrcpynW(probe, L"x", 32);
+            lstrcpynW(probe, L"x", 48);
         SHFILEINFOW sfi = {};
         SHGetFileInfoW(probe, FILE_ATTRIBUTE_NORMAL, &sfi, sizeof(sfi),
             SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
@@ -34295,6 +35599,18 @@ static unsigned __stdcall IconPrewarmThread(void* pv)
 static void LvIconPrewarmStart(void)
 {
     if (g_hLv == nullptr) return;
+    // 14.08: retire the PREVIOUS worker BEFORE numbering this job. The old
+    // stop call ran AFTER the new thread started, and IconPrewarmStop bumps
+    // the generation unconditionally — the fresh worker failed its very first
+    // seq check and aborted, so the prewarm never warmed anything. The
+    // numbering below invalidates the old worker on its own (its seq no
+    // longer matches); joining it here also honours the 14.06 exit concern.
+    if (g_hIconPrewarm != nullptr)
+    {
+        WaitForSingleObject(g_hIconPrewarm, 0);
+        CloseHandle(g_hIconPrewarm);
+        g_hIconPrewarm = nullptr;
+    }
     IconPrewarmJob* job = new (std::nothrow) IconPrewarmJob();
     if (job == nullptr) return;
     job->seq = InterlockedIncrement(&g_iconPrewarmSeq);
@@ -34315,8 +35631,8 @@ static void LvIconPrewarmStart(void)
             ZipUtf8ToWide(nameA, nameW, 260);   // 12.10: strict UTF-8, ANSI fallback (the loose call showed legacy member names as U+FFFD)
             const WCHAR* dot = PathFindExtensionW(nameW);
             if (!dot || !dot[0]) continue;
-            WCHAR key[16] = {};
-            lstrcpynW(key, dot, 16);
+            WCHAR key[40] = {};      // 14.08: widened with the cache field
+            lstrcpynW(key, dot, 40);
             const DWORD hk = IconKeyHash(key);
             bool found = false;
             for (size_t k = 0; k < job->keys.size(); k++)
@@ -34333,8 +35649,8 @@ static void LvIconPrewarmStart(void)
             const WCHAR* name = LName(e);
             const WCHAR* dot = PathFindExtensionW(name);
             if (!dot || !dot[0]) continue;
-            WCHAR key[16] = {};
-            lstrcpynW(key, dot, 16);
+            WCHAR key[40] = {};      // 14.08: widened with the cache field
+            lstrcpynW(key, dot, 40);
             const DWORD hk = IconKeyHash(key);
             bool found = false;
             for (size_t k = 0; k < job->keys.size(); k++)
@@ -34348,8 +35664,11 @@ static void LvIconPrewarmStart(void)
     else
     {
         s_tIconWarm = GetTickCount();
-        s_bIconWarm = true;             // 12.10: unknown extensions show the generic icon until the worker posts
-        CloseHandle((HANDLE)th);
+        s_bIconWarm = true;
+        // 14.06: keep the handle to join on exit — CloseHandle alone left the
+        // thread running and the CRT held process exit until SHGetFileInfo
+        // finished (slow Lister Alt+F4 after browsing a folder).
+        g_hIconPrewarm = (HANDLE)th;
     }
 }
 
@@ -34642,6 +35961,8 @@ static void LvSyncSel(void)
     const int n = ListView_GetItemCount(g_hLv);
     if (i < 0 || i >= n)
         return;
+    // 14.03b: clear multi-select leftovers (gray rows after ESC)
+    ListView_SetItemState(g_hLv, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
     ListView_SetItemState(g_hLv, i, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
     ListView_EnsureVisible(g_hLv, i, FALSE);
 }
@@ -34662,13 +35983,18 @@ void EnterListerMode(const WCHAR* pszDir, const WCHAR* pszSelectLeaf)
         lstrcpynW(szDir, g_szCurrentFile, MAX_PATH);
         PathRemoveFileSpecW(szDir);
     }
-    if (szDir[0] == L'\0' && GetCurrentDirectoryW(MAX_PATH, szDir) == 0)
+    if (szDir[0] == L'\0')
     {
         // 11.04: on failure the buffer content is undefined (not even
-        // NUL-terminated) — the lstrlen/slash scan below would read past it.
-        szDir[0] = L'\0';
-        StatusFlash(L"Cannot resolve the working directory.");
-        return;
+        // NUL-terminated) — and (14.08) a >MAX_PATH working directory answers
+        // the REQUIRED size, not 0 — both mean "no usable directory here".
+        const DWORD cchCwd = GetCurrentDirectoryW(MAX_PATH, szDir);
+        if (cchCwd == 0 || cchCwd >= MAX_PATH)
+        {
+            szDir[0] = L'\0';
+            StatusFlash(L"Cannot resolve the working directory.");
+            return;
+        }
     }
 
     size_t n = (size_t)lstrlenW(szDir);
@@ -35248,604 +36574,930 @@ void BuildIniPath(void)
 // snaps to the nearest table entry; the window rect is checked against a
 // real monitor, so a detached second screen does not reopen the program in
 // the void. A missing INI answers the defaults and takes a microsecond.
+
 void LoadSettings(void)
+{
+    g_cRecent = 0;
+    g_cSession = 0;
+    g_iSessionActive = 0;
+    // 10.36: a missing INI answers the defaults in ONE GetFileAttributesW —
+    // a first run / a portable copy pays no section reads before the window
+    // opens. An empty path (no GetModuleFileNameW) disables persistence too.
+    if (g_szIniPath[0] == L'\0' || GetFileAttributesW(g_szIniPath) == INVALID_FILE_ATTRIBUTES)
+    {
+        return;
+    }
+
+    // [4More]: ONE section read (9.03), every key out of the split. The
+    // Profile* helpers see the snapshot until it is retired again — nothing
+    // else may run in between.
+    WCHAR secMain[1600];
+    secMain[0] = L'\0';
+    GetPrivateProfileSectionW(L"4More", secMain, (int)_countof(secMain), g_szIniPath);
+    IniLine aMain[64];
+    s_cIniLines = IniSplitSection(secMain, aMain, (int)_countof(aMain));
+    s_pIniLines = aMain;
+
+    // Window placement: the four signed keys (6.21) checked against a real
+    // monitor, so a detached second screen does not reopen the program in
+    // the void. A size floor keeps a hand-edited 1x1 rect out.
+    const long lL = ProfileCoord(L"WinLeft");
+    const long lT = ProfileCoord(L"WinTop");
+    const long lR = ProfileCoord(L"WinRight");
+    const long lB = ProfileCoord(L"WinBottom");
+    if (lL != INI_WINPOS_INVALID && lT != INI_WINPOS_INVALID
+        && lR != INI_WINPOS_INVALID && lB != INI_WINPOS_INVALID
+        && lR - lL >= 100 && lB - lT >= 60)
+    {
+        RECT rc = { lL, lT, lR, lB };
+        if (MonitorFromRect(&rc, MONITOR_DEFAULTTONULL) != nullptr)
+        {
+            g_rcWinInit = rc;
+            g_bWinPos = true;
+            g_bWinMax = (ProfileLong(L"Maximized", 0) != 0);
+        }
+    }
+
+    // FontSize: the magnitude of the table entry (what ChangeEditorFont
+    // writes); snap to the nearest size, garbage degrades to the default.
+    long lFont = ProfileLong(L"FontSize", 12);
+    if (lFont < 6 || lFont > 64)
+    {
+        lFont = 12;                             // absent / garbage: the shipped -12
+    }
+    int iBest = 4;
+    long lBest = 0x7FFFFFFF;
+    for (int i = 0; i < (int)_countof(g_iFontSizes); i++)
+    {
+        const long lMag = 0 - (long)g_iFontSizes[i];
+        const long d = (lMag > lFont) ? (lMag - lFont) : (lFont - lMag);
+        if (d < lBest)
+        {
+            lBest = d;
+            iBest = i;
+        }
+    }
+    g_iFontIndex = iBest;
+
+    g_iTheme = (int)ProfileLong(L"Theme", 0);
+    if (g_iTheme < 0 || g_iTheme > 3)
+    {
+        g_iTheme = 0;                           // Auto: a hand-edited INI degrades, never crashes
+    }
+    g_bTopMost          = (ProfileLong(L"TopMost", 0) != 0);
+    g_bLineNums         = (ProfileLong(L"LineNumbers", 1) != 0);
+    g_bRuler            = (ProfileLong(L"Ruler", 1) != 0);
+    g_bGreenbar         = (ProfileLong(L"Greenbar", 1) != 0);
+    g_bHiliteLine       = (ProfileLong(L"HighlightLine", 1) != 0);
+    g_bHiliteAll        = (ProfileLong(L"HighlightAll", 1) != 0);
+    g_bShowWS           = (ProfileLong(L"ShowWhitespace", 0) != 0);
+    g_bWrap             = (ProfileLong(L"Wrap", 0) != 0);
+    // SetWrapWidth's clamps without its UI half (no window exists yet); a
+    // fixed width is its own mode and turns the window wrap off (13.26).
+    long lWW = ProfileLong(L"WrapWidth", 0);
+    if (lWW > 0 && lWW < 10)
+    {
+        lWW = 10;                               // sanity floor
+    }
+    if (lWW > 10000)
+    {
+        lWW = 10000;                            // same ceiling as the dialog / CLI
+    }
+    g_iWrapWidth = (int)lWW;
+    if (lWW > 0)
+    {
+        g_bWrap = false;
+    }
+    long lTabW = ProfileLong(L"TabWidth", 8);
+    if (lTabW < 1)
+    {
+        lTabW = 1;
+    }
+    if (lTabW > 16)
+    {
+        lTabW = 16;                             // 1..16 like the dialog
+    }
+    g_iTabWidth = (int)lTabW;
+    long lFC = ProfileLong(L"FreezeCols", 0);
+    if (lFC < 0)
+    {
+        lFC = 0;
+    }
+    if (lFC > 200)
+    {
+        lFC = 200;                              // 12.12: the IDD_FREEZECOLS/INI cap
+    }
+    g_iFreezeCols = (int)lFC;
+    const long lBpl = ProfileLong(L"HexCols", 16);
+    g_iHexBpl = (lBpl == 8 || lBpl == 32) ? (int)lBpl : 16;
+    const long lGrp = ProfileLong(L"HexGroup", 8);
+    g_iHexGroup = (lGrp == 1 || lGrp == 2 || lGrp == 4) ? (int)lGrp : 8;
+    g_iGuideCol = (int)ProfileLong(L"GuideCol", 0);
+    if (g_iGuideCol < 0 || g_iGuideCol > 9999)
+    {
+        g_iGuideCol = 0;
+    }
+    g_bEscExit          = (ProfileLong(L"EscExit", 1) != 0);
+    g_bIFilterDisable   = (ProfileLong(L"IFilterDisable", 1) != 0);
+    g_bMinToTray        = (ProfileLong(L"MinToTray", 1) != 0);
+    g_bLoadSession      = (ProfileLong(L"LoadSession", 1) != 0);
+    g_bReopenLast       = (ProfileLong(L"ReopenLastFile", 0) != 0);
+    g_bRememberPos      = (ProfileLong(L"RememberPosition", 1) != 0);
+    g_bPrefetch         = (ProfileLong(L"Prefetch", 1) != 0);
+    g_bWatch            = (ProfileLong(L"WatchChanges", 1) != 0);
+    g_bTailJumpFirst    = (ProfileLong(L"TailJumpFirst", 0) != 0);
+    g_bCsvHeader        = (ProfileLong(L"CsvHeader", 1) != 0);
+    g_bRegexFind        = (ProfileLong(L"FindRegex", 0) != 0);
+    if (ProfileLong(L"FindWholeWord", 0) != 0)
+    {
+        fr.Flags |= FR_WHOLEWORD;
+    }
+    else
+    {
+        fr.Flags &= ~FR_WHOLEWORD;
+    }
+    // 7.03: the four colour keys round-trip unsigned; absent = the sentinel.
+    g_clrWindow   = ProfileColor(L"ColorWindow");
+    g_clrText     = ProfileColor(L"ColorText");
+    g_clrGreenbar = ProfileColor(L"ColorGreenbar");
+    g_clrGutter   = ProfileColor(L"ColorGutter");
+    // Retire the snapshot: its backing buffer is local.
+    s_pIniLines = nullptr;
+    s_cIniLines = 0;
+
+    // [Recent]: ONE section read; keys 1..10, contiguous, the first missing
+    // key ends the list (the same rule the histories and [Positions] keep).
+    WCHAR secRecent[RECENT_MAX * (MAX_PATH + 2) + 32];
+    secRecent[0] = L'\0';
+    GetPrivateProfileSectionW(L"Recent", secRecent, (int)_countof(secRecent), g_szIniPath);
+    IniLine aRecent[RECENT_MAX + 2];
+    const int cRecent = IniSplitSection(secRecent, aRecent, (int)_countof(aRecent));
+    for (int i = 0; i < RECENT_MAX; i++)
+    {
+        WCHAR szKey[8];
+        wsprintfW(szKey, L"%d", i + 1);
+        const WCHAR* v = nullptr;
+        if (!IniFind(aRecent, cRecent, szKey, &v) || v == nullptr || v[0] == L'\0')
+        {
+            break;
+        }
+        lstrcpynW(g_szRecent[g_cRecent], v, MAX_PATH);
+        g_cRecent++;
+    }
+
+    // [Session]: ONE section read (12.16) for Doc1..N / Line1..N / Active;
+    // LastFile stays a single string read (13.41: it was never read back).
+    WCHAR secSess[(SESSION_MAX * (MAX_PATH + 32)) + 128];
+    secSess[0] = L'\0';
+    GetPrivateProfileSectionW(L"Session", secSess, (int)_countof(secSess), g_szIniPath);
+    IniLine aSess[(SESSION_MAX * 2) + 4];
+    const int cSess = IniSplitSection(secSess, aSess, (int)_countof(aSess));
+    s_cIniLines = cSess;                        // the same snapshot serves LineN / Active
+    s_pIniLines = aSess;
+    for (int i = 0; i < SESSION_MAX; i++)
+    {
+        WCHAR szKey[8];
+        wsprintfW(szKey, L"Doc%d", i + 1);
+        const WCHAR* v = nullptr;
+        if (!IniFind(aSess, cSess, szKey, &v) || v == nullptr || v[0] == L'\0')
+        {
+            break;                              // the list is contiguous: the first empty key ends it
+        }
+        lstrcpynW(g_kSession[g_cSession].szPath, v, MAX_PATH);
+        wsprintfW(szKey, L"Line%d", i + 1);
+        const long lLine = ProfileLong(szKey, 0);
+        g_kSession[g_cSession].iLine = (lLine > 0) ? (int)lLine : 0;
+        g_cSession++;
+    }
+    g_iSessionActive = (int)ProfileLong(L"Active", 0);
+    s_pIniLines = nullptr;
+    s_cIniLines = 0;
+    if (g_iSessionActive < 0 || g_iSessionActive >= g_cSession)
+    {
+        g_iSessionActive = 0;
+    }
+    GetPrivateProfileStringW(L"Session", L"LastFile", L"", g_szLastSession, MAX_PATH, g_szIniPath);
+
+    // 14.02 P1.1: the three pattern histories.
+    HistLoadSection(L"FindHistory", &g_szFindHist[0][0], 128, &g_cFindHist, 128);
+    HistLoadSection(L"BytesHistory", &g_szBytesHist[0][0], 128, &g_cBytesHist, 128);
+    HistLoadSection(L"GotoHistory", &g_szGotoHist[0][0], 80, &g_cGotoHist, 80);
+}
+
+
+/* -------------------------------------------------------------------------------------------- */
+// On exit (WM_DESTROY, while the window still exists): write every durable
+// setting back. One section write per block (3.06), each terminated with
+// the required double NUL (10.28). An empty INI path saves nothing — it
+// also loaded nothing.
+void SaveSettings(void)
 {
     if (g_szIniPath[0] == L'\0')
     {
         return;
     }
-    // 10.36: first run (or a portable copy) with no INI yet: skip every
-    // profile API call. Each GetPrivateProfile*W opens and reads the file,
-    // parses it, and answers defaults — three times over (4More / Recent /
-    // Session / Positions below) for a file that does not exist. One
-    // GetFileAttributesW (metadata only, no content read) leaves all of
-    // that out and the defaults apply exactly the same.
-    if (GetFileAttributesW(g_szIniPath) == INVALID_FILE_ATTRIBUTES)
-    {
-        return;
-    }
-    // 9.03: the whole [4More] section arrives in ONE read; the Profile* helpers
-    // below ask the snapshot (the old ~25 per-key calls each re-read the file).
-    // 16 K holds every key this program writes many times over; unknown or
-    // truncated junk lines simply never match a key.
-    static WCHAR s_szIniSec[16384];
-    static IniLine s_aIniLn[96];
-    s_szIniSec[0] = L'\0';
-    GetPrivateProfileSectionW(L"4More", s_szIniSec, (int)_countof(s_szIniSec), g_szIniPath);
-    s_cIniLines = IniSplitSection(s_szIniSec, s_aIniLn, (int)_countof(s_aIniLn));
-    s_pIniLines = s_aIniLn;
-    // Font: the INI holds a point size; snap to the table's nearest.
-    long lFont = ProfileLong(L"FontSize", 12);
-    int iBest = 0;
-    long lBestDist = 0x7FFFFFFF;
-    for (int i = 0; i < (int)_countof(g_iFontSizes); i++)
-    {
-        long lDist = lFont - (0 - (long)g_iFontSizes[i]);
-        if (lDist < 0)
-        {
-            lDist = -lDist;
-        }
-        if (lDist < lBestDist)
-        {
-            lBestDist = lDist;
-            iBest = i;
-        }
-    }
-    g_iFontIndex = iBest;
-    // 11.07: Lister column widths "w0,w1,w2,w3,w4,w5" (0 = auto)
-    {
-        const WCHAR* v = nullptr;
-        if (s_pIniLines != nullptr && IniFind(s_pIniLines, s_cIniLines, L"LvColW", &v) && v != nullptr)
-        {
-            int w[6] = {};
-            int n = 0;
-            const WCHAR* p = v;
-            while (*p && n < 6)
-            {
-                while (*p == L' ' || *p == L',') p++;
-                if (*p < L'0' || *p > L'9') break;
-                int val = 0;
-                while (*p >= L'0' && *p <= L'9')
-                {
-                    val = val * 10 + (*p - L'0');
-                    if (val > 4000) val = 4000;
-                    p++;
-                }
-                w[n++] = val;
-            }
-            if (n == 6)
-            {
-                for (int i = 0; i < 6; i++) g_lvColW[i] = w[i];
-                g_lvColUser = (w[0] > 0);
-            }
-        }
-    }
-    // 5.9.7: the four view aids come ON by default (line numbers, ruler,
-    // greenbar, highlight current line). The INI keeps precedence: an
-    // existing 4More.ini that already saved these keys keeps the user's
-    // choice; the new defaults apply when the keys are missing (first run,
-    // or an INI from before the options existed).
-    g_bLineNums = (ProfileLong(L"LineNumbers", 1) != 0);
-    g_bWrap = (ProfileLong(L"WordWrap", 0) != 0);
-    g_bTail = (ProfileLong(L"Tail", 0) != 0);
-    // V4: new view features
-    g_bGreenbar = (ProfileLong(L"Greenbar", 1) != 0);
-    g_bRuler = (ProfileLong(L"Ruler", 1) != 0);
-    g_bHiliteLine = (ProfileLong(L"HighlightLine", 1) != 0);   // 5.8, ON by default since 5.9.7
-    g_bEscExit = (ProfileLong(L"EscExit", 1) != 0);            // 5.8: ON by default (the classic behavior)
-    g_bMinToTray = (ProfileLong(L"MinToTray", 1) != 0);         // 11.07: minimize to tray (default ON)
-    g_iWrapWidth = (int)ProfileLong(L"WrapWidth", 0);
-    if (g_iWrapWidth > 0 && g_iWrapWidth < 10) { g_iWrapWidth = 10; }
-    if (g_iWrapWidth > 10000) { g_iWrapWidth = 10000; }
-    g_iFreezeCols = (int)ProfileLong(L"FreezeCols", 0);
-    if (g_iFreezeCols < 0) g_iFreezeCols = 0;
-    if (g_iFreezeCols > 200) g_iFreezeCols = 200;
-    g_bRememberPos = (ProfileLong(L"RememberPosition", 1) != 0);              // 6.17
-    g_iTheme = (int)ProfileLong(L"Theme", 0);                                 // 6.18
-    if (g_iTheme < 0 || g_iTheme > 3) g_iTheme = 0;
-    g_bShowWS = (ProfileLong(L"ShowWhitespace", 0) != 0);
-    g_bPrefetch = (ProfileLong(L"Prefetch", 1) != 0);                        // 6.14
-    g_iTabWidth = (int)ProfileLong(L"TabWidth", 8);
-    g_iHexBpl = (int)ProfileLong(L"HexBpl", 16);
-    if (g_iHexBpl != 8 && g_iHexBpl != 16 && g_iHexBpl != 32) g_iHexBpl = 16;
-    g_iHexGroup = (int)ProfileLong(L"HexGroup", 8);
-    if (g_iHexGroup != 1 && g_iHexGroup != 2 && g_iHexGroup != 4 && g_iHexGroup != 8) g_iHexGroup = 8;
-    if (g_iTabWidth < 1 || g_iTabWidth > 16) g_iTabWidth = 8;
-    g_bRegexFind = (ProfileLong(L"RegexFind", 0) != 0);
-    g_bCsvHeader = (ProfileLong(L"CsvHeader", 1) != 0);                       // 9.05: First Row is Header survives a restart
-    // 6.22: the new keys (defaults keep the shipped behavior: highlight on,
-    // watcher on, no reopen, whole word off)
-    g_bHiliteAll = (ProfileLong(L"HighlightAll", 1) != 0);
-    g_iSyntaxLang = (int)ProfileLong(L"SyntaxLang", 0);
-    if (g_iSyntaxLang < 0 || g_iSyntaxLang >= SYN_LANG_COUNT) g_iSyntaxLang = 0;
-    g_bWatch = (ProfileLong(L"WatchChanges", 1) != 0);
-    g_bReopenLast = (ProfileLong(L"ReopenLastFile", 0) != 0);
-    g_bLoadSession = (ProfileLong(L"LoadSession", 1) != 0);   // 11.01: restore the tab set on start
-    g_iGuideCol = (int)ProfileLong(L"GuideCol", 0);           // 11.01: V-style column guide
-    g_bTailJumpFirst = (ProfileLong(L"TailJumpFirst", 0) != 0);   // 11.01: exposed in Preferences
-    g_bCtxMenuPref = (ProfileLong(L"ContextMenu", 0) != 0);   // 8.13
-    if (ProfileLong(L"WholeWord", 0) != 0)
-    {
-        fr.Flags |= FR_WHOLEWORD;               // the Find dialog starts checked (it reports its own flags at Find Next)
-    }
-    // 13.24 PERF: LastFile is IN the [Session] block read once below — the
-    // dedicated per-key API call re-opened and re-parsed the whole INI again.
-    // 11.01 / 12.16: the saved tab set (real files only; see SaveSettings).
-    // ONE GetPrivateProfileSectionW for the whole [Session] block — Count,
-    // Active and the numbered entries — instead of Count + N strings + Active
-    // (each per-key API re-opens and re-parses the INI). Same semantics.
-    g_cSession = 0;
-    g_iSessionActive = 0;
-    {
-        WCHAR szSessSec[SESSION_MAX * (MAX_PATH + 24) + 128];
-        szSessSec[0] = L'\0';
-        GetPrivateProfileSectionW(L"Session", szSessSec, (int)_countof(szSessSec), g_szIniPath);
-        IniLine aSess[SESSION_MAX + 8];
-        const int cSess = IniSplitSection(szSessSec, aSess, (int)_countof(aSess));
-        // 13.41: [Session] LastFile -> g_szLastSession. The 13.24 comment
-        // claimed this was read here; it never was — ReopenLastFile=1 could
-        // never reopen anything (g_szLastSession stayed empty) while
-        // SaveSettings kept writing LastFile= on every exit.
-        {
-            const WCHAR* vLast = nullptr;
-            if (IniFind(aSess, cSess, L"LastFile", &vLast) && vLast != nullptr && vLast[0] != L'\0')
-                lstrcpynW(g_szLastSession, vLast, (int)_countof(g_szLastSession));
-        }
-        int cS = 0;
-        {
-            const WCHAR* vCnt = nullptr;
-            if (IniFind(aSess, cSess, L"Count", &vCnt) && vCnt != nullptr)
-            {
-                for (const WCHAR* d = vCnt; *d >= L'0' && *d <= L'9'; d++)
-                {
-                    if (cS < 100000000) cS = cS * 10 + (*d - L'0');
-                }
-            }
-        }
-        if (cS > SESSION_MAX) cS = SESSION_MAX;
-        for (int i = 0; i < cS; i++)
-        {
-            WCHAR szKey[8];
-            wsprintfW(szKey, L"%d", i);
-            const WCHAR* v = nullptr;
-            if (!IniFind(aSess, cSess, szKey, &v) || v == nullptr || v[0] == L'\0')
-                continue;
-            // Value is "path|line". Copy into a mutable buffer for the split
-            // (IniFind points into the section buffer; we must not write through it).
-            WCHAR szVal[MAX_PATH + 24];
-            lstrcpynW(szVal, v, (int)_countof(szVal));
-            WCHAR* pBar = szVal;
-            while (*pBar != L'\0' && *pBar != L'|') pBar++;
-            if (*pBar != L'|' || szVal[0] == L'\0') continue;
-            *pBar = L'\0';
-            lstrcpynW(g_kSession[g_cSession].szPath, szVal, MAX_PATH);
-            int iL = 0;                                  // plain digit walk (no CRT dep)
-            for (const WCHAR* d = pBar + 1; *d >= L'0' && *d <= L'9'; d++)
-            {
-                if (iL < 100000000) iL = iL * 10 + (*d - L'0');
-            }
-            g_kSession[g_cSession].iLine = (iL > 0) ? iL : 1;
-            g_cSession++;
-        }
-        {
-            const WCHAR* vAct = nullptr;
-            if (IniFind(aSess, cSess, L"Active", &vAct) && vAct != nullptr)
-            {
-                int iA = 0;
-                for (const WCHAR* d = vAct; *d >= L'0' && *d <= L'9'; d++)
-                {
-                    if (iA < 100000000) iA = iA * 10 + (*d - L'0');
-                }
-                g_iSessionActive = iA;
-            }
-        }
-    }
-    // Colors: 0xFFFFFFFF = default; absent or out of range = default.
-    // 7.03: unsigned strings — see ProfileColor (the signed read lost every
-    // colour above 0x7FFFFFFF).
-    g_clrWindow = ProfileColor(L"ColorWindow");
-    g_clrText = ProfileColor(L"ColorText");
-    g_clrGreenbar = ProfileColor(L"ColorGreenbar");
-    g_clrGutter = ProfileColor(L"ColorGutter");
-    // Window placement: all four edges must be present AND land on a
-    // monitor that exists right now.
-    long lLeft = ProfileCoord(L"WinLeft");      // 6.21: signed — monitors left of / above the primary
-    long lTop = ProfileCoord(L"WinTop");
-    long lRight = ProfileCoord(L"WinRight");
-    long lBottom = ProfileCoord(L"WinBottom");
-    if (lLeft != INI_WINPOS_INVALID && lTop != INI_WINPOS_INVALID &&
-        lRight != INI_WINPOS_INVALID && lBottom != INI_WINPOS_INVALID)
-    {
-        RECT rc = { (LONG)lLeft, (LONG)lTop, (LONG)lRight, (LONG)lBottom };
-        // 2.99: MonitorFromRect alone answers the only question that
-        // matters ("does ANY monitor see this rectangle?"). The old
-        // IntersectRect against SPI_GETWORKAREA rejected a placement
-        // fully inside a secondary monitor — the work area describes
-        // the primary one only — so a two-screen setup reopened
-        // at the default position. One API call less, one case fixed.
-        if (rc.right - rc.left >= 200 && rc.bottom - rc.top >= 100 &&
-            MonitorFromRect(&rc, MONITOR_DEFAULTTONULL) != nullptr)
-        {
-            g_rcWinInit = rc;
-            g_bWinPos = true;
-        }
-    }
-    g_bWinMax = (ProfileLong(L"Maximized", 0) != 0);
-    // Recent files: keys "1".."10"; an empty (or missing) key ends the walk.
-    // 9.03: one section read instead of up to ten per-key reads.
-    g_cRecent = 0;
-    {
-        WCHAR szRecSec[RECENT_MAX * (MAX_PATH + 8) + 32];
-        szRecSec[0] = L'\0';
-        GetPrivateProfileSectionW(L"Recent", szRecSec, (int)_countof(szRecSec), g_szIniPath);
-        IniLine aRec[RECENT_MAX + 2];
-        const int cRec = IniSplitSection(szRecSec, aRec, (int)_countof(aRec));
-        for (int i = 0; i < RECENT_MAX; i++)
-        {
-            WCHAR szKey[8];
-            wsprintfW(szKey, L"%d", i + 1);
-            const WCHAR* v = nullptr;
-            if (!IniFind(aRec, cRec, szKey, &v))
-            {
-                break;
-            }
-            (void)lstrcpynW(g_szRecent[i], v, MAX_PATH);
-            if (g_szRecent[i][0] == L'\0')
-            {
-                break;
-            }
-            g_cRecent++;
-        }
-    }
-}
+    EnsureUnicodeIni();                         // 13.42: non-ANSI paths must survive the round trip
 
-
-/* -------------------------------------------------------------------------------------------- */
-// Exit: write everything back, then clear the Recent keys beyond the count
-// so a hand-removed entry does not resurrect from a stale "5" line.
-void SaveSettings(void)
-{
-    if (g_szIniPath[0] == L'\0' || hWndMain == nullptr)
-    {
-        return;
-    }
-    // 3.06: TWO section writes instead of ~25 WritePrivateProfileString calls
-    // (each one reopens and rewrites the whole INI, antivirus included). A
-    // section block is "key=value" strings separated by NUL, ended by a double
-    // NUL. Placement: GetWindowPlacement reports the RESTORED rect even while
-    // maximized, which is exactly what the next start should restore.
-    EnsureUnicodeIni();                         // 7.02: before the first write of this run
-    WCHAR szSec[1600];  // room for toggles + optional colors + window placement
-    WCHAR* p = szSec;
-    p += wsprintfW(p, L"FontSize=%d", 0 - g_iFontSizes[g_iFontIndex]) + 1;     // positive point size
-    // 11.07: Lister column widths (0 = auto next time)
-    if (g_hLv != nullptr) LvSaveColWidths();
-    p += wsprintfW(p, L"LvColW=%d,%d,%d,%d,%d,%d",
-        g_lvColW[0], g_lvColW[1], g_lvColW[2], g_lvColW[3], g_lvColW[4], g_lvColW[5]) + 1;
-    p += wsprintfW(p, L"LineNumbers=%d", g_bLineNums ? 1 : 0) + 1;
-    p += wsprintfW(p, L"WordWrap=%d", g_bWrap ? 1 : 0) + 1;
-    p += wsprintfW(p, L"Tail=%d", g_bTail ? 1 : 0) + 1;
-    // V4: new view features
-    p += wsprintfW(p, L"Greenbar=%d", g_bGreenbar ? 1 : 0) + 1;
-    p += wsprintfW(p, L"Ruler=%d", g_bRuler ? 1 : 0) + 1;
-    p += wsprintfW(p, L"HighlightLine=%d", g_bHiliteLine ? 1 : 0) + 1;   // 5.8
-    p += wsprintfW(p, L"EscExit=%d", g_bEscExit ? 1 : 0) + 1;            // 5.8
-    p += wsprintfW(p, L"MinToTray=%d", g_bMinToTray ? 1 : 0) + 1;       // 11.07
-    p += wsprintfW(p, L"WrapWidth=%d", g_iWrapWidth) + 1;
-    p += wsprintfW(p, L"FreezeCols=%d", g_iFreezeCols) + 1;
-    p += wsprintfW(p, L"RememberPosition=%d", g_bRememberPos ? 1 : 0) + 1;   // 6.17
-    p += wsprintfW(p, L"Theme=%d", g_iTheme) + 1;                            // 6.18
-    p += wsprintfW(p, L"ShowWhitespace=%d", g_bShowWS ? 1 : 0) + 1;
-    p += wsprintfW(p, L"Prefetch=%d", g_bPrefetch ? 1 : 0) + 1;              // 6.14
-    p += wsprintfW(p, L"TabWidth=%d", g_iTabWidth) + 1;
-    p += wsprintfW(p, L"HexBpl=%d", g_iHexBpl) + 1;
-    p += wsprintfW(p, L"HexGroup=%d", g_iHexGroup) + 1;                   // 6.08
-    p += wsprintfW(p, L"RegexFind=%d", g_bRegexFind ? 1 : 0) + 1;
-    p += wsprintfW(p, L"CsvHeader=%d", g_bCsvHeader ? 1 : 0) + 1;              // 9.05
-    // 6.22: the new toggles
-    p += wsprintfW(p, L"HighlightAll=%d", g_bHiliteAll ? 1 : 0) + 1;
-    p += wsprintfW(p, L"SyntaxLang=%d", g_iSyntaxLang) + 1;
-    p += wsprintfW(p, L"WatchChanges=%d", g_bWatch ? 1 : 0) + 1;
-    p += wsprintfW(p, L"ReopenLastFile=%d", g_bReopenLast ? 1 : 0) + 1;
-    p += wsprintfW(p, L"LoadSession=%d", g_bLoadSession ? 1 : 0) + 1;   // 11.01
-    p += wsprintfW(p, L"TailJumpFirst=%d", g_bTailJumpFirst ? 1 : 0) + 1;   // 11.01: an INI-only key until now
-    if (g_iGuideCol > 0) p += wsprintfW(p, L"GuideCol=%d", g_iGuideCol) + 1;   // 11.01: the column guide survives restarts
-    p += wsprintfW(p, L"ContextMenu=%d", g_bCtxMenuPref ? 1 : 0) + 1;   // 8.13
-    p += wsprintfW(p, L"WholeWord=%d", (fr.Flags & FR_WHOLEWORD) ? 1 : 0) + 1;
-    // 7.03: unsigned — see ProfileColor; the signed %d mangled colours above 0x7FFFFFFF.
-    if (g_clrWindow != 0xFFFFFFFF) p += wsprintfW(p, L"ColorWindow=%u", (unsigned)g_clrWindow) + 1;
-    if (g_clrText != 0xFFFFFFFF) p += wsprintfW(p, L"ColorText=%u", (unsigned)g_clrText) + 1;
-    if (g_clrGreenbar != 0xFFFFFFFF) p += wsprintfW(p, L"ColorGreenbar=%u", (unsigned)g_clrGreenbar) + 1;
-    if (g_clrGutter != 0xFFFFFFFF) p += wsprintfW(p, L"ColorGutter=%u", (unsigned)g_clrGutter) + 1;
+    // [4More]: plain "key = value" lines, hand editable. The 8.11 buffer
+    // (1600) holds colors + placement with room to spare.
+    WCHAR sec[1600];
+    WCHAR* p = sec;
     WINDOWPLACEMENT wp = {};
     wp.length = sizeof(wp);
-    if (GetWindowPlacement(hWndMain, &wp))
+    if (hWndMain != nullptr && GetWindowPlacement(hWndMain, &wp))
     {
+        // rcNormalPosition arrives in WORK-AREA coordinates; the INI holds
+        // real screen coordinates (they can be negative — 6.21), so the
+        // work-area origin of the monitor the window sits on is added back.
         RECT rc = wp.rcNormalPosition;
+        HMONITOR hMon = MonitorFromWindow(hWndMain, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi = {};
+        mi.cbSize = sizeof(mi);
+        if (hMon != nullptr && GetMonitorInfoW(hMon, &mi))
+        {
+            OffsetRect(&rc, mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
+        }
         p += wsprintfW(p, L"WinLeft=%d", (int)rc.left) + 1;
         p += wsprintfW(p, L"WinTop=%d", (int)rc.top) + 1;
         p += wsprintfW(p, L"WinRight=%d", (int)rc.right) + 1;
         p += wsprintfW(p, L"WinBottom=%d", (int)rc.bottom) + 1;
-        p += wsprintfW(p, L"Maximized=%d", (wp.showCmd == SW_SHOWMAXIMIZED) ? 1 : 0) + 1;
+        p += wsprintfW(p, L"Maximized=%d",
+            (IsZoomed(hWndMain) || (wp.flags & WPF_RESTORETOMAXIMIZED)) ? 1 : 0) + 1;
     }
-    *p = L'\0';
-    WritePrivateProfileSectionW(L"4More", szSec, g_szIniPath);
-    if (g_cRecent > 0)
+    p += wsprintfW(p, L"FontSize=%d", 0 - g_iFontSizes[g_iFontIndex]) + 1;
+    p += wsprintfW(p, L"Theme=%d", g_iTheme) + 1;
+    p += wsprintfW(p, L"TopMost=%d", g_bTopMost ? 1 : 0) + 1;
+    p += wsprintfW(p, L"LineNumbers=%d", g_bLineNums ? 1 : 0) + 1;
+    p += wsprintfW(p, L"Ruler=%d", g_bRuler ? 1 : 0) + 1;
+    p += wsprintfW(p, L"Greenbar=%d", g_bGreenbar ? 1 : 0) + 1;
+    p += wsprintfW(p, L"HighlightLine=%d", g_bHiliteLine ? 1 : 0) + 1;
+    p += wsprintfW(p, L"HighlightAll=%d", g_bHiliteAll ? 1 : 0) + 1;
+    p += wsprintfW(p, L"ShowWhitespace=%d", g_bShowWS ? 1 : 0) + 1;
+    p += wsprintfW(p, L"Wrap=%d", g_bWrap ? 1 : 0) + 1;
+    p += wsprintfW(p, L"WrapWidth=%d", g_iWrapWidth) + 1;
+    p += wsprintfW(p, L"TabWidth=%d", g_iTabWidth) + 1;
+    p += wsprintfW(p, L"FreezeCols=%d", g_iFreezeCols) + 1;
+    p += wsprintfW(p, L"HexCols=%d", g_iHexBpl) + 1;
+    p += wsprintfW(p, L"HexGroup=%d", g_iHexGroup) + 1;
+    p += wsprintfW(p, L"GuideCol=%d", g_iGuideCol) + 1;
+    p += wsprintfW(p, L"EscExit=%d", g_bEscExit ? 1 : 0) + 1;
+    p += wsprintfW(p, L"IFilterDisable=%d", g_bIFilterDisable ? 1 : 0) + 1;
+    p += wsprintfW(p, L"MinToTray=%d", g_bMinToTray ? 1 : 0) + 1;
+    p += wsprintfW(p, L"LoadSession=%d", g_bLoadSession ? 1 : 0) + 1;
+    p += wsprintfW(p, L"ReopenLastFile=%d", g_bReopenLast ? 1 : 0) + 1;
+    p += wsprintfW(p, L"RememberPosition=%d", g_bRememberPos ? 1 : 0) + 1;
+    p += wsprintfW(p, L"Prefetch=%d", g_bPrefetch ? 1 : 0) + 1;
+    p += wsprintfW(p, L"WatchChanges=%d", g_bWatch ? 1 : 0) + 1;
+    p += wsprintfW(p, L"TailJumpFirst=%d", g_bTailJumpFirst ? 1 : 0) + 1;
+    p += wsprintfW(p, L"CsvHeader=%d", g_bCsvHeader ? 1 : 0) + 1;
+    p += wsprintfW(p, L"FindWholeWord=%d", (fr.Flags & FR_WHOLEWORD) ? 1 : 0) + 1;
+    p += wsprintfW(p, L"FindRegex=%d", g_bRegexFind ? 1 : 0) + 1;
+    // An unset custom color is written EMPTY: the read side answers the
+    // sentinel (the theme default) for an empty key, never a black window.
+    if (g_clrWindow != 0xFFFFFFFF)
     {
-        // The whole [Recent] section is rewritten: a hand-removed entry
-        // cannot resurrect from a stale line.
-        WCHAR szRec[RECENT_MAX * (MAX_PATH + 8) + 2];
-        p = szRec;
-        for (int i = 0; i < g_cRecent && i < RECENT_MAX && g_szRecent[i][0] != L'\0'; i++)   // 5.2: RECENT_MAX bound (the analyzer cannot prove g_cRecent <= RECENT_MAX)
-        {
-            p += wsprintfW(p, L"%d=%s", i + 1, g_szRecent[i]) + 1;
-        }
-        *p = L'\0';
-        WritePrivateProfileSectionW(L"Recent", szRec, g_szIniPath);
+        p += wsprintfW(p, L"ColorWindow=%u", (unsigned)g_clrWindow) + 1;
     }
     else
     {
-        WritePrivateProfileStringW(L"Recent", nullptr, nullptr, g_szIniPath);     // no entries: drop the section
+        p += wsprintfW(p, L"ColorWindow=") + 1;
     }
-    // 6.22: the last session's file (ReopenLastFile=1 restarts on it when no
-    // argument arrives). Only a REAL file that still exists qualifies.
-    // 11.01: the section now carries the whole tab set — one "N=path|line"
-    // entry per real-file tab (the active slot's document lives in the live
-    // globals) — plus which tab was active. Lister / archive / STDIN /
-    // clipboard tabs are session-transient and are simply not written.
-    // Collect the tab entries FIRST (they need the count for the header).
-    WCHAR szEnt[SESSION_MAX * (MAX_PATH + 24)] = {};
-    int cSaved = 0;
-    int iSavedActive = 0;
-    WCHAR* e = szEnt;
-    for (int i = 0; i < g_cTabs; i++)
+    if (g_clrText != 0xFFFFFFFF)
     {
-        const WCHAR* szPath = (i == g_iTab) ? g_szCurrentFile : g_tabs[i].szFile;
-        const int iLine = (i == g_iTab) ? g_tv.iFirstVisible : g_tabs[i].tv.iFirstVisible;
-        // 13.24 PERF: the per-tab attribute probe re-introduced the blocking
-        // per-path I/O that the startup removed in 12.12 — a dead UNC share
-        // stalled app exit for seconds per tab. A missing file just fails to
-        // open at restore, same as startup.
-        // 13.42: a zip-MEMBER view's path is the synthetic "archive\member"
-        // string (g_bZipReturn set, g_bZipMode clear). GetFileAttributes on it
-        // fails, so ReopenLastFile silently missed and session restore raised a
-        // visible open error + an empty tab on every start. Member views are
-        // session-transient like the list itself; the container goes to LastFile.
-        // 13.43 (regression): FROZEN member tabs (TabSaveLive kept bZipReturn /
-        // bZipMode in the tab) are synthetic too — 13.42 only covered the
-        // ACTIVE tab, so "Could not open the file." still popped up at every
-        // start per frozen member tab.
-        const bool bZipMember = (i == g_iTab)
-            ? (g_bZipReturn && !g_bZipMode)
-            : (g_tabs[i].bZipReturn && !g_tabs[i].bZipMode);
-        if (szPath[0] == L'\0' || szPath[0] == L'(' || bZipMember)
+        p += wsprintfW(p, L"ColorText=%u", (unsigned)g_clrText) + 1;
+    }
+    else
+    {
+        p += wsprintfW(p, L"ColorText=") + 1;
+    }
+    if (g_clrGreenbar != 0xFFFFFFFF)
+    {
+        p += wsprintfW(p, L"ColorGreenbar=%u", (unsigned)g_clrGreenbar) + 1;
+    }
+    else
+    {
+        p += wsprintfW(p, L"ColorGreenbar=") + 1;
+    }
+    if (g_clrGutter != 0xFFFFFFFF)
+    {
+        p += wsprintfW(p, L"ColorGutter=%u", (unsigned)g_clrGutter) + 1;
+    }
+    else
+    {
+        p += wsprintfW(p, L"ColorGutter=") + 1;
+    }
+    *p = L'\0';                                 // 10.28: the required double-NUL terminator
+    WritePrivateProfileSectionW(L"4More", sec, g_szIniPath);
+
+    // [Recent]: 1..N, most recent first; an empty list wipes the section.
+    if (g_cRecent > 0)
+    {
+        WCHAR secR[RECENT_MAX * (MAX_PATH + 2) + 32];
+        WCHAR* r = secR;
+        for (int i = 0; i < g_cRecent && i < RECENT_MAX; i++)
+        {
+            r += wsprintfW(r, L"%d=%s", i + 1, g_szRecent[i]) + 1;
+        }
+        *r = L'\0';
+        WritePrivateProfileSectionW(L"Recent", secR, g_szIniPath);
+    }
+    else
+    {
+        WritePrivateProfileStringW(L"Recent", nullptr, nullptr, g_szIniPath);
+    }
+
+    // [Session]: the tab set of real files — path + first visible line +
+    // the tab it was closed on. Lister folders, archives, STDIN and the
+    // clipboard are session-transient by design (11.01); 13.42/13.43: no
+    // zip member/list synthetic paths, FROZEN tabs included.
+    WCHAR secS[(SESSION_MAX * (MAX_PATH + 32)) + 128];
+    WCHAR* s = secS;
+    int cWritten = 0;
+    int iActive = 0;                            // the live tab's index INSIDE the saved list
+    WCHAR szLastFile[MAX_PATH] = {};
+    for (int i = 0; i < g_cTabs && cWritten < SESSION_MAX; i++)
+    {
+        const bool bLive = (i == g_iTab);       // the active document is still live here
+        LPCWSTR pszPath = nullptr;
+        int iLine = 0;
+        if (bLive)
+        {
+            pszPath = g_szCurrentFile;
+            iLine = g_tv.iFirstVisible + 1;
+        }
+        else
+        {
+            const TabDoc& t = g_tabs[i];
+            pszPath = t.szFile;
+            iLine = t.tv.iFirstVisible + 1;
+        }
+        if (pszPath == nullptr || pszPath[0] == L'\0')
         {
             continue;
         }
-        if (cSaved >= SESSION_MAX) break;
-        e += wsprintfW(e, L"%d=%s|%d", cSaved, szPath, (iLine > 0) ? iLine : 1) + 1;
-        if (i == g_iTab) iSavedActive = cSaved;
-        cSaved++;
-    }
-    // One section write: LastFile (ReopenLastFile compat) + the tab set.
-    WCHAR szSes[(MAX_PATH + 12) + SESSION_MAX * (MAX_PATH + 24) + 32] = {};
-    WCHAR* q = szSes;
-    // 13.42: LastFile must be a real on-disk path — in member view the current
-    // file is "archive\member", so persist the container (and never a "(...)"
-    // pseudo-path) or ReopenLastFile chased a ghost every start.
-    const WCHAR* szLastFile = g_szCurrentFile;
-    if (g_bZipReturn && !g_bZipMode && g_szZipPath[0] != L'\0')
-        szLastFile = g_szZipPath;
-    if (szLastFile[0] != L'\0' && szLastFile[0] != L'(')
-        q += wsprintfW(q, L"LastFile=%s", szLastFile) + 1;
-    if (cSaved > 0)
-    {
-        q += wsprintfW(q, L"Count=%d", cSaved) + 1;
-        q += wsprintfW(q, L"Active=%d", iSavedActive) + 1;
-        for (const WCHAR* r = szEnt; *r != L'\0'; )
+        const bool bTransient = bLive
+            ? (g_bStdinDoc || g_bClipDoc || g_bListerMode || g_bZipMode || g_bZipReturn)
+            : (g_tabs[i].bStdinDoc || g_tabs[i].bClipDoc || g_tabs[i].bListerMode
+                || g_tabs[i].bZipMode || g_tabs[i].bZipReturn);
+        if (bTransient)
         {
-            const WCHAR* rEnd = r + lstrlenW(r);
-            const size_t cb = (size_t)(rEnd - r) + 1;
-            CopyMemory(q, r, cb * sizeof(WCHAR));
-            q += cb;
-            r = rEnd + 1;
+            continue;                           // session-transient documents
+        }
+        s += wsprintfW(s, L"Doc%d=%s", cWritten + 1, pszPath) + 1;
+        s += wsprintfW(s, L"Line%d=%d", cWritten + 1, iLine) + 1;
+        if (bLive)
+        {
+            iActive = cWritten;                 // the restore switches to the saved tab index
+            lstrcpynW(szLastFile, pszPath, MAX_PATH);
+        }
+        cWritten++;
+    }
+    if (cWritten > 0)
+    {
+        s += wsprintfW(s, L"Active=%d", iActive) + 1;
+        *s = L'\0';                             // 10.28: the required double-NUL terminator
+        WritePrivateProfileSectionW(L"Session", secS, g_szIniPath);
+        // ReopenLastFile points at the file the run was closed on; a
+        // transient active tab leaves no last file (a stale key is removed).
+        if (szLastFile[0] != L'\0')
+        {
+            WritePrivateProfileStringW(L"Session", L"LastFile", szLastFile, g_szIniPath);
+        }
+        else
+        {
+            WritePrivateProfileStringW(L"Session", L"LastFile", nullptr, g_szIniPath);
         }
     }
-    *q = L'\0';
-    WritePrivateProfileSectionW(L"Session", szSes, g_szIniPath);
+    else
+    {
+        WritePrivateProfileStringW(L"Session", nullptr, nullptr, g_szIniPath);
+    }
+
+    // 14.02 P1.1: the three pattern histories.
+    HistSaveSection(L"FindHistory", &g_szFindHist[0][0], 128, g_cFindHist, 128);
+    HistSaveSection(L"BytesHistory", &g_szBytesHist[0][0], 128, g_cBytesHist, 128);
+    HistSaveSection(L"GotoHistory", &g_szGotoHist[0][0], 80, g_cGotoHist, 80);
 }
 
+
 /* -------------------------------------------------------------------------------------------- */
-// Creates the Recent popup and its menu entry, once, at WM_CREATE. After
-// this, AddRecentEntry only refills it. Inserted right before Exit with a
-// separator, in File-menu tradition; "(empty)" grays out until a first
-// file makes the list real.
-void EnsureRecentMenu(void)
+// MRU: promote / prepend the entry and refill the popup. Runs on every
+// real file open (the load delivery) and on the stdin / clipboard special
+// entries. 12.16: the LIST is maintained even when the popup does not
+// exist yet (it is wired after the first paint) — a stdin or clipboard
+// open that ran before InitInstance must not lose its entry.
+void AddRecentEntry(LPCWSTR pszEntry)
 {
-    if (hWndMain == nullptr || g_hRecentMenu != nullptr)
+    if (pszEntry == nullptr || pszEntry[0] == L'\0')
     {
         return;
     }
-    HMENU hFile = FindSubMenuWithCommand(hWndMain, ID_FILE_OPEN);
-    if (hFile == nullptr)
+    int iFound = -1;
+    for (int i = 0; i < g_cRecent; i++)         // promote: Windows paths compare case-insensitively
     {
-        // Fallback (never expected): the first popup is File.
-        HMENU hBar = GetMenu(hWndMain);
-        hFile = (hBar != nullptr) ? GetSubMenu(hBar, 0) : nullptr;
-    }
-    if (hFile == nullptr)
-    {
-        return;
-    }
-    g_hRecentMenu = CreatePopupMenu();
-    if (g_hRecentMenu == nullptr)
-    {
-        return;
-    }
-    int cItems = GetMenuItemCount(hFile);
-    int iExit = -1;
-    for (int i = 0; i < cItems; i++)
-    {
-        MENUITEMINFOW mii = {};
-        mii.cbSize = sizeof(mii);
-        mii.fMask = MIIM_ID;
-        if (GetMenuItemInfoW(hFile, i, TRUE, &mii) && mii.wID == ID_EXIT)
+        if (lstrcmpiW(g_szRecent[i], pszEntry) == 0)
         {
-            iExit = i;
+            iFound = i;
             break;
         }
     }
-    if (iExit < 0)
+    if (iFound < 0)
     {
-        iExit = cItems;                 // no Exit found: append at the end
+        // prepend a new entry, dropping the oldest when the list is full
+        const int cKeep = (g_cRecent < RECENT_MAX) ? g_cRecent : RECENT_MAX - 1;
+        for (int i = cKeep; i > 0; i--)
+        {
+            lstrcpynW(g_szRecent[i], g_szRecent[i - 1], MAX_PATH);
+        }
+        lstrcpynW(g_szRecent[0], pszEntry, MAX_PATH);
+        g_cRecent = cKeep + 1;
     }
-    // 3.13: NO separator of our own. The .rc already ends the command
-    // block with a static separator before Exit, so inserting another one
-    // here placed TWO separators together (Open/Clipboard/ADS | ─── | ─── |
-    // Recent Files). The popup enters right before Exit, under the static
-    // separator; Exit stays at the bottom.
-    InsertMenuW(hFile, iExit, MF_BYPOSITION | MF_POPUP, (UINT_PTR)g_hRecentMenu, L"Recent &Files");
-    RebuildRecentMenu();
+    else if (iFound > 0)
+    {
+        // move the hit to the head (the HistPushW rotate, path-sized)
+        WCHAR sz[MAX_PATH];
+        (void)lstrcpynW(sz, g_szRecent[iFound], MAX_PATH);
+        for (int i = iFound; i > 0; i--)
+        {
+            lstrcpynW(g_szRecent[i], g_szRecent[i - 1], MAX_PATH);
+        }
+        lstrcpynW(g_szRecent[0], sz, MAX_PATH);
+    }
+    if (g_hRecentMenu != nullptr)
+    {
+        RebuildRecentMenu();
+    }
 }
 
 
 /* -------------------------------------------------------------------------------------------- */
-// Refills the Recent popup from g_szRecent (called whenever the list moves):
-// a digit hotkey + the file NAME only — paths are long, and a menu is not
-// the place to render them (the status bar already shows the full path).
+// Refill the Recent popup from g_szRecent. A grayed "(empty)" keeps the
+// popup shaped when the list is empty (the item can never fire: the IDs
+// only arrive from real entries).
 void RebuildRecentMenu(void)
 {
     if (g_hRecentMenu == nullptr)
     {
         return;
     }
-    int cOld = GetMenuItemCount(g_hRecentMenu);
-    for (int i = 0; i < cOld; i++)
+    int cItems = GetMenuItemCount(g_hRecentMenu);
+    while (cItems-- > 0)
     {
-        DeleteMenu(g_hRecentMenu, 0, MF_BYPOSITION);
+        RemoveMenu(g_hRecentMenu, 0, MF_BYPOSITION);
     }
-    if (g_cRecent == 0)
+    if (g_cRecent <= 0)
     {
-        AppendMenuW(g_hRecentMenu, MF_STRING | MF_GRAYED, 0, L"(empty)");
+        AppendMenuW(g_hRecentMenu, MF_STRING | MF_GRAYED, (UINT_PTR)ID_FILE_RECENT_FIRST, L"(empty)");
         return;
     }
-    for (int i = 0; i < g_cRecent; i++)
+    for (int i = 0; i < g_cRecent && i < RECENT_MAX; i++)
     {
-        // The menu shows the NAME only (after the last slash): a path
-        // would overflow the menu long before item 10; the status bar
-        // names the full file the moment it is opened.
-        const WCHAR* pszName = g_szRecent[i];
-        for (const WCHAR* p = pszName; *p != L'\0'; p++)
+        // The leaf is the caption; the special (stdin) / (clipboard)
+        // entries carry no slash and pass through whole.
+        LPCWSTR psz = g_szRecent[i];
+        LPCWSTR pLeaf = PathFindFileNameW(psz);
+        if (pLeaf == nullptr || pLeaf[0] == L'\0')
         {
-            if (*p == L'\\' || *p == L'/')
-            {
-                pszName = p + 1;
-            }
+            pLeaf = psz;
         }
-        WCHAR szItem[2 * MAX_PATH + 8];     // 5.9.14: room for every '&' of the name doubled
-        // 3.03: format and arguments paired by hand. The old one-liner
-        // handed "1&0  %s" TWO arguments: wsprintfW consumed the INT of
-        // the item number as the %s pointer — the tenth entry in the
-        // list dereferenced address 10 and killed the process while the
-        // menu was being built.
-        WCHAR* pItem = szItem;
+        WCHAR szItem[MAX_PATH + 8];
+        WCHAR* q = szItem;
         if (i == 9)
         {
-            pItem += wsprintfW(szItem, L"1&0  ");
+            *q++ = L'1';
+            *q++ = L'&';
+            *q++ = L'0';                        // 1&0: the classic tenth-slot label
         }
         else
         {
-            pItem += wsprintfW(szItem, L"&%d  ", i + 1);
+            *q++ = L'&';                        // &1 .. &9
+            *q++ = (WCHAR)(L'1' + i);
         }
-        // 5.9.14: a '&' in a file name is a menu mnemonic marker: "a&b.txt" showed as "ab.txt". Doubled, it shows as typed.
-        for (const WCHAR* pc = pszName; *pc != L'\0'; pc++)
+        *q++ = L' ';
+        for (const WCHAR* r = pLeaf; *r != L'\0' && (q - szItem) < (int)_countof(szItem) - 2; r++)
         {
-            if (*pc == L'&')
+            if (*r == L'&')
             {
-                *pItem++ = L'&';
+                *q++ = L'&';                    // escape: a bare & would underline the next glyph
             }
-            *pItem++ = *pc;
+            *q++ = *r;
         }
-        *pItem = L'\0';
-        AppendMenuW(g_hRecentMenu, MF_STRING, ID_FILE_RECENT_FIRST + i, szItem);
+        *q = L'\0';
+        AppendMenuW(g_hRecentMenu, MF_STRING, (UINT_PTR)(ID_FILE_RECENT_FIRST + i), szItem);
     }
 }
 
 
 /* -------------------------------------------------------------------------------------------- */
-// The MRU core: promote an existing entry to the top, or prepend a new one.
-// No directory churn, no dedupe storm: at most RECENT_MAX entries, one
-// lstrcmpiW each — MAX_PATH-bounded work that never grows with the file.
-void AddRecentEntry(LPCWSTR pszEntry)
+// Wire the Recent popup into the File menu, ONCE. Runs after the first
+// paint (12.16: the insertion is pure UI work that used to sit inside
+// WM_CREATE before any pixel was drawn). The popup lands before Print —
+// the static separator above already separates the block (3.13: no
+// separator of its own, two in a row looked broken).
+void EnsureRecentMenu(void)
 {
-    if (pszEntry == nullptr || pszEntry[0] == L'\0')
-    {
-        return;                         // nothing to remember
-    }
-    // 12.16: the MRU list is updated even when the Recent popup does not
-    // exist yet (EnsureRecentMenu now runs after the first paint). A
-    // stdin/clipboard entry that used to hit "menu null → return" and drop
-    // the promotion is kept; RebuildRecentMenu runs when the popup appears.
-    // Promote in place when the entry is already somewhere in the list.
-    int iHit = -1;
-    for (int i = 0; i < g_cRecent; i++)
-    {
-        if (lstrcmpiW(g_szRecent[i], pszEntry) == 0)
-        {
-            iHit = i;
-            break;
-        }
-    }
-    if (iHit == 0)
-    {
-        return;                         // already the most recent: nothing to do
-    }
-    if (iHit < 0)
-    {
-        // A NEW entry: make room by shifting everything down. The last
-        // slot of a full list is where the oldest dies.
-        iHit = (g_cRecent < RECENT_MAX) ? g_cRecent : RECENT_MAX - 1;
-        g_cRecent = (g_cRecent < RECENT_MAX) ? (g_cRecent + 1) : RECENT_MAX;
-    }
-    // Shift [iHit-1 .. 0] down one slot, then the new entry sits at [0].
-    for (int i = iHit; i > 0; i--)
-    {
-        (void)lstrcpynW(g_szRecent[i], g_szRecent[i - 1], MAX_PATH);
-    }
-    (void)lstrcpynW(g_szRecent[0], pszEntry, MAX_PATH);
     if (g_hRecentMenu != nullptr)
-        RebuildRecentMenu();
-    // 6.22: the taskbar's Jump List mirrors the MRU: SHAddToRecentDocs feeds
-    // the shell's "Recent" category for this executable (the synthetic
-    // "(clipboard)" / "(stdin)" entries and bare names are not paths and stay out).
-    if (pszEntry[0] != L'(' && wcschr(pszEntry, L'\\') != nullptr)
     {
-        SHAddToRecentDocs(SHARD_PATHW, pszEntry);
+        return;                                  // once
     }
-}
-
-
-/* -------------------------------------------------------------------------------------------- */
-// A Recent item was picked: the two synthetic entries open their viewer
-// paths again (clipboard re-reads the CURRENT clipboard, as V does), the
-// plain stdin entry explains why it cannot come back (a pipe is gone once
-// the writer is), and a real path is a plain load.
-void OpenRecentEntry(int iRecent)
-{
-    if (iRecent < 0 || iRecent >= g_cRecent)
+    HMENU hBar = (hWndMain != nullptr) ? GetMenu(hWndMain) : nullptr;
+    if (hBar == nullptr)
     {
         return;
     }
-    LPCWSTR pszEntry = g_szRecent[iRecent];
-    if (lstrcmpiW(pszEntry, RECENT_CLIPBOARD) == 0)
+    HMENU hFile = nullptr;                       // found by content, not by position
+    const int cPopups = GetMenuItemCount(hBar);
+    for (int i = 0; i < cPopups; i++)
+    {
+        HMENU hSub = GetSubMenu(hBar, i);
+        if (hSub == nullptr)
+        {
+            continue;
+        }
+        MENUITEMINFOW mii = {};
+        mii.cbSize = sizeof(mii);
+        mii.fMask = MIIM_ID;
+        if (GetMenuItemInfoW(hSub, ID_FILE_OPEN, FALSE, &mii))
+        {
+            hFile = hSub;
+            break;
+        }
+    }
+    if (hFile == nullptr)
+    {
+        return;
+    }
+    int iInsert = -1;                            // before Print, falling back to before Exit
+    const int cItems = GetMenuItemCount(hFile);
+    for (int i = 0; i < cItems; i++)
+    {
+        MENUITEMINFOW mii = {};
+        mii.cbSize = sizeof(mii);
+        mii.fMask = MIIM_ID;
+        if (!GetMenuItemInfoW(hFile, i, TRUE, &mii))
+        {
+            continue;
+        }
+        if (mii.wID == ID_FILE_PRINT || mii.wID == ID_EXIT)
+        {
+            iInsert = i;
+            break;
+        }
+    }
+    if (iInsert < 0)
+    {
+        iInsert = cItems;                        // neither anchor found: append
+    }
+    HMENU hRecent = CreatePopupMenu();
+    if (hRecent == nullptr)
+    {
+        return;
+    }
+    if (!InsertMenuW(hFile, iInsert, MF_BYPOSITION | MF_POPUP, (UINT_PTR)hRecent, L"Recent Files"))
+    {
+        DestroyMenu(hRecent);
+        return;
+    }
+    g_hRecentMenu = hRecent;
+    RebuildRecentMenu();
+}
+
+
+/* -------------------------------------------------------------------------------------------- */
+// A Recent item was picked: the two special entries re-enter their own
+// path; a real path goes through LoadFile exactly like a command-line
+// file (the async loader reports its own open errors), and the landing
+// delivery calls AddRecentEntry — the chosen entry promotes itself.
+void OpenRecentEntry(int iRecent)
+{
+    if (iRecent < 0 || iRecent >= g_cRecent || iRecent >= RECENT_MAX)
+    {
+        return;                                  // a stale dynamic ID: ignore it
+    }
+    LPCWSTR psz = g_szRecent[iRecent];
+    if (lstrcmpW(psz, RECENT_STDIN) == 0)
+    {
+        LoadStdin();
+        return;
+    }
+    if (lstrcmpW(psz, RECENT_CLIPBOARD) == 0)
     {
         ViewClipboardAsFile();
         return;
     }
-    if (lstrcmpiW(pszEntry, RECENT_STDIN) == 0)
+    LoadFile(psz);
+}
+
+
+/* -------------------------------------------------------------------------------------------- */
+// 14.02 P1.1: MRU pattern history
+static void HistPushW(WCHAR* histBase, int stride, int* pc, int maxCch, LPCWSTR psz)
+{
+    if (psz == nullptr || psz[0] == L'\0' || pc == nullptr) return;
+    for (int i = 0; i < *pc; i++)
     {
-        AppMsgBox(hWndMain, L"The piped input of a previous session cannot be reopened.\r\nUse the pipe again (4More < file.txt) or pick a file.", szTitle, MB_OK | MB_ICONINFORMATION);
+        WCHAR* slot = histBase + i * stride;
+        if (lstrcmpW(slot, psz) == 0)
+        {
+            if (i == 0) return;
+            WCHAR tmp[128];
+            lstrcpynW(tmp, slot, maxCch);
+            for (int k = i; k > 0; k--)
+                lstrcpynW(histBase + k * stride, histBase + (k - 1) * stride, maxCch);
+            lstrcpynW(histBase, tmp, maxCch);
+            return;
+        }
+    }
+    int n = *pc;
+    if (n < kHistMax) n++;
+    for (int k = n - 1; k > 0; k--)
+        lstrcpynW(histBase + k * stride, histBase + (k - 1) * stride, maxCch);
+    lstrcpynW(histBase, psz, maxCch);
+    *pc = n;
+}
+
+static void HistLoadSection(LPCWSTR sec, WCHAR* histBase, int stride, int* pc, int maxCch)
+{
+    *pc = 0;
+    if (g_szIniPath[0] == L'\0') return;
+    WCHAR buf[kHistMax * 140 + 32];
+    buf[0] = L'\0';
+    GetPrivateProfileSectionW(sec, buf, (int)_countof(buf), g_szIniPath);
+    IniLine a[kHistMax + 2];
+    const int c = IniSplitSection(buf, a, (int)_countof(a));
+    for (int i = 0; i < kHistMax; i++)
+    {
+        WCHAR key[8];
+        wsprintfW(key, L"%d", i + 1);
+        const WCHAR* v = nullptr;
+        if (!IniFind(a, c, key, &v) || v == nullptr || v[0] == L'\0')
+            break;
+        lstrcpynW(histBase + (*pc) * stride, v, maxCch);
+        (*pc)++;
+    }
+}
+
+static void HistSaveSection(LPCWSTR sec, const WCHAR* histBase, int stride, int c, int maxCch)
+{
+    UNREFERENCED_PARAMETER(maxCch);
+    if (g_szIniPath[0] == L'\0') return;
+    if (c <= 0)
+    {
+        WritePrivateProfileStringW(sec, nullptr, nullptr, g_szIniPath);
         return;
     }
-    LoadFile(pszEntry);
+    WCHAR buf[kHistMax * 140 + 8];
+    WCHAR* p = buf;
+    for (int i = 0; i < c; i++)
+        p += wsprintfW(p, L"%d=%s", i + 1, histBase + i * stride) + 1;
+    *p = L'\0';
+    WritePrivateProfileSectionW(sec, buf, g_szIniPath);
 }
+
+// 14.02 P1.5
+static void ApplyTopMost(void)
+{
+    if (hWndMain == nullptr) return;
+    SetWindowPos(hWndMain, g_bTopMost ? HWND_TOPMOST : HWND_NOTOPMOST,
+        0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+// 14.02 P1.2
+static void SetNumMark(int i)
+{
+    if (i < 0 || i > 9) return;
+    if (pFileBytes == nullptr || cbFile == 0 || hEdit == nullptr)
+    {
+        StatusFlash(L"Nothing to mark.");
+        return;
+    }
+    DWORD a = 0, b = 0;
+    EditGetSel(a, b);
+    int line = TV_LineFromChar((int)b);
+    ULONGLONG off = 0;
+    if (!OffsetOfLine((DWORD)((line > 0) ? line : 0), off))
+        off = g_qwBase;
+    g_qwNumMark[i] = off;
+    WCHAR msg[64];
+    wsprintfW(msg, L"Mark %d set (offset %I64u).", i, off);
+    StatusFlash(msg);
+}
+
+static void GotoNumMark(int i)
+{
+    if (i < 0 || i > 9) return;
+    if (g_qwNumMark[i] == (ULONGLONG)-1)
+    {
+        WCHAR msg[40];
+        wsprintfW(msg, L"Mark %d is empty.", i);
+        StatusFlash(msg);
+        MessageBeep(MB_ICONASTERISK);
+        return;
+    }
+    GoToOffset(g_qwNumMark[i]);
+}
+
+// 14.02 P1.6
+static void ListerCopyListing(bool bTaggedOnly)
+{
+    if (!g_bListerMode || g_pLister == nullptr || g_cLister <= 0)
+    {
+        StatusFlash(L"No listing to copy.");
+        return;
+    }
+    std::wstring out;
+    out.reserve((size_t)g_cLister * 64);
+    out += L"Name\tExt\tSize\tDate\tTime\tAttr\r\n";
+    int n = 0;
+    for (int i = 0; i < g_cLister; i++)
+    {
+        const ListerEntry& e = g_pLister[i];
+        if (bTaggedOnly && !e.tagged) continue;
+        if (e.isUp) continue;
+        const WCHAR* name = LName(e);
+        const WCHAR* dot = name;
+        for (const WCHAR* q = name; *q; q++)
+            if (*q == L'.') dot = q;
+        WCHAR ext[64] = {};
+        if (!e.isDir && dot != name && *dot == L'.')
+            lstrcpynW(ext, dot + 1, 64);
+        const WCHAR* szSize = (e.sizeOff) ? (g_listerPool.data() + e.sizeOff) : L"";
+        const WCHAR* szDate = (e.dateOff) ? (g_listerPool.data() + e.dateOff) : L"";
+        const WCHAR* szTime = (e.timeOff) ? (g_listerPool.data() + e.timeOff) : L"";
+        const WCHAR* szAttr = (e.attrOff) ? (g_listerPool.data() + e.attrOff) : L"";
+        out += name; out += L'\t'; out += ext; out += L'\t';
+        out += szSize; out += L'\t'; out += szDate; out += L'\t';
+        out += szTime; out += L'\t'; out += szAttr; out += L"\r\n";
+        n++;
+    }
+    if (n == 0)
+    {
+        StatusFlash(bTaggedOnly ? L"No tagged entries." : L"Nothing to copy.");
+        return;
+    }
+    if (ClipboardSetText(hWndMain, out.c_str(), (int)out.size(), false))
+    {
+        WCHAR msg[64];
+        wsprintfW(msg, L"Copied %d listing rows.", n);
+        StatusFlash(msg);
+    }
+}
+
+// 14.02 P1.3: harvest text from OOXML/ODF/XHTML member XML
+static bool DocXmlIsBlockTag(const WCHAR* n)
+{
+    return lstrcmpiW(n, L"p") == 0 || lstrcmpiW(n, L"div") == 0
+        || lstrcmpiW(n, L"br") == 0 || lstrcmpiW(n, L"li") == 0
+        || lstrcmpiW(n, L"tr") == 0 || lstrcmpiW(n, L"h") == 0
+        || lstrcmpiW(n, L"title") == 0 || lstrcmpiW(n, L"section") == 0
+        || lstrcmpiW(n, L"subtitle") == 0 || lstrcmpiW(n, L"v") == 0
+        || lstrcmpiW(n, L"empty-line") == 0 || lstrcmpiW(n, L"stanza") == 0
+        || (n[0] == L'h' && n[1] >= L'1' && n[1] <= L'6' && n[2] == 0);
+}
+
+static bool DocXmlIsSkipTag(const WCHAR* n)
+{
+    return lstrcmpiW(n, L"script") == 0 || lstrcmpiW(n, L"style") == 0
+        || lstrcmpiW(n, L"binary") == 0 || lstrcmpiW(n, L"head") == 0;
+}
+
+static WCHAR* DocXmlHarvestText(const BYTE* pUtf8, size_t cb, size_t* pCch)
+{
+    // OOXML / ODF / EPUB XHTML / FB2: text outside tags; skip script/style.
+    if (pCch) *pCch = 0;
+    if (pUtf8 == nullptr || cb == 0) return nullptr;
+    if (cb >= 3 && pUtf8[0] == 0xEF && pUtf8[1] == 0xBB && pUtf8[2] == 0xBF)
+    { pUtf8 += 3; cb -= 3; }
+    if (cb == 0) return nullptr;
+
+    // UTF-8 → UTF-16: at most one WCHAR per byte for valid UTF-8 ASCII-heavy docs;
+    // allocate cb+1 and convert once (no size-query round trip).
+    const int cchMax = (int)cb + 1;
+    WCHAR* src = new (std::nothrow) WCHAR[(size_t)cchMax];
+    if (src == nullptr) return nullptr;
+    int cch = MultiByteToWideChar(CP_UTF8, 0, (LPCSTR)pUtf8, (int)cb, src, cchMax - 1);
+    if (cch <= 0)
+        cch = MultiByteToWideChar(CP_ACP, 0, (LPCSTR)pUtf8, (int)cb, src, cchMax - 1);
+    if (cch <= 0) { delete[] src; return nullptr; }
+    src[cch] = 0;
+
+    WCHAR* out = new (std::nothrow) WCHAR[(size_t)cch + 4];
+    if (out == nullptr) { delete[] src; return nullptr; }
+
+    int o = 0;
+    bool inTag = false, inDecl = false;
+    int skipNest = 0;
+    WCHAR name[40];
+    int nName = 0;
+
+    for (int i = 0; i < cch; i++)
+    {
+        const WCHAR c = src[i];
+        if (c == L'<')
+        {
+            inTag = true; nName = 0; inDecl = false;
+            if (i + 1 < cch && (src[i + 1] == L'?' || src[i + 1] == L'!'))
+                inDecl = true;
+            continue;
+        }
+        if (inTag)
+        {
+            if (c == L'>')
+            {
+                inTag = false;
+                if (!inDecl && nName > 0)
+                {
+                    name[nName] = 0;
+                    const WCHAR* loc = name;
+                    for (int k = 0; name[k]; k++)
+                        if (name[k] == L':') loc = name + k + 1;
+                    const bool bClose = (loc[0] == L'/');
+                    const WCHAR* tn = bClose ? loc + 1 : loc;
+                    if (DocXmlIsSkipTag(tn))
+                    {
+                        if (bClose) { if (skipNest > 0) skipNest--; }
+                        else skipNest++;
+                    }
+                    else if ((bClose && DocXmlIsBlockTag(tn))
+                             || (!bClose && (lstrcmpiW(tn, L"br") == 0 || lstrcmpiW(tn, L"empty-line") == 0)))
+                    {
+                        if (o > 0 && out[o - 1] != L'\n') { out[o++] = L'\r'; out[o++] = L'\n'; }
+                    }
+                }
+                inDecl = false;
+                continue;
+            }
+            if (inDecl) continue;
+            if (nName == 0 && (c == L'/' || c == L' ' || c == L'\t' || c == L'\r' || c == L'\n'))
+                continue;
+            if (c == L' ' || c == L'\t' || c == L'\r' || c == L'\n' || c == L'/')
+            {
+                while (i + 1 < cch && src[i + 1] != L'>') i++;
+                continue;
+            }
+            if (nName < 38) name[nName++] = c;
+            continue;
+        }
+        if (skipNest > 0) continue;
+        if (c == L'&')
+        {
+            if (i + 3 < cch && src[i+1]==L'l' && src[i+2]==L't' && src[i+3]==L';') { out[o++] = L'<'; i += 3; continue; }
+            if (i + 3 < cch && src[i+1]==L'g' && src[i+2]==L't' && src[i+3]==L';') { out[o++] = L'>'; i += 3; continue; }
+            if (i + 4 < cch && src[i+1]==L'a' && src[i+2]==L'm' && src[i+3]==L'p' && src[i+4]==L';') { out[o++] = L'&'; i += 4; continue; }
+            if (i + 5 < cch && src[i+1]==L'q' && src[i+2]==L'u' && src[i+3]==L'o' && src[i+4]==L't' && src[i+5]==L';') { out[o++] = L'"'; i += 5; continue; }
+            if (i + 5 < cch && src[i+1]==L'a' && src[i+2]==L'p' && src[i+3]==L'o' && src[i+4]==L's' && src[i+5]==L';') { out[o++] = L'\''; i += 5; continue; }
+            if (i + 2 < cch && src[i+1]==L'#')
+            {
+                int j = i + 2; unsigned v = 0; int nDig = 0;
+                if (j < cch && (src[j]==L'x' || src[j]==L'X'))
+                {
+                    for (j++; j < cch && src[j] != L';'; j++)
+                    {
+                        WCHAR h = src[j];
+                        if (h >= L'0' && h <= L'9') v = v * 16 + (unsigned)(h - L'0');
+                        else if (h >= L'a' && h <= L'f') v = v * 16 + 10u + (unsigned)(h - L'a');
+                        else if (h >= L'A' && h <= L'F') v = v * 16 + 10u + (unsigned)(h - L'A');
+                        else break;
+                        if (++nDig > 8) break;   // 14.08: a long entity wrapped mod 2^32 and passed the range check
+                    }
+                }
+                else
+                {
+                    while (j < cch && src[j] >= L'0' && src[j] <= L'9')
+                    { v = v * 10 + (unsigned)(src[j] - L'0'); j++; if (++nDig > 10) break; }   // 14.08: same wrap guard
+                }
+                if (j < cch && src[j] == L';' && v > 0 && v < 0x110000u)
+                {
+                    if (v >= 0x10000u)
+                    {
+                        v -= 0x10000u;
+                        out[o++] = (WCHAR)(0xD800 + (v >> 10));
+                        out[o++] = (WCHAR)(0xDC00 + (v & 0x3FFu));
+                    }
+                    else
+                        out[o++] = (WCHAR)v;
+                    i = j;
+                    continue;
+                }
+            }
+        }
+        if (c == L'\r') continue;
+        if (c == L'\n' || c == L'\t')
+        {
+            if (o > 0 && out[o - 1] != L' ' && out[o - 1] != L'\n')
+                out[o++] = L' ';
+            continue;
+        }
+        out[o++] = c;
+    }
+    delete[] src;
+    while (o > 0 && (out[o - 1] == L' ' || out[o - 1] == L'\n' || out[o - 1] == L'\r'))
+        o--;
+    out[o] = 0;
+    if (o == 0) { delete[] out; return nullptr; }
+    if (pCch) *pCch = (size_t)o;
+    return out;
+}
+
+
+

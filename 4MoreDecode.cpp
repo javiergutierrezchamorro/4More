@@ -30,16 +30,19 @@
 //   90  uu/xx: ^begin [0-7]{3,4} name + >= 2 body lines whose length char fits the
 //              line size, all chars inside the alphabet (xx tried when uu fails)
 //   90  A85:   framed <~ ... ~>, body inside '!'..'u' / 'z'
-//   65  Hex:   >= 8 chars, even count, ONLY [0-9A-Fa-f] after stripping CR/LF/TAB/SPC
+//   65  Hex:   >= 8 chars, even count, ONLY [0-9A-Fa-f] after stripping CR/LF/TAB/SPC, with
+//              at least one digit AND one letter
 //              (outranks Base64: an all-hex-digit string is likelier a dump than B64)
 //   60  B64:   >= 8 chars after stripping whitespace, all inside the alphabet, '=' only
-//              at the end (<= 2); '-'/'_' present => Base64URL
+//              at the end (<= 2), padding or a digit/symbol present (a bare word is not
+//              Base64); '-'/'_' present => Base64URL
 //   55  QP:    >= 2 meaningful '=' (valid =XX pairs or soft breaks) and they are >= 50%
 //              of all '=' characters (guard: "x=y" text must not match)
-//   50  Pct:   >= 2 valid %HH escapes, >= 50% of all '%'
+//   50  Pct:   >= 2 valid %HH escapes, >= 50% of all '%', raw blanks <= 1/16 of the text
 // Binary guard: a NUL in the first 1 KB ends detection — every format here is text.
 // ============================================================================================
 #include <windows.h>
+#include <string.h>
 #include "4MoreDecode.h"
 
 // ============================================================================================
@@ -420,6 +423,7 @@ static int DetectA85(const unsigned char* p, size_t n)
 static int DetectHexPure(const unsigned char* p, size_t n)
 {
     size_t cch = 0;
+    bool bDigit = false, bLetter = false;
     for (size_t k = 0; k < n; k++)
     {
         const unsigned char c = p[k];
@@ -428,16 +432,18 @@ static int DetectHexPure(const unsigned char* p, size_t n)
             if (IsWs(c)) continue;
             return DECFMT_NONE;
         }
+        if (c <= '9') bDigit = true; else bLetter = true;
         cch++;
     }
-    if (cch < 8 || (cch & 1) != 0) return DECFMT_NONE;
+    // a bare number ("20241211") or a word made of a-f letters is text, not a dump
+    if (cch < 8 || (cch & 1) != 0 || !bDigit || !bLetter) return DECFMT_NONE;
     return DECFMT_HEX;
 }
 
 static int DetectBase64(const unsigned char* p, size_t n)
 {
     size_t cch = 0, eq = 0;
-    bool bUrl = false, bStd = false, bSawEq = false;
+    bool bUrl = false, bStd = false, bSawEq = false, bSym = false;
     for (size_t k = 0; k < n; k++)
     {
         const unsigned char c = p[k];
@@ -447,9 +453,11 @@ static int DetectBase64(const unsigned char* p, size_t n)
         if (IsB64Char(c)) bStd = true;
         else if (IsB64UrlChar(c)) bUrl = true;
         else return DECFMT_NONE;
+        if (c < 'A' || (c > 'Z' && c < 'a') || c > 'z') bSym = true;     // a digit or + / - _
         cch++;
     }
     if (cch < 8 || eq > 2) return DECFMT_NONE;
+    if (eq == 0 && !bSym) return DECFMT_NONE;  // unpadded and letters only: a word ("Presupuestos"), not Base64
     if (bUrl && bStd) return DECFMT_NONE;      // both alphabets => neither
     if ((cch & 3) == 1) return DECFMT_NONE;    // impossible remainder
     if (eq > 0 && (cch & 3) != 0) return DECFMT_NONE;   // padding must complete a quad
@@ -460,13 +468,13 @@ static int DetectQuotedPrintable(const unsigned char* p, size_t n)
 {
     const size_t cap = (n > 4 * 1024 * 1024) ? 4 * 1024 * 1024 : n;   // bounded sample
     size_t eqTotal = 0, good = 0;
-    for (size_t k = 0; k < cap; k++)
+    for (const unsigned char* q = p; (q = (const unsigned char*)memchr(q, '=', (size_t)(p + cap - q))) != nullptr; q++)
     {
-        if (p[k] != '=') continue;
+        const size_t k = (size_t)(q - p);
         eqTotal++;
-        if (k + 2 < cap && kDecHex[p[k + 1]] >= 0 && kDecHex[p[k + 2]] >= 0) { good++; k += 2; continue; }
-        if (k + 1 < cap && p[k + 1] == '\r' && k + 2 < cap && p[k + 2] == '\n') { good++; k += 2; continue; }
-        if (k + 1 < cap && p[k + 1] == '\n') { good++; k += 1; continue; }
+        if (k + 2 < cap && kDecHex[p[k + 1]] >= 0 && kDecHex[p[k + 2]] >= 0) { good++; q += 2; continue; }
+        if (k + 1 < cap && p[k + 1] == '\r' && k + 2 < cap && p[k + 2] == '\n') { good++; q += 2; continue; }
+        if (k + 1 < cap && p[k + 1] == '\n') { good++; q += 1; continue; }
         if (k + 1 >= cap) { good++; }          // '=' at the very end: a soft break
     }
     if (good >= 2 && good * 2 >= eqTotal) return DECFMT_QUOTEDPRINT;
@@ -477,14 +485,16 @@ static int DetectPercent(const unsigned char* p, size_t n)
 {
     const size_t cap = (n > 4 * 1024 * 1024) ? 4 * 1024 * 1024 : n;
     size_t total = 0, good = 0;
-    for (size_t k = 0; k < cap; k++)
+    for (const unsigned char* q = p; (q = (const unsigned char*)memchr(q, '%', (size_t)(p + cap - q))) != nullptr; q++)
     {
-        if (p[k] != '%') continue;
+        const size_t k = (size_t)(q - p);
         total++;
-        if (k + 2 < cap && kDecHex[p[k + 1]] >= 0 && kDecHex[p[k + 2]] >= 0) { good++; k += 2; }
+        if (k + 2 < cap && kDecHex[p[k + 1]] >= 0 && kDecHex[p[k + 2]] >= 0) { good++; q += 2; }
     }
-    if (good >= 2 && good * 2 >= total) return DECFMT_PERCENT;
-    return DECFMT_NONE;
+    if (good < 2 || good * 2 < total) return DECFMT_NONE;
+    size_t ws = 0;                             // percent-encoded data has no raw blanks: prose that merely mentions "%20" does
+    for (size_t k = 0; k < cap; k++) ws += (p[k] == ' ' || p[k] == '\t' || p[k] == '\r' || p[k] == '\n');
+    return (ws * 16 > cap) ? DECFMT_NONE : DECFMT_PERCENT;
 }
 
 int DecDetect(const unsigned char* p, size_t n, int* pScore)
@@ -767,7 +777,7 @@ static bool DecPem(const unsigned char* p, size_t n, std::vector<unsigned char>&
     return DecB64(body.data(), body.size(), out);
 }
 
-bool DecDecode(int fmt, const unsigned char* p, size_t n, std::vector<unsigned char>& out)
+static bool DecDecode(int fmt, const unsigned char* p, size_t n, std::vector<unsigned char>& out)
 {
     out.clear();
     if (p == nullptr) return false;
@@ -832,8 +842,8 @@ void DecResetDoc(void)
     s_decHas = false;
     s_wrapped = false;
     s_shown = -1;
-    s_original.clear();
-    s_layers.clear();
+    std::vector<unsigned char>().swap(s_original);                    // release the storage, not just the size
+    std::vector<std::vector<unsigned char> >().swap(s_layers);
     s_fmts.clear();
 }
 
@@ -850,14 +860,16 @@ int DecStep(const unsigned char* pCur, size_t nCur, const unsigned char** pp, si
         // a different document is on screen (any load path replaces the buffer):
         // re-capture silently. Same content re-loaded keeps its chain: the layers
         // belong to those bytes, so resuming them is the coherent answer.
+        DecResetDoc();
         s_decHas = true;
-        s_wrapped = false;
-        s_layers.clear();
-        s_fmts.clear();
-        s_shown = -1;
-        s_original.assign(pCur, pCur + nCur);
         s_fpOrig = fp;
         s_fpShown = fp;                          // the pristine document is on screen now
+        if (DecDetect(pCur, nCur, nullptr) == DECFMT_NONE)
+        {
+            s_wrapped = true;                    // nothing to decode: no copy of the document, the key keeps its old meaning
+            return -1;
+        }
+        s_original.assign(pCur, pCur + nCur);
         bFresh = true;
     }
 
@@ -878,7 +890,8 @@ int DecStep(const unsigned char* pCur, size_t nCur, const unsigned char** pp, si
     if (fmt != DECFMT_NONE && s_fmts.size() < 6)
     {
         std::vector<unsigned char> out;
-        if (DecDecode(fmt, pBase->data(), pBase->size(), out) && !out.empty())
+        if (DecDecode(fmt, pBase->data(), pBase->size(), out) && !out.empty()
+            && !(out.size() == pBase->size() && memcmp(out.data(), pBase->data(), out.size()) == 0))   // a "layer" identical to its input is no layer
         {
             s_fpShown = DecFp(out.data(), out.size());
             s_layers.push_back(std::vector<unsigned char>());
@@ -908,10 +921,10 @@ int DecStep(const unsigned char* pCur, size_t nCur, const unsigned char** pp, si
     return 0;
 }
 
-const wchar_t* DecChainText(void)
+const wchar_t* DecChainText(const unsigned char* p, size_t n)
 {
     static wchar_t buf[160];
-    if (!s_decHas || s_shown < 0 || s_fmts.empty()) return nullptr;
+    if (!s_decHas || s_shown < 0 || s_fmts.empty() || p == nullptr || DecFp(p, n) != s_fpShown) return nullptr;
     size_t w = 0;
     for (size_t k = 0; k < s_fmts.size() && w + 1 < 158; k++)
     {
@@ -1049,6 +1062,25 @@ bool IsTableBacked(UINT cp)
 
 } // namespace
 
+const wchar_t* EncShortName(unsigned cp)
+{
+    static wchar_t sz[40];
+    for (UINT i = 0; i < kFixedCount; i++)
+    {
+        if (kFixed[i].cp == cp && cp != 0)
+        {
+            size_t w = 0;
+            const wchar_t* ps = kFixed[i].psz;
+            while (ps[w] != L'\0' && ps[w] != L' ' && w + 1 < 40) { sz[w] = ps[w]; w++; }   // "Windows-1252 · ..." -> "Windows-1252"
+            if (cp == ENC_MAC_ROMAN) { lstrcpynW(sz, L"Mac Roman", 40); }
+            else { sz[w] = L'\0'; }
+            return sz;
+        }
+    }
+    CatCpW(cp, sz, 40);
+    return sz;
+}
+
 bool EncInstallViewMenu(HMENU hViewMenu, ENC_APPLY_FN pfnApply)
 {
     if (hViewMenu == nullptr || pfnApply == nullptr) return false;
@@ -1110,7 +1142,7 @@ bool EncInstallViewMenu(HMENU hViewMenu, ENC_APPLY_FN pfnApply)
     }
 
     AppendMenuW(hViewMenu, MF_SEPARATOR, 0, nullptr);
-    if (!AppendMenuW(hViewMenu, MF_POPUP | MF_STRING, (UINT_PTR)h, L"Encodin&g"))
+    if (!AppendMenuW(hViewMenu, MF_POPUP | MF_STRING, (UINT_PTR)h, L"Code &Pages"))
     {
         DestroyMenu(h);
         return false;

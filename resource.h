@@ -73,28 +73,6 @@
 #define ID_THEME_LIGHT                  32836
 #define ID_THEME_DARK                   32837
 #define ID_THEME_BORLAND                32838   // Options > Theme > Borland (DOS blue editor)
-// the code page items are consecutive: ID_ENC_CP00 + k = kCodePages[k] in 4More.cpp
-#define ID_ENC_CP00                      32840
-#define ID_ENC_CP01                      32841
-#define ID_ENC_CP02                      32842
-#define ID_ENC_CP03                      32843
-#define ID_ENC_CP04                      32844
-#define ID_ENC_CP05                      32845
-#define ID_ENC_CP06                      32846
-#define ID_ENC_CP07                      32847
-#define ID_ENC_CP08                      32848
-#define ID_ENC_CP09                      32849
-#define ID_ENC_CP10                      32850
-#define ID_ENC_CP11                      32851
-#define ID_ENC_CP12                      32852
-#define ID_ENC_CP13                      32853
-#define ID_ENC_CP14                      32854
-#define ID_ENC_CP15                      32855
-#define ID_ENC_CP16                      32856
-#define ID_ENC_CP17                      32857
-#define ID_ENC_CP18                      32858
-#define ID_ENC_CP19                      32859
-#define ID_ENC_CP20                      32860
 #define IDC_ABOUT_VERSION               1101
 #define IDC_ABOUT_BUILD                 1102
 #define IDC_ABOUT_COMPILER              1103

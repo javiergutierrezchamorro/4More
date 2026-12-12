@@ -53,11 +53,6 @@ const wchar_t* DecFmtName(int f);   // "Base64", "Quoted-Printable", ...
 // header-certain formats first, then pure hex, Base64/Base64URL, QP, percent.
 int DecDetect(const unsigned char* p, size_t n, int* pScore = nullptr);
 
-// Decode p[0..n) into out (cleared first). False on a hard structural failure.
-// Lenient where the specs allow: QP/percent keep invalid escapes literally, uu
-// tolerates a missing final "end" line, yEnc ignores the =part offsets.
-bool DecDecode(int fmt, const unsigned char* p, size_t n, std::vector<unsigned char>& out);
-
 // One Enter/Space press. pCur/nCur = the bytes currently on screen (the host's
 // document). The module fingerprints head+tail+middle+size, so a document swap —
 // any load path replacing the buffer, including heap reuse of the same address —
@@ -68,9 +63,10 @@ bool DecDecode(int fmt, const unsigned char* p, size_t n, std::vector<unsigned c
 //          -1 = nothing to do: the caller keeps the key's old behaviour.
 int DecStep(const unsigned char* pCur, size_t nCur, const unsigned char** pp, size_t* pn);
 
-// "Base64 \x2192 Uuencode" for the layers on screen, nullptr when at the original.
+// "Base64 \x2192 Uuencode" for the layers on screen, nullptr when at the original or when
+// p/n is not the document the chain belongs to (another tab on screen).
 // The buffer is static (single UI thread) — copy if kept.
-const wchar_t* DecChainText(void);
+const wchar_t* DecChainText(const unsigned char* p, size_t n);
 
 // Drop the chain state (a new document was adopted; the main load path calls this —
 // the fingerprint already covers every path it misses).
@@ -81,6 +77,9 @@ void DecResetDoc(void);
 // The decode table of a table-backed page (ENC_MAC_ROMAN, 37, 500, 1047), nullptr for
 // any other code page (those go through MultiByteToWideChar, never through tables).
 const unsigned short* EncTableOf(unsigned cp);
+
+// "Windows-1252", "CP866", "Mac Roman" ... for the status bar (static buffer, UI thread).
+const wchar_t* EncShortName(unsigned cp);
 
 // Inverse (pattern encode for the search paths): the byte that decodes to wch.
 bool EncEncodeChar(unsigned cp, unsigned short wch, unsigned char* pb);

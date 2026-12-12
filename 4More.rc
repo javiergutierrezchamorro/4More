@@ -368,8 +368,8 @@
 // the About box shows: name, purpose, version. Synced with APP_VERSION
 // (4More.cpp) and the manifest at each release.
 1 VERSIONINFO
- FILEVERSION 15,4,0,0
- PRODUCTVERSION 15,4,0,0
+ FILEVERSION 15,6,0,0
+ PRODUCTVERSION 15,6,0,0
  FILEFLAGSMASK  0x3fL
  FILEFLAGS      0x0L
  FILEOS         0x40004L
@@ -380,11 +380,11 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription",  "4More - read-only file viewer: pages, encodings, hex."
-            VALUE "FileVersion", "15.04"
+            VALUE "FileVersion", "15.06"
             VALUE "InternalName",     "4More"
             VALUE "OriginalFilename", "4More.exe"
             VALUE "ProductName",      "4More"
-            VALUE "ProductVersion", "15.04"
+            VALUE "ProductVersion", "15.06"
         END
     END
     BLOCK "VarFileInfo"
@@ -527,30 +527,6 @@ BEGIN
             MENUITEM SEPARATOR
             MENUITEM "UTF-&32 LE",                      ID_VIEW_UTF32LE
             MENUITEM "UTF-32 &BE",                      ID_VIEW_UTF32BE
-            POPUP "&More ANSI code pages"
-            BEGIN
-                MENUITEM "Windows-&1252 (Western European)",    ID_ENC_CP00
-                MENUITEM "ISO-8859-&1 (Latin-1)",    ID_ENC_CP01
-                MENUITEM "ISO-8859-1&5 (Latin-9, euro)",    ID_ENC_CP02
-                MENUITEM "ISO-8859-&2 (Central European)",    ID_ENC_CP03
-                MENUITEM "Windows-125&0 (Central European)",    ID_ENC_CP04
-                MENUITEM "Windows-1251 (&Cyrillic)",    ID_ENC_CP05
-                MENUITEM "ISO-8859-&5 (Cyrillic)",    ID_ENC_CP06
-                MENUITEM "&KOI8-R (Russian)",    ID_ENC_CP07
-                MENUITEM "Windows-125&3 (Greek)",    ID_ENC_CP08
-                MENUITEM "ISO-8859-&7 (Greek)",    ID_ENC_CP09
-                MENUITEM "Windows-125&4 (Turkish)",    ID_ENC_CP10
-                MENUITEM "ISO-8859-&9 (Turkish)",    ID_ENC_CP11
-                MENUITEM "Windows-1255 (&Hebrew)",    ID_ENC_CP12
-                MENUITEM "Windows-125&6 (Arabic)",    ID_ENC_CP13
-                MENUITEM "Windows-125&7 (Baltic)",    ID_ENC_CP14
-                MENUITEM "OEM &437 (DOS, US)",    ID_ENC_CP15
-                MENUITEM "OEM 85&0 (DOS, Western European)",    ID_ENC_CP16
-                MENUITEM "Shift-&JIS (Japanese)",    ID_ENC_CP17
-                MENUITEM "&GBK (Simplified Chinese)",    ID_ENC_CP18
-                MENUITEM "&Korean (CP949)",    ID_ENC_CP19
-                MENUITEM "Big&5 (Traditional Chinese)",    ID_ENC_CP20
-            END
         END
         MENUITEM SEPARATOR
         MENUITEM "&Next Page\tPgDn",                    ID_VIEW_NEXTPAGE

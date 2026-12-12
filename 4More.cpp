@@ -1,5 +1,38 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
+   Build 15.06 (Office text view):
+   - FIX: DocXmlHarvestText never saw a CLOSING tag (the '/' is not kept in the name buffer),
+     so </w:p> / </p> broke no line (a .docx was one run-on line) and a </style> never ended
+     a skip. Closing tags are tracked now; self-closing skip tags no longer open a skip.
+   - DOCX/DOTX/ODT: tabs (w:tab, text:tab; the <w:tabs> stop list is ignored), table cells
+     tab-separated and rows on their own line, no field codes / tracked deletions / phonetics.
+   - XLSX/XLSM/XLTX/XLTM: the text view is the whole workbook — every sheet, in workbook
+     order, with its name, TSV, shared strings / inline strings / booleans resolved (before:
+     sheet1.xml raw, strings shown as indices). Built on the ZIP extract worker.
+   - .dotx .dotm .docm .xlsm .xltx .xltm .ott .ots now open as text like .docx / .xlsx.
+   - FIX: Space on a document repeated "the same file" with "Percent encoding" in the title:
+     the decode key hijacked prose. Percent needs <= 1/16 raw blanks, Base64 needs padding or a
+     digit/symbol, hex needs digit+letter, a decode that changes nothing is no layer, and a
+     harvested Office/FB2 text never offers decode.
+
+   Build 15.05 (v13+ audit pass):
+   - FIX: Mac Roman (CP10000) only worked in whole-file Find/export; the ANSI view, the
+     parallel decode cells and tail-follow now share ONE AnsiToWide() with the table, and the
+     remembered per-file code page restores Mac Roman too.
+   - FIX: Enter/Space decode leaked the loader's buffer on every press, and wrapping back to
+     the original lost the page offset / file size of a paged document; it also swapped
+     pFileBytes while a load / search / export worker could be reading it.
+   - FIX: the decode chain text leaked into the title of another tab; the status bar named
+     only 21 pages (others read "ANSI").
+   - FIX: IFilter lazy API init used a plain flag (ARM64 could see the flag before the pointers).
+   - FIX: dropping a FOLDER made its parent the active folder.
+   - SIMP: the duplicate Encoding > More ANSI code pages menu (ID_ENC_CP00..20, kCodePages,
+     6 command/menu-tick paths) is gone — View > Encoding already lists all of them; its
+     nested submenu is now "Code Pages". g_pDecBuf and DecDecode's public prototype removed.
+   - OPT: QP / percent detection scan with memchr (SIMD on x86/x64/ARM64); the decoder no
+     longer copies a whole undecodable document on the first Space press and releases its
+     layer storage on a document change (was clear(): capacity kept).
+
    Build 15.04 (TaskDialog on x64/ARM64, drop folder, Always on Top):
    - FIX: TASKDIALOGCONFIG now comes from commctrl.h (1-byte packed); the private
      copy made TaskDialogIndirect fail on 64-bit builds. The activation-context
@@ -2953,7 +2986,7 @@ static void EncApplyFromMenu(unsigned cp);
 
 // Version shown in Help > About, the TaskDialog footer (13.54) and the tray.
 // Keep in sync with 4More.rc. Defined BEFORE AppMsgBox: its footer cites it.
-#define APP_VERSION L"15.04"
+#define APP_VERSION L"15.06"
 
 /* -------------------------------------------------------------------------------------------- */
 // AppMsgBox: drop-in for MessageBoxW (same signature) on top of TaskDialogIndirect.
@@ -3360,6 +3393,7 @@ struct ZipExtractJob
     ULONGLONG cbUncomp = 0;
     ULONGLONG cbMember = 0;                    // 9.09 (2nd pass): the member's REAL uncompressed size (ZipEntryStat at launch) — the extract caps at CB_TEXT_MAX, and without this the adoption could not tell truncation from completion
     int    iDetected = 0;                      // VIEW_ANSI (the VIEW_* enum is declared further down)
+    bool   bXlsx = false;                      // 15.06: build the whole workbook as text (shared strings resolved) instead of one raw member
     bool   bFail = false;
     char   szErr[96] = {};
     HWND   hWnd = nullptr;
@@ -3761,33 +3795,28 @@ static void TV_SyncState(void);
 // the theme. The title bar and the scroll bars follow where the OS supports it (looked up at run time); the menu
 // bar and the status bar stay in the system colours (they have no supported dark mode).
 // ============================================================================================
-// ---- ANSI code pages (declared early: the command dispatch and the menu state use the table) ----
-struct CpEntry
-{
-    UINT          cp;
-    const WCHAR*  pszShort;
-};
-static const CpEntry kCodePages[] =                      // the order of the Options > Encoding > More ANSI code pages menu (ID_ENC_CP00..CP20)
-{
-    { 1252, L"Windows-1252" }, { 28591, L"ISO-8859-1" }, { 28605, L"ISO-8859-15" }, { 28592, L"ISO-8859-2" },
-    { 1250, L"Windows-1250" }, { 1251, L"Windows-1251" }, { 28595, L"ISO-8859-5" }, { 20866, L"KOI8-R" },
-    { 1253, L"Windows-1253" }, { 28597, L"ISO-8859-7" }, { 1254, L"Windows-1254" }, { 28599, L"ISO-8859-9" },
-    { 1255, L"Windows-1255" }, { 1256, L"Windows-1256" }, { 1257, L"Windows-1257" }, { 437, L"CP437" },
-    { 850, L"CP850" }, { 932, L"Shift-JIS" }, { 936, L"GBK" }, { 949, L"CP949" }, { 950, L"Big5" }
-};
-#define CP_TABLE_COUNT ((int)(sizeof(kCodePages) / sizeof(kCodePages[0])))
-static_assert(ID_ENC_CP20 - ID_ENC_CP00 + 1 == CP_TABLE_COUNT, "resource.h code-page-ID block must match kCodePages");
-
+// ---- ANSI code pages (declared early: the status bar label and the one conversion routine) ----
+// 15.04: the code pages come from View > Encoding (4MoreDecode.cpp); the second, hand-kept
+// "More ANSI code pages" menu and its kCodePages table are gone.
 static inline const WCHAR* AnsiLabel(void)
 {
-    if (g_uAnsiCP != CP_ACP)
+    return (g_uAnsiCP != CP_ACP) ? EncShortName(g_uAnsiCP) : L"ANSI";
+}
+
+// The ONE ANSI -> UTF-16 conversion (view, parallel cells, tail, whole-file Find).
+// Mac Roman is table-backed (4MoreDecode.cpp); every other page is Windows'.
+static int AnsiToWide(UINT cp, const BYTE* p, int cb, WCHAR* pOut)
+{
+    if (cp == ENC_MAC_ROMAN)
     {
-        for (int i = 0; i < CP_TABLE_COUNT; i++)
+        const unsigned short* t = EncTableOf(ENC_MAC_ROMAN);
+        for (int k = 0; k < cb; k++)
         {
-            if (kCodePages[i].cp == g_uAnsiCP) return kCodePages[i].pszShort;
+            pOut[k] = (WCHAR)t[p[k]];
         }
+        return cb;
     }
-    return L"ANSI";
+    return MultiByteToWideChar(cp, 0, (LPCCH)p, cb, pOut, cb);
 }
 
 static HBRUSH ThBrush(COLORREF c)
@@ -4241,7 +4270,7 @@ static void ZipRefreshView(void);
 static void ZipFocusSel(void);
 static void ZipMoveSel(int delta);
 static void ZipOpenSelected(void);
-static void ZipStartExtract(unsigned iEntry);   // UI: launch extract worker
+static void ZipStartExtract(unsigned iEntry, bool bXlsx = false);   // UI: launch extract worker
 static void ZipApplyExtractResult(ZipExtractJob* pJob);
 static unsigned __stdcall ZipExtractThreadProc(void* p);
 static void ZipViewSibling(int delta);  // Space/Bksp: next/prev ZIP member; past ends → dir sibling of the .zip
@@ -4612,7 +4641,7 @@ typedef HRESULT (WINAPI *PFN_SHCreateStreamOnFileEx)(LPCWSTR, DWORD, DWORD, BOOL
 static PFN_LoadIFilter            s_pfnLoadIFilter = nullptr;
 static PFN_BindIFilterFromStream  s_pfnBindFromStream = nullptr;
 static PFN_SHCreateStreamOnFileEx s_pfnShStream = nullptr;
-static bool                       s_ifilterApiTried = false;
+static volatile LONG              s_ifilterApiTried = 0;     // 15.04: Interlocked read/write — a plain bool lets ARM64 see the flag before the pointers
 static volatile LONG              s_ifilterLock = 0;    // 15.01: LoadFile/ lister (UI) AND RunLoadJob (worker) call in — project-style Interlocked spin, no init needed
 
 static void IFilterEnsureApi(void)
@@ -4620,10 +4649,10 @@ static void IFilterEnsureApi(void)
     // 15.01: the lazy resolve raced (two threads could both LoadLibrary, one
     // could observe tried=true with the pointers still null and skip IFilter
     // for that load). One spin, first use only, happy path is one interlocked.
-    if (s_ifilterApiTried) return;
+    if (InterlockedCompareExchange(&s_ifilterApiTried, 0, 0) != 0) return;
     while (InterlockedCompareExchange(&s_ifilterLock, 1, 0) != 0)
         Sleep(0);
-    if (!s_ifilterApiTried)
+    if (s_ifilterApiTried == 0)
     {
         HMODULE hq = LoadLibraryW(L"query.dll");
         if (hq != nullptr)
@@ -4635,7 +4664,7 @@ static void IFilterEnsureApi(void)
         if (hs == nullptr) hs = LoadLibraryW(L"shlwapi.dll");
         if (hs != nullptr)
             s_pfnShStream = (PFN_SHCreateStreamOnFileEx)GetProcAddress(hs, "SHCreateStreamOnFileEx");
-        s_ifilterApiTried = true;
+        InterlockedExchange(&s_ifilterApiTried, 1);
     }
     InterlockedExchange(&s_ifilterLock, 0);
 }
@@ -8454,11 +8483,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             OpenRecentEntry(wmId - ID_FILE_RECENT_FIRST);
             break;
         }
-        if (wmId >= ID_ENC_CP00 && wmId <= ID_ENC_CP20)
-        {
-            SetAnsiCodePage(kCodePages[wmId - ID_ENC_CP00].cp);        // 6.18: Encoding > More ANSI code pages
-            break;
-        }
         if (EncHandleCommand(wmId))          // 15.00: View > Encoding — recommended + all installed pages + Mac Roman + EBCDIC 037/500/1047
         {
             break;                            // statements only around the switch: never a declaration at case scope (the C2361 lesson)
@@ -9452,7 +9476,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             if (!bBusy)
             {
                 lstrcpynW(g_szListerDir, szFile, MAX_PATH);
-                PathRemoveFileSpecW(g_szListerDir);
+                if (!PathIsDirectoryW(szFile))
+                {
+                    PathRemoveFileSpecW(g_szListerDir);
+                }
             }
         }
         DragFinish(hDrop);
@@ -11863,17 +11890,10 @@ static bool WfDecodeChunk(int iView, UINT uCP, const BYTE* p, DWORD cb, ULONGLON
         Ws7Decode(p, cb, pText);
         cch = (int)cb;
     }
-    else if (uCP == ENC_MAC_ROMAN)              // 15.00: table-backed — Windows installs no Mac pages, MultiByteToWideChar cannot
+    else
     {
-        const unsigned short* t = EncTableOf(ENC_MAC_ROMAN);
-        for (DWORD k = 0; k < cb; k++)
-        {
-            pText[cch++] = (WCHAR)t[p[k]];
-        }
-    }
-        else
-    {
-        cch = MultiByteToWideChar((iView == VIEW_UTF8) ? CP_UTF8 : uCP, 0, (LPCSTR)p, (int)cb, pText, (int)cb);
+        cch = (iView == VIEW_UTF8) ? MultiByteToWideChar(CP_UTF8, 0, (LPCSTR)p, (int)cb, pText, (int)cb)
+                                   : AnsiToWide(uCP, p, (int)cb, pText);
         // 13.55: the `if (cch < 0) cch = 0;` that stood here is gone —
         // MultiByteToWideChar answers 0 on failure (documented), never a
         // negative length.
@@ -14622,7 +14642,7 @@ static void UpdateTitleForDoc(void)
     }
     // 15.00: the content-decode chain names the layers on screen (Base64 \x2192 Hex).
     {
-        const wchar_t* pszChain = DecChainText();
+        const wchar_t* pszChain = DecChainText((const unsigned char*)pFileBytes, (size_t)cbFile);
         if (pszChain != nullptr)
         {
             WCHAR szDec[96];
@@ -17891,7 +17911,7 @@ void ApplyLoadResult(LoadJob* pJob)
             {
                 SetView(pe.iView);              // the encoding the user chose last time wins over detection
             }
-            if (pe.uCP != 0 && pe.uCP != g_uAnsiCP && (pe.iView == VIEW_ANSI || iView == VIEW_ANSI) && IsValidCodePage(pe.uCP))
+            if (pe.uCP != 0 && pe.uCP != g_uAnsiCP && (pe.iView == VIEW_ANSI || iView == VIEW_ANSI) && (pe.uCP == ENC_MAC_ROMAN || IsValidCodePage(pe.uCP)))
             {
                 g_uAnsiCP = pe.uCP;             // silent: it was validated when it was picked
                 if (iView == VIEW_ANSI && pFileBytes != nullptr && cbFile > 0)
@@ -18887,7 +18907,7 @@ static void ParRunCell(ParDecodeCtx* c, LONG i)
     }
     else
     {
-        n = MultiByteToWideChar(c->cp, 0, (LPCCH)p, cb, d, cb);
+        n = AnsiToWide(c->cp, (const BYTE*)p, cb, d);
         if (n <= 0 && c->cp == CP_UTF8)
         {
             n = MultiByteToWideChar(CP_ACP, 0, (LPCCH)p, cb, d, cb);   // same fallback as the serial path
@@ -19392,7 +19412,7 @@ static bool BuildViewText(int iViewBuild, const BYTE* pBytes, DWORD cb, ULONGLON
         // (6.21: the twin dead `if (!bParDone) cch = 0;` of the UTF-8 path.)
         if (cbSrc > 0 && !bParDone)                 // defensive symmetry with the UTF-8 path
         {
-            cch = MultiByteToWideChar(g_uAnsiCP, 0, (LPCCH)pBytes, cbSrc, pText, cbSrc);   // 6.18: the chosen code page
+            cch = AnsiToWide(g_uAnsiCP, (const BYTE*)pBytes, cbSrc, pText);   // 6.18: the chosen code page
             if (cch < 0 || cch > cbSrc)
             {
                 cch = 0;
@@ -22706,19 +22726,21 @@ static void SetAnsiCodePage(UINT cp)
 // only while it is STILL installed as pFileBytes — once any load path swaps
 // pFileBytes, that buffer belongs to the loader's lifecycle, never ours again.
 // ============================================================================================
-static BYTE* g_pDecBuf = nullptr;             // the decoded bytes installed as pFileBytes (ours only while installed)
 static void DecInstallBuf(const unsigned char* p, size_t n)
 {
-    if (g_pDecBuf == pFileBytes)
+    // the module keeps its own copy of every layer (and of the original), so the
+    // buffer the loader gave us is released here instead of leaking per press
+    BYTE* pNew = new (std::nothrow) BYTE[(n > 0) ? n : 1];
+    if (pNew == nullptr)
     {
-        delete[] g_pDecBuf;                    // still ours: a load path frees it once IT swaps pFileBytes
+        return;
     }
-    g_pDecBuf = new BYTE[(n > 0) ? n : 1];
     if (n > 0)
     {
-        memcpy(g_pDecBuf, p, n);
+        memcpy(pNew, p, n);
     }
-    pFileBytes = g_pDecBuf;
+    delete[] pFileBytes;
+    pFileBytes = pNew;
     cbFile = (DWORD)n;
     g_cbFileTotal = (ULONGLONG)n;              // the decoded content is the whole document now
     g_qwBase = 0;
@@ -22769,9 +22791,16 @@ static bool ListerDecodeStep(void)            // 15.00: one Enter/Space press on
     {
         return false;
     }
-    if (iView == VIEW_HEX || iView == VIEW_IMAGE)
+    if (iView == VIEW_HEX || iView == VIEW_IMAGE || g_bDocMode || g_pJob != nullptr || g_bInByteSearch || g_bWFActive || g_bExportBusy)
     {
-        return false;                          // there the key keeps its old meaning (advance)
+        return false;                          // there the key keeps its old meaning (advance); a harvested Office/FB2 text is prose, not a payload; no worker may read the buffer being swapped
+    }
+    static ULONGLONG s_cbTotOrig = 0;          // the paging of the ORIGINAL page, restored when the chain wraps back
+    static ULONGLONG s_qwBaseOrig = 0;
+    if (DecChainText((const unsigned char*)pFileBytes, (size_t)cbFile) == nullptr)
+    {
+        s_cbTotOrig = g_cbFileTotal;
+        s_qwBaseOrig = g_qwBase;
     }
     const unsigned char* p; size_t n;
     const int rc = DecStep((const unsigned char*)pFileBytes, (size_t)cbFile, &p, &n);
@@ -22780,6 +22809,11 @@ static bool ListerDecodeStep(void)            // 15.00: one Enter/Space press on
         return false;                          // nothing detected / the cycle ended: the key's old behaviour
     }
     DecInstallBuf(p, n);
+    if (rc == 0)
+    {
+        g_cbFileTotal = s_cbTotOrig;           // back at the original bytes: its file size and page offset too
+        g_qwBase = s_qwBaseOrig;
+    }
     g_bCsvMode = false;                        // a table of the old decoding makes no sense (6.18's own rule)
     const int iNew = (n > 0) ? DetectTextView(pFileBytes, cbFile) : VIEW_ANSI;   // a decoded PE/zip lands in hex, honestly
     if (iNew == iView)
@@ -25734,15 +25768,6 @@ void UpdateViewMenu(void)
         CheckMenuItem(hViewMenu, ID_VIEW_UTF32LE, MF_BYCOMMAND | ((iView == VIEW_UTF32) ? MF_CHECKED : MF_UNCHECKED));      // 6.18
         CheckMenuItem(hViewMenu, ID_VIEW_UTF32BE, MF_BYCOMMAND | ((iView == VIEW_UTF32BE) ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(hViewMenu, ID_VIEW_WS7, MF_BYCOMMAND | ((iView == VIEW_WS7) ? MF_CHECKED : MF_UNCHECKED));            // 13.54
-        HMENU hCpMenu = FindSubMenuWithCommand(hWndMain, ID_ENC_CP00);
-        if (hCpMenu != nullptr)
-        {
-            for (int k = 0; k < CP_TABLE_COUNT; k++)
-            {
-                CheckMenuItem(hCpMenu, ID_ENC_CP00 + k, MF_BYCOMMAND |
-                    ((iView == VIEW_ANSI && g_uAnsiCP == kCodePages[k].cp) ? MF_CHECKED : MF_UNCHECKED));
-            }
-        }
         EncUpdateMenuChecks((iView == VIEW_ANSI) ? ((g_uAnsiCP == CP_ACP) ? ENC_SEL_SYSTEM : g_uAnsiCP)
                           : (iView == VIEW_EBCDIC) ? g_uEbcDicVar : ENC_SEL_NONE);   // 15.00: the new menu's radio ticks
         CheckMenuItem(hViewMenu, ID_VIEW_TAIL, MF_BYCOMMAND | (g_bTail ? MF_CHECKED : MF_UNCHECKED));
@@ -29313,7 +29338,7 @@ void OpenFileDlg(void)
         L"All files (*.*)\0*.*\0"
         L"Text / logs (*.txt;*.log;*.csv;*.tsv;*.json;*.xml;*.ini)\0*.txt;*.log;*.csv;*.tsv;*.json;*.jsonl;*.ndjson;*.xml;*.ini;*.md;*.prn\0"
         L"Archives (*.zip;*.tar;*.gz;*.tgz;*.jar;*.apk)\0*.zip;*.zipx;*.jar;*.apk;*.tar;*.gz;*.tgz;*.tar.gz;*.svgz;*.cbz;*.nupkg;*.whl;*.wsz\0"
-        L"Office / ODF (*.docx;*.xlsx;*.pptx;*.odt)\0*.docx;*.xlsx;*.pptx;*.odt;*.ods;*.odp\0"
+        L"Office / ODF (*.docx;*.dotx;*.xlsx;*.pptx;*.odt)\0*.docx;*.docm;*.dotx;*.dotm;*.xlsx;*.xlsm;*.xltx;*.xltm;*.pptx;*.odt;*.ods;*.odp\0"
         L"\0";
     ofn.lpstrFile = szFile;
     ofn.nMaxFile = _countof(szFile);
@@ -29846,7 +29871,8 @@ static bool TailAppend(ULONGLONG cbSize)
     int cchNew = 0;
     if (pTmp != nullptr)
     {
-        cchNew = MultiByteToWideChar((iView == VIEW_UTF8) ? CP_UTF8 : g_uAnsiCP, 0, (LPCCH)pTail, (int)nTail, pTmp, (int)nTail);
+        cchNew = (iView == VIEW_UTF8) ? MultiByteToWideChar(CP_UTF8, 0, (LPCCH)pTail, (int)nTail, pTmp, (int)nTail)
+                                      : AnsiToWide(g_uAnsiCP, pTail, (int)nTail, pTmp);
         if (cchNew <= 0 && iView == VIEW_UTF8)
         {
             cchNew = MultiByteToWideChar(CP_ACP, 0, (LPCCH)pTail, (int)nTail, pTmp, (int)nTail);   // same fallback as BuildViewText
@@ -32651,6 +32677,263 @@ static int ZipFindMemberEndsWith(ZipArc* z, const char* suffixUtf8)
     return -1;
 }
 
+// ---- 15.06: XLSX text view. Every worksheet as tab-separated text, the shared strings resolved (the
+// raw sheet XML only holds indices into xl/sharedStrings.xml). Runs on the ZIP extract worker, which
+// owns the archive while the job lives. Numbers stay as stored (dates are serial numbers).
+static BYTE* XlsxMember(ZipArc* z, const char* pszSuffix, size_t* pcb)
+{
+    const int i = ZipFindMemberEndsWith(z, pszSuffix);
+    if (i < 0) return nullptr;
+    const char* err = nullptr;
+    *pcb = 0;
+    return ZipExtract(z, (unsigned)i, (size_t)CB_TEXT_MAX, pcb, &err);
+}
+
+static const char* XlsxFind(const char* p, const char* e, const char* pszTag)   // first occurrence of a short literal
+{
+    const size_t n = strlen(pszTag);
+    while (p != nullptr && (size_t)(e - p) >= n && (p = (const char*)memchr(p, pszTag[0], (size_t)(e - p) - n + 1)) != nullptr)
+    {
+        if (memcmp(p, pszTag, n) == 0) return p;
+        p++;
+    }
+    return nullptr;
+}
+
+static bool XlsxAttr(const char* pTag, const char* pEnd, const char* pszName, const char** ppV, size_t* pn)   // name="value" inside one start tag
+{
+    const size_t ln = strlen(pszName);
+    for (const char* q = pTag + 1; q + ln + 2 < pEnd; q++)
+    {
+        if ((q[-1] == ' ' || q[-1] == '\t' || q[-1] == '\r' || q[-1] == '\n') && memcmp(q, pszName, ln) == 0
+            && q[ln] == '=' && (q[ln + 1] == '"' || q[ln + 1] == '\''))
+        {
+            const char* v = q + ln + 2;
+            const char* t = (const char*)memchr(v, q[ln + 1], (size_t)(pEnd - v));
+            if (t == nullptr) return false;
+            *ppV = v;
+            *pn = (size_t)(t - v);
+            return true;
+        }
+    }
+    return false;
+}
+
+static void XlsxAppendText(std::wstring& out, const char* p, size_t n)   // markup + entities -> text; tabs / breaks -> blank
+{
+    size_t cch = 0;
+    WCHAR* w = DocXmlHarvestText((const BYTE*)p, n, &cch);
+    if (w == nullptr) return;
+    for (size_t k = 0; k < cch; k++)
+    {
+        out.push_back((w[k] == L'\r' || w[k] == L'\n' || w[k] == L'\t') ? L' ' : w[k]);
+    }
+    delete[] w;
+}
+
+static void XlsxSheetText(const char* x, size_t n, const std::wstring& ssPool, const std::vector<size_t>& ssOff, std::wstring& out, size_t cap)
+{
+    const char* p = x;
+    const char* e = x + n;
+    bool bRow = false;
+    int cTabs = 0;
+    int iLast = -1;
+    while (out.size() < cap && e - p > 4 && (p = (const char*)memchr(p, '<', (size_t)(e - p))) != nullptr && e - p > 4)
+    {
+        const char* pEnd = (const char*)memchr(p, '>', (size_t)(e - p));
+        if (pEnd == nullptr) break;
+        if (p[1] == 'r' && p[2] == 'o' && p[3] == 'w' && (p[4] == ' ' || p[4] == '>' || p[4] == '/'))
+        {
+            if (bRow) out += L"\r\n";
+            bRow = true;
+            cTabs = 0;
+            iLast = -1;
+            p = pEnd + 1;
+            continue;
+        }
+        if (p[1] != 'c' || (p[2] != ' ' && p[2] != '>'))
+        {
+            p = pEnd + 1;
+            continue;
+        }
+        if (pEnd[-1] == '/')                       // an empty styled cell: its column is implied by the next cell's reference
+        {
+            p = pEnd + 1;
+            continue;
+        }
+        const char* pCEnd = XlsxFind(pEnd + 1, e, "</c>");
+        if (pCEnd == nullptr) break;
+        const char* v = nullptr;
+        size_t nv = 0;
+        int col = -1;
+        if (XlsxAttr(p, pEnd, "r", &v, &nv))
+        {
+            int c = 0;
+            size_t k = 0;
+            for (; k < nv && (v[k] | 0x20) >= 'a' && (v[k] | 0x20) <= 'z' && c < 20000; k++)
+            {
+                c = c * 26 + ((v[k] | 0x20) - 'a' + 1);
+            }
+            col = (k > 0) ? c - 1 : -1;
+        }
+        if (col < 0 || col > 16383) col = iLast + 1;
+        iLast = col;
+        char t = 'n';
+        size_t nT = 0;
+        if (XlsxAttr(p, pEnd, "t", &v, &nT) && nT > 0) t = v[0];
+        if (!bRow) { bRow = true; }
+        while (cTabs < col) { out += L'\t'; cTabs++; }
+        const char* pV = XlsxFind(pEnd + 1, pCEnd, "<v>");
+        const char* pVEnd = (pV != nullptr) ? XlsxFind(pV + 3, pCEnd, "</v>") : nullptr;
+        if (t == 'i' && nT >= 9)                  // inlineStr: <is><t>..</t></is>
+        {
+            const char* pIs = XlsxFind(pEnd + 1, pCEnd, "<is>");
+            const char* pIsEnd = (pIs != nullptr) ? XlsxFind(pIs + 4, pCEnd, "</is>") : nullptr;
+            if (pIsEnd != nullptr) XlsxAppendText(out, pIs + 4, (size_t)(pIsEnd - pIs - 4));
+        }
+        else if (pVEnd != nullptr)
+        {
+            const char* pv = pV + 3;
+            const size_t cv = (size_t)(pVEnd - pv);
+            if (t == 's' && nT == 1)
+            {
+                size_t idx = 0;
+                for (size_t k = 0; k < cv && pv[k] >= '0' && pv[k] <= '9' && idx < 100000000u; k++) idx = idx * 10 + (size_t)(pv[k] - '0');
+                if (idx + 1 < ssOff.size()) out.append(ssPool, ssOff[idx], ssOff[idx + 1] - ssOff[idx]);
+            }
+            else if (t == 'b')
+            {
+                out += (cv > 0 && pv[0] == '1') ? L"TRUE" : L"FALSE";
+            }
+            else if (nT == 0 || (nT == 1 && (t == 'n' || t == 'e' || t == 'd')))
+            {
+                for (size_t k = 0; k < cv; k++) out.push_back((WCHAR)(unsigned char)pv[k]);   // numbers / error codes: ASCII as stored
+            }
+            else
+            {
+                XlsxAppendText(out, pv, cv);        // "str" (formula text) and anything else: entities decoded
+            }
+        }
+        p = pCEnd + 4;
+    }
+}
+
+// the whole workbook as UTF-8 text (new[] buffer, nullptr = not an XLSX / nothing to show)
+static BYTE* XlsxBuildBytes(ZipArc* z, size_t* pcb)
+{
+    const size_t cap = (size_t)CB_TEXT_MAX / 4;      // characters
+    std::wstring ssPool;
+    std::vector<size_t> ssOff;
+    size_t cb = 0;
+    BYTE* ss = XlsxMember(z, "xl/sharedstrings.xml", &cb);
+    if (ss != nullptr)
+    {
+        const char* p = (const char*)ss;
+        const char* e = p + cb;
+        while (e - p > 4 && (p = (const char*)memchr(p, '<', (size_t)(e - p))) != nullptr && e - p > 4)
+        {
+            if (p[1] == 's' && p[2] == 'i' && (p[3] == '>' || p[3] == ' ' || p[3] == '/'))
+            {
+                const char* pEnd = (const char*)memchr(p, '>', (size_t)(e - p));
+                if (pEnd == nullptr) break;
+                ssOff.push_back(ssPool.size());
+                if (pEnd[-1] == '/') { p = pEnd + 1; continue; }
+                const char* pClose = XlsxFind(pEnd + 1, e, "</si>");
+                if (pClose == nullptr) break;
+                XlsxAppendText(ssPool, pEnd + 1, (size_t)(pClose - pEnd - 1));
+                p = pClose + 5;
+            }
+            else
+            {
+                p++;
+            }
+        }
+        ssOff.push_back(ssPool.size());
+        delete[] ss;
+    }
+
+    std::vector<std::string> members;
+    std::vector<std::wstring> names;
+    size_t cbWb = 0, cbRel = 0;
+    BYTE* wb = XlsxMember(z, "xl/workbook.xml", &cbWb);
+    BYTE* rel = (wb != nullptr) ? XlsxMember(z, "xl/_rels/workbook.xml.rels", &cbRel) : nullptr;
+    if (wb != nullptr && rel != nullptr)
+    {
+        const char* pw = (const char*)wb;
+        const char* ew = pw + cbWb;
+        while (ew - pw > 7 && (pw = (const char*)memchr(pw, '<', (size_t)(ew - pw))) != nullptr && ew - pw > 7 && members.size() < 256)
+        {
+            const char* pEnd = (const char*)memchr(pw, '>', (size_t)(ew - pw));
+            if (pEnd == nullptr) break;
+            const char* vName; size_t nName;
+            const char* vId; size_t nId;
+            if (memcmp(pw, "<sheet ", 7) == 0 && XlsxAttr(pw, pEnd, "r:id", &vId, &nId))
+            {
+                const char* pr = (const char*)rel;
+                const char* er = pr + cbRel;
+                while (er - pr > 14 && (pr = (const char*)memchr(pr, '<', (size_t)(er - pr))) != nullptr && er - pr > 14)
+                {
+                    const char* prEnd = (const char*)memchr(pr, '>', (size_t)(er - pr));
+                    if (prEnd == nullptr) break;
+                    const char* vRid; size_t nRid;
+                    const char* vTgt; size_t nTgt;
+                    if (memcmp(pr, "<Relationship ", 14) == 0 && XlsxAttr(pr, prEnd, "Id", &vRid, &nRid) && nRid == nId
+                        && memcmp(vRid, vId, nId) == 0 && XlsxAttr(pr, prEnd, "Target", &vTgt, &nTgt))
+                    {
+                        std::string m = (nTgt > 0 && vTgt[0] == '/') ? std::string(vTgt + 1, nTgt - 1) : "xl/" + std::string(vTgt, nTgt);
+                        members.push_back(m);
+                        std::wstring nm;
+                        if (XlsxAttr(pw, pEnd, "name", &vName, &nName)) XlsxAppendText(nm, vName, nName);
+                        names.push_back(nm);
+                        break;
+                    }
+                    pr = prEnd + 1;
+                }
+            }
+            pw = pEnd + 1;
+        }
+    }
+    delete[] wb;
+    delete[] rel;
+    if (members.empty())                               // no usable workbook part: sheet1.xml, sheet2.xml ...
+    {
+        for (int i = 1; i <= 64; i++)
+        {
+            char m[40];
+            wsprintfA(m, "xl/worksheets/sheet%d.xml", i);
+            if (ZipFindMemberEndsWith(z, m) < 0) break;
+            members.push_back(m);
+            WCHAR nm[24];
+            wsprintfW(nm, L"Sheet%d", i);
+            names.push_back(nm);
+        }
+    }
+
+    std::wstring out;
+    int cShown = 0;
+    for (size_t i = 0; i < members.size() && out.size() < cap; i++)
+    {
+        if (InterlockedCompareExchange(&g_bZipExtractCancel, 0, 0) != 0) break;
+        size_t cbSh = 0;
+        BYTE* sh = XlsxMember(z, members[i].c_str(), &cbSh);
+        if (sh == nullptr) continue;
+        if (cShown > 0) out += L"\r\n\r\n";
+        if (members.size() > 1) { out += L'['; out += names[i]; out += L"]\r\n"; }
+        XlsxSheetText((const char*)sh, cbSh, ssPool, ssOff, out, cap);
+        delete[] sh;
+        cShown++;
+    }
+    if (cShown == 0 || out.empty()) return nullptr;
+    out += L"\r\n";
+    const int cbU8 = WideCharToMultiByte(CP_UTF8, 0, out.c_str(), (int)out.size(), nullptr, 0, nullptr, nullptr);
+    if (cbU8 <= 0) return nullptr;
+    BYTE* u8 = new (std::nothrow) BYTE[(size_t)cbU8 + 1];
+    if (u8 == nullptr) return nullptr;
+    WideCharToMultiByte(CP_UTF8, 0, out.c_str(), (int)out.size(), (LPSTR)u8, cbU8, nullptr, nullptr);
+    *pcb = (size_t)cbU8;
+    return u8;
+}
+
 static void DocFreeRaw(void)
 {
     delete[] g_pDocXmlRaw;
@@ -32790,11 +33073,13 @@ void EnterZipMode(LPCWSTR pszPath)
     {
         const WCHAR* ext = PathFindExtensionW(pszPath);
         int iAuto = -1;
+        bool bXlsxAuto = false;
         if (ext != nullptr)
         {
-            if (lstrcmpiW(ext, L".docx") == 0 || lstrcmpiW(ext, L".docm") == 0)
+            if (lstrcmpiW(ext, L".docx") == 0 || lstrcmpiW(ext, L".docm") == 0 || lstrcmpiW(ext, L".dotx") == 0 || lstrcmpiW(ext, L".dotm") == 0)
                 iAuto = ZipFindMemberEndsWith(g_pZip, "word/document.xml");
-            else if (lstrcmpiW(ext, L".odt") == 0 || lstrcmpiW(ext, L".ods") == 0 || lstrcmpiW(ext, L".odp") == 0)
+            else if (lstrcmpiW(ext, L".odt") == 0 || lstrcmpiW(ext, L".ods") == 0 || lstrcmpiW(ext, L".odp") == 0
+                     || lstrcmpiW(ext, L".ott") == 0 || lstrcmpiW(ext, L".ots") == 0)
                 iAuto = ZipFindMemberEndsWith(g_pZip, "content.xml");
             else if (lstrcmpiW(ext, L".epub") == 0)
             {
@@ -32845,17 +33130,17 @@ void EnterZipMode(LPCWSTR pszPath)
                 if (iAuto < 0) iAuto = ZipFindMemberEndsWith(g_pZip, ".xhtml");
                 if (iAuto < 0) iAuto = ZipFindMemberEndsWith(g_pZip, ".html");
             }
-            else if (lstrcmpiW(ext, L".xlsx") == 0 || lstrcmpiW(ext, L".xlsm") == 0)
+            else if (lstrcmpiW(ext, L".xlsx") == 0 || lstrcmpiW(ext, L".xlsm") == 0 || lstrcmpiW(ext, L".xltx") == 0 || lstrcmpiW(ext, L".xltm") == 0)
             {
-                // Prefer first worksheet XML; harvest path treats it as text; sharedStrings merged below after extract
-                iAuto = ZipFindMemberEndsWith(g_pZip, "xl/worksheets/sheet1.xml");
+                bXlsxAuto = true;                  // 15.06: every sheet as tab-separated text, shared strings resolved
+                iAuto = ZipFindMemberEndsWith(g_pZip, "xl/workbook.xml");
                 if (iAuto < 0) iAuto = ZipFindMemberEndsWith(g_pZip, "/sheet1.xml");
             }
         }
         if (iAuto >= 0)
         {
             g_iZipSel = iAuto;
-            ZipStartExtract((unsigned)iAuto);
+            ZipStartExtract((unsigned)iAuto, bXlsxAuto);
             return;
         }
     }
@@ -32884,7 +33169,15 @@ static unsigned __stdcall ZipExtractThreadProc(void* p)
         const size_t maxBytes = (size_t)CB_TEXT_MAX;
         const char* err = nullptr;
         size_t got = 0;
-        BYTE* data = ZipExtract(g_pZip, pJob->iEntry, maxBytes, &got, &err);
+        BYTE* data = pJob->bXlsx ? XlsxBuildBytes(g_pZip, &got) : nullptr;
+        if (data != nullptr)
+        {
+            pJob->cbMember = 0;                    // the text is complete: no "showing its first N bytes" notice
+        }
+        else
+        {
+            data = ZipExtract(g_pZip, pJob->iEntry, maxBytes, &got, &err);
+        }
         if (InterlockedCompareExchange(&g_bZipExtractCancel, 0, 0) != 0)
         {
             delete[] data;
@@ -32945,7 +33238,7 @@ static unsigned __stdcall ZipExtractThreadProc(void* p)
     return 0;
 }
 
-static void ZipStartExtract(unsigned iEntry)
+static void ZipStartExtract(unsigned iEntry, bool bXlsx)
 {
     // 10.15: any early return must drop a pending F3 "view only" flag so it
     // cannot stick and poison the next Enter/Space.
@@ -33008,6 +33301,11 @@ static void ZipStartExtract(unsigned iEntry)
         return;
     }
     pJob->iEntry = iEntry;
+    pJob->bXlsx = bXlsx;
+    if (bXlsx)
+    {
+        ListerJoinPath(syn, MAX_PATH, g_szZipPath, L"Workbook.txt");   // the text view of the whole workbook, not of one sheet
+    }
     lstrcpynW(pJob->szDisplay, syn, MAX_PATH);
     pJob->hWnd = hWndMain;
     // 9.09 (2nd pass): remember the member's REAL uncompressed size —
@@ -37357,7 +37655,7 @@ static bool DocXmlIsBlockTag(const WCHAR* n)
 {
     return lstrcmpiW(n, L"p") == 0 || lstrcmpiW(n, L"div") == 0
         || lstrcmpiW(n, L"br") == 0 || lstrcmpiW(n, L"li") == 0
-        || lstrcmpiW(n, L"tr") == 0 || lstrcmpiW(n, L"h") == 0
+        || lstrcmpiW(n, L"tr") == 0 || lstrcmpiW(n, L"table-row") == 0 || lstrcmpiW(n, L"h") == 0
         || lstrcmpiW(n, L"title") == 0 || lstrcmpiW(n, L"section") == 0
         || lstrcmpiW(n, L"subtitle") == 0 || lstrcmpiW(n, L"v") == 0
         || lstrcmpiW(n, L"empty-line") == 0 || lstrcmpiW(n, L"stanza") == 0
@@ -37367,7 +37665,8 @@ static bool DocXmlIsBlockTag(const WCHAR* n)
 static bool DocXmlIsSkipTag(const WCHAR* n)
 {
     return lstrcmpiW(n, L"script") == 0 || lstrcmpiW(n, L"style") == 0
-        || lstrcmpiW(n, L"binary") == 0 || lstrcmpiW(n, L"head") == 0;
+        || lstrcmpiW(n, L"binary") == 0 || lstrcmpiW(n, L"head") == 0
+        || lstrcmpiW(n, L"instrText") == 0 || lstrcmpiW(n, L"delText") == 0 || lstrcmpiW(n, L"rPh") == 0;   // 15.06: field codes, tracked deletions, phonetic guides
 }
 
 static WCHAR* DocXmlHarvestText(const BYTE* pUtf8, size_t cb, size_t* pCch)
@@ -37396,6 +37695,8 @@ static WCHAR* DocXmlHarvestText(const BYTE* pUtf8, size_t cb, size_t* pCch)
     int o = 0;
     bool inTag = false, inDecl = false;
     int skipNest = 0;
+    bool bTabDefs = false;                      // inside <w:tabs>: its <w:tab> children are tab STOPS, not characters
+    bool bCloseTag = false;                     // 15.06: the tag being read is </name> (the name buffer never holds the '/')
     WCHAR name[40];
     int nName = 0;
 
@@ -37405,6 +37706,7 @@ static WCHAR* DocXmlHarvestText(const BYTE* pUtf8, size_t cb, size_t* pCch)
         if (c == L'<')
         {
             inTag = true; nName = 0; inDecl = false;
+            bCloseTag = (i + 1 < cch && src[i + 1] == L'/');
             if (i + 1 < cch && (src[i + 1] == L'?' || src[i + 1] == L'!'))
                 inDecl = true;
             continue;
@@ -37420,16 +37722,34 @@ static WCHAR* DocXmlHarvestText(const BYTE* pUtf8, size_t cb, size_t* pCch)
                     const WCHAR* loc = name;
                     for (int k = 0; name[k]; k++)
                         if (name[k] == L':') loc = name + k + 1;
-                    const bool bClose = (loc[0] == L'/');
-                    const WCHAR* tn = bClose ? loc + 1 : loc;
+                    // 15.06: bClose came from loc[0] == '/', but the leading '/' is never stored in
+                    // name — every closing tag read as an opening one, so </w:p> / </p> never broke
+                    // a line (a .docx became one run-on line) and a </style> never ended a skip.
+                    const bool bSelf = (i > 0 && src[i - 1] == L'/');
+                    const bool bClose = bCloseTag;
+                    const WCHAR* tn = loc;
                     if (DocXmlIsSkipTag(tn))
                     {
                         if (bClose) { if (skipNest > 0) skipNest--; }
-                        else skipNest++;
+                        else if (!bSelf) skipNest++;
+                    }
+                    else if (lstrcmpiW(tn, L"tabs") == 0)
+                    {
+                        bTabDefs = !bClose;
+                    }
+                    else if (!bClose && !bTabDefs && lstrcmpiW(tn, L"tab") == 0)
+                    {
+                        out[o++] = L'\t';                                          // 15.06: a real tab (docx w:tab, odf text:tab)
+                    }
+                    else if (bClose && (lstrcmpiW(tn, L"tc") == 0 || lstrcmpiW(tn, L"table-cell") == 0))
+                    {
+                        if (o >= 2 && out[o - 2] == L'\r' && out[o - 1] == L'\n') o -= 2;   // the cell's last paragraph break is the cell separator
+                        out[o++] = L'\t';
                     }
                     else if ((bClose && DocXmlIsBlockTag(tn))
                              || (!bClose && (lstrcmpiW(tn, L"br") == 0 || lstrcmpiW(tn, L"empty-line") == 0)))
                     {
+                        while (o > 0 && out[o - 1] == L'\t') o--;                  // no dangling cell separator at the end of a row
                         if (o > 0 && out[o - 1] != L'\n') { out[o++] = L'\r'; out[o++] = L'\n'; }
                     }
                 }

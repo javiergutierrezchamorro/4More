@@ -80,7 +80,8 @@ static const WCHAR* const kArchiveExts[] = {
     NULL
 };
 static const WCHAR* const kDocExts[] = {
-    L".docx", L".xlsx", L".pptx", L".odt", L".ods", L".odp", L".epub",
+    L".docx", L".docm", L".dotx", L".dotm", L".xlsx", L".xlsm", L".xltx", L".xltm",
+    L".pptx", L".pptm", L".potx", L".potm", L".ppsx", L".odt", L".ods", L".odp", L".ott", L".ots", L".epub",
     NULL
 };
 

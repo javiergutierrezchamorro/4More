@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 4More Build 13.44 -->
+<!-- 4More Build 15.07 -->
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -153,7 +153,7 @@
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <LargeAddressAware>true</LargeAddressAware>
-      <DelayLoadDLLs>comdlg32.dll;bcrypt.dll;ole32.dll</DelayLoadDLLs>
+      <DelayLoadDLLs>comdlg32.dll;bcrypt.dll;ole32.dll;winhttp.dll</DelayLoadDLLs>
       <AdditionalDependencies>delayimp.lib;mfuuid.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
@@ -178,7 +178,7 @@
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <LargeAddressAware>true</LargeAddressAware>
-      <DelayLoadDLLs>comdlg32.dll;bcrypt.dll;ole32.dll</DelayLoadDLLs>
+      <DelayLoadDLLs>comdlg32.dll;bcrypt.dll;ole32.dll;winhttp.dll</DelayLoadDLLs>
       <AdditionalDependencies>delayimp.lib;mfuuid.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
@@ -231,7 +231,7 @@
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>false</GenerateDebugInformation>
       <LargeAddressAware>true</LargeAddressAware>
-      <DelayLoadDLLs>comdlg32.dll;bcrypt.dll;ole32.dll</DelayLoadDLLs>
+      <DelayLoadDLLs>comdlg32.dll;bcrypt.dll;ole32.dll;winhttp.dll</DelayLoadDLLs>
       <AdditionalDependencies>delayimp.lib;mfuuid.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
       <SetChecksum>true</SetChecksum>
@@ -280,7 +280,7 @@
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>false</GenerateDebugInformation>
       <LargeAddressAware>true</LargeAddressAware>
-      <DelayLoadDLLs>comdlg32.dll;bcrypt.dll;ole32.dll</DelayLoadDLLs>
+      <DelayLoadDLLs>comdlg32.dll;bcrypt.dll;ole32.dll;winhttp.dll</DelayLoadDLLs>
       <AdditionalDependencies>delayimp.lib;mfuuid.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
       <SetChecksum>true</SetChecksum>
@@ -309,7 +309,7 @@
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <LargeAddressAware>true</LargeAddressAware>
-      <DelayLoadDLLs>comdlg32.dll;bcrypt.dll;ole32.dll</DelayLoadDLLs>
+      <DelayLoadDLLs>comdlg32.dll;bcrypt.dll;ole32.dll;winhttp.dll</DelayLoadDLLs>
       <AdditionalDependencies>delayimp.lib;mfuuid.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
@@ -353,7 +353,7 @@
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>false</GenerateDebugInformation>
       <LargeAddressAware>true</LargeAddressAware>
-      <DelayLoadDLLs>comdlg32.dll;bcrypt.dll;ole32.dll</DelayLoadDLLs>
+      <DelayLoadDLLs>comdlg32.dll;bcrypt.dll;ole32.dll;winhttp.dll</DelayLoadDLLs>
       <AdditionalDependencies>delayimp.lib;mfuuid.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
       <SetChecksum>true</SetChecksum>
@@ -364,6 +364,7 @@
     <ClInclude Include="4More.h" />
     <ClInclude Include="4MoreDecode.h" />
     <ClInclude Include="4MoreZip.h" />
+    <ClInclude Include="4MoreUpdate.h" />
     <ClInclude Include="miniz.h" />
     <ClInclude Include="miniz_config.h" />
     <ClInclude Include="Resource.h" />
@@ -372,6 +373,7 @@
     <ClCompile Include="4More.cpp" />
     <ClCompile Include="4MoreDecode.cpp" />
     <ClCompile Include="4MoreZip.cpp" />
+    <ClCompile Include="4MoreUpdate.cpp" />
     <ClCompile Include="miniz_build.c" />
     <!-- miniz.c is pulled only via miniz_build.c (after miniz_config.h); do not compile it twice -->
   </ItemGroup>

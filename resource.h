@@ -1,7 +1,7 @@
 //{{NO_DEPENDENCIES}}
 // Microsoft Visual C++ generated include file.
 // Used by 4More.rc
-// 4More Build 13.44
+// 4More Build 16.00
 //
 #define IDS_APP_TITLE                   103
 
@@ -213,6 +213,7 @@
 #define IDC_PREF_HEXBPL                 1132    // hex bytes-per-line combo
 #define IDC_PREF_HEXGROUP               1133    // hex group combo
 #define IDC_PREF_SYNTAX                 1134    // syntax language combo
+#define IDC_PREF_SCALE                  1135    // 16.00: global window scale combo
 #define ID_PREF_REOPENLAST              1135    // ReopenLastFile
 #define ID_PREF_REMEMBERPOS             1136    // RememberPosition
 #define ID_PREF_PREFETCH                1137    // Prefetch
@@ -236,6 +237,8 @@
 #define ID_LISTER_COPYLIST_TAGGED       32965   // Lister context: Copy tagged listing
 #define ID_VIEW_DOCXML                  32966   // toggle document text <-> raw XML
 #define ID_OPTIONS_NOIFILTER            32967   // Options > Disable IFilter
+#define ID_HELP_CHECKUPD                32968   // 15.11: Help > Check for New Version (manual check + download)
+#define ID_PREF_UPDCHK                  1153    // 15.11: Preferences > Behavior: automatically check for updates
 
 #define IDD_BOOKMARKS                   142     // Bookmarks manager dialog
 #define IDC_BM_LIST                     1149
@@ -249,8 +252,8 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NO_MFC                     1
 #define _APS_NEXT_RESOURCE_VALUE        143
-#define _APS_NEXT_COMMAND_VALUE         32968
-#define _APS_NEXT_CONTROL_VALUE         1153
+#define _APS_NEXT_COMMAND_VALUE         32969
+#define _APS_NEXT_CONTROL_VALUE         1154
 #define _APS_NEXT_SYMED_VALUE           110
 #endif
 #endif

@@ -1,2802 +1,32 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
-   Build 15.06 (Office text view):
-   - FIX: DocXmlHarvestText never saw a CLOSING tag (the '/' is not kept in the name buffer),
-     so </w:p> / </p> broke no line (a .docx was one run-on line) and a </style> never ended
-     a skip. Closing tags are tracked now; self-closing skip tags no longer open a skip.
-   - DOCX/DOTX/ODT: tabs (w:tab, text:tab; the <w:tabs> stop list is ignored), table cells
-     tab-separated and rows on their own line, no field codes / tracked deletions / phonetics.
-   - XLSX/XLSM/XLTX/XLTM: the text view is the whole workbook — every sheet, in workbook
-     order, with its name, TSV, shared strings / inline strings / booleans resolved (before:
-     sheet1.xml raw, strings shown as indices). Built on the ZIP extract worker.
-   - .dotx .dotm .docm .xlsm .xltx .xltm .ott .ots now open as text like .docx / .xlsx.
-   - FIX: Space on a document repeated "the same file" with "Percent encoding" in the title:
-     the decode key hijacked prose. Percent needs <= 1/16 raw blanks, Base64 needs padding or a
-     digit/symbol, hex needs digit+letter, a decode that changes nothing is no layer, and a
-     harvested Office/FB2 text never offers decode.
-
-   Build 15.05 (v13+ audit pass):
-   - FIX: Mac Roman (CP10000) only worked in whole-file Find/export; the ANSI view, the
-     parallel decode cells and tail-follow now share ONE AnsiToWide() with the table, and the
-     remembered per-file code page restores Mac Roman too.
-   - FIX: Enter/Space decode leaked the loader's buffer on every press, and wrapping back to
-     the original lost the page offset / file size of a paged document; it also swapped
-     pFileBytes while a load / search / export worker could be reading it.
-   - FIX: the decode chain text leaked into the title of another tab; the status bar named
-     only 21 pages (others read "ANSI").
-   - FIX: IFilter lazy API init used a plain flag (ARM64 could see the flag before the pointers).
-   - FIX: dropping a FOLDER made its parent the active folder.
-   - SIMP: the duplicate Encoding > More ANSI code pages menu (ID_ENC_CP00..20, kCodePages,
-     6 command/menu-tick paths) is gone — View > Encoding already lists all of them; its
-     nested submenu is now "Code Pages". g_pDecBuf and DecDecode's public prototype removed.
-   - OPT: QP / percent detection scan with memchr (SIMD on x86/x64/ARM64); the decoder no
-     longer copies a whole undecodable document on the first Space press and releases its
-     layer storage on a document change (was clear(): capacity kept).
-
-   Build 15.04 (TaskDialog on x64/ARM64, drop folder, Always on Top):
-   - FIX: TASKDIALOGCONFIG now comes from commctrl.h (1-byte packed); the private
-     copy made TaskDialogIndirect fail on 64-bit builds. The activation-context
-     workarounds and the OK+Cancel MessageBox fallback are removed.
-   - FIX: dropping a file from the Lister / a ZIP kept the previous folder.
-   - Always on Top: removed from View, added to Preferences > Behavior.
-
-   Build 15.03 (stable gutter, drop-to-folder, Lister Properties/ADS, ESC):
-   - FIX (gutter): the line-number / record "#" column sized itself from the
-     LIVE count — every preview of a big file re-widened it, the scroll
-     extension of an unknown-size document kept it growing, and Ctrl+Home from
-     a deep page replayed the whole growth (the "widening bar" field report).
-     Text and CSV now size the column ONCE per document: the page cap over the
-     minimum 2 bytes a line spends (content + break), capped by the known file
-     size (the in-flight job already knows it before the first preview lands).
-     The filter keeps its original-line sizing (9.10). The width no longer
-     changes while bytes stream in or pages jump.
-   - NEW (drag & drop): the dropped file's folder becomes the ACTIVE folder —
-     the next Lister open lists it and Space / Backspace walk it from there;
-     the viewer's sibling walk keeps riding the loaded file's directory.
-   - NEW (Lister): File > Properties and File > ADS are enabled while a file
-     entry is selected and ride that path (a selection that is not the file on
-     screen says "Selected in the Lister — not open in the viewer" instead of
-     quoting the current page). Properties lists CRC-32 BEFORE the BCrypt
-     digests (MD5, SHA-1/256/512) now.
-   - FIX (ESC): the simple-TaskDialog fallback tier is gone — its API cannot
-     take TDF_ALLOW_DIALOG_CANCELLATION, so OK-only boxes ignored ESC on the
-     machines that landed there (14.11's guarantee held on the Indirect tiers
-     only). The last-resort MessageBoxW gives an OK-only box a Cancel button
-     (so ESC has a button to press) and maps every non-OK answer back to IDOK —
-     the same value the Indirect tier returns for ESC on MB_OK.
-   - APP_VERSION 15.02 -> 15.03 (keep 4More.rc / manifest in sync by hand).
-
-   Build 15.02 (menu enable rules + language sweep):
-   - NEW: View > Image grays in Lister mode — the Lister preview has no image
-     view (the accelerator refuses politely too, same contract as the grayed
-     commands everywhere else).
-   - NEW: UpdateMenuEnable ends with a general pass over EVERY popup (bar level
-     included, deep first): a popup whose entries would ALL open grayed is
-     itself grayed. Gray-only — it never re-enables, so the per-popup holds
-     (Export, Encoding, Hex Layout, Find, bookmarks...) keep their say.
-   - LANG: every Spanish string, comment and label is English now — the
-     Encoding menu names (System (ANSI), Cyrillic, Baltic, DOS Latin-1,
-     "All installed code pages"), the status hint ("%s detected — Enter/Space
-     decodes"), and the 3.02/5.3/5.5/13.24 comments. The é examples stay: they
-     are about the letter itself, not the language.
-
-   Build 15.01 (full audit 13.00–15.00: fix / dead-code / simplify / perf):
-   - FIX: the 14.14 FB2/HTML/XHTML harvest ran INSIDE the 14.03b IFilter gate —
-     under the default "Disable IFilter" build (and any .fb2/.xhtml without a
-     PersistentHandler) the gate answered false and the harvest never ran. It now
-     has its own gate beside the IFilter attempt (same raw/no-nav/no-forced rules).
-   - FIX: IFilter's lazy API resolve and the PersistentHandler extension cache
-     raced: both run on the UI thread (LoadFile / Lister open) AND on the load
-     worker. A torn cache entry could compare past its NUL. Both are guarded by a
-     project-style Interlocked spin now (init-free, lock-free on the happy path).
-   - FIX: the JPEG EXIF walker did 32-bit arithmetic on file-supplied offsets —
-     ifd0 = 0xFFFFFFFE wrapped ifd0+2 past the bound check and valOff could push
-     a pointer out of the TIFF block. Both bounds are 64-bit now (the 13.41 .fpt
-     lesson, same class).
-   - FIX: the 14.08 numeric-entity "wrap guard" checked the digit cap AFTER the
-     multiply, so 9 hex / 11 decimal digits could wrap into the accepted range
-     and emit a wrong code point (&#x100000FF; became U+10FF). The cap now breaks
-     BEFORE the next multiply in both bases.
-   - FIX: IFilter GetText answering S_OK with 0 chars forever spun the inner
-     loop (a broken filter hung the load until cancel). A barren-call counter
-     bounds it; the IFilterExtNativeSkip dead "svl" case and a stale comment
-     about 3-char extensions are gone.
-   - FIX: the EPUB chapter pick raced chapters against one shared bestSz pool —
-     a large cover.html (no Text/OEBPS/chapter marker) blocked a smaller chapter
-     from replacing it and the viewer opened the cover. Two tracks now: chapters
-     first, largest other only if no chapter matched.
-   - SIMP: IFilterExtractText dropped the g_bIFilterDisable / PersistentHandler
-     re-checks (its one caller answers both), the EPUB scan reuses the guard the
-     14.08 pass already added, and the whole audit ride the 15.00 hunks unchanged.
-
-   Build 15.00 (View > Encoding + Enter/Space content decode):
-   - NEW: View > Encoding — the recommended single-byte families (Windows 1250-1257,
-     DOS/OEM 437/850/852/866, KOI8-R, ISO-8859-1..15, CJK 932/936/949/950), every
-     code page installed on the machine (EnumSystemCodePages) and the four pages
-     Windows cannot convert: Mac Roman 10000 and EBCDIC 037/500/1047 (kCp037 is
-     byte-for-byte the built-in g_EbcdicTable; the variants swap it in place).
-   - NEW: Enter/Space content decode — Base64, Base64URL, Quoted-Printable, compact
-     hex and percent-encoding (alta) plus uuencode, xxencode, yEnc, PEM envelopes and
-     framed ASCII85 (media), detected on the bytes on screen, chained layer by layer
-     (B64 then QP then ...), wrapped back to the original bytes, and only then the
-     keys return to their 9.00 meaning. ONE new module, two files (4MoreDecode.h/.cpp);
-     the chain identifies documents by content fingerprint, so no load path can leave
-     a stale chain behind. A 67-case test suite ships with it.
-   - APP_VERSION 14.20 -> 15.03 (keep 4More.rc / manifest in sync by hand).
-
-   Build 14.20 (F3 raw vs Enter IFilter):
-   - F3 / ListerViewSelected: g_bLoadSkipIFilter — never IFilter or soft harvest.
-   - Enter/Space: still honour Disable IFilter preference.
-
-   Build 14.19 (paint paths):
-   - PaintGutter(HDC): reuse WM_PAINT DC (skip GetDC/ReleaseDC on expose).
-   - Lister NM_CUSTOMDRAW: use CDIS_SELECTED from uItemState (no GetItemState).
-
-   Build 14.18 (C2181 ListView macro else):
-   - ListerToggleSelect: brace if/else around ListView_SetItemState (macro has
-     inner if; bare else bound to the wrong if).
-
-   Build 14.17 (perceived speed):
-   - WM_CLOSE: ShowWindow hide first; no CoFree/Wait on prewarm at exit.
-   - First paint: PREVIEW_REST 32KB; gate uses DETECT_WINDOW_BYTES.
-   - Destroy joins 200->100 ms; IconPrewarmStop(0).
-
-   Build 14.16 (perf):
-   - IFilter: 8K GetText chunks, 256K initial buffer, no per-chunk ZeroMemory.
-   - IFilterExtNativeSkip: packed-extension fast path before string table.
-   - DocXmlHarvest: single MultiByteToWideChar (no size-query pass).
-
-   Build 14.15 (full-pass clean):
-   - DocXmlHarvest: no C++ lambdas (MSVC/ARM64-friendly static helpers).
-   - TaskDialog tier0 reuses s_pfnTdIndirect cache.
-   - 13.x–14.14 feature set re-checked; no lost P1/P2 entry points.
-
-   Build 14.14 (EPUB/FB2/HTML text + harvest fix):
-   - DocXmlHarvestText: all text outside tags (nested span OK); skip script/style;
-     block breaks; numeric entities; UTF-8 BOM.
-   - EPUB: open largest chapter-like .xhtml (skip nav/toc/cover), not first match.
-   - FB2/HTML/XHTML: harvest on load without IFilter.
-
-   Build 14.13 (13.00–14.12 regression pass):
-   - Verified 13.x core (Lister/ZIP/tabs/CSV/image/FIF/hash/compare/tray/themes)
-     and 14.x (history, marks, DocXml, TopMost, IFilter, TD, Ins select) present.
-   - FIX: empty if after CreateActCtx in TaskDialog context helper.
-
-   Build 14.12 (14.00–14.11 audit):
-   - IconPrewarmStop helper (WM_CLOSE / ListerReturn / restart).
-   - Exit: EmptyClipboard only if CF_HDROP present (keep user text).
-   - Features from 14.00–14.11 verified intact (IFilter, TD ESC, Ins select,
-     history, marks, TopMost, DocXml, copy listing).
-
-   Build 14.11 (TaskDialog ESC + Ins = select):
-   - AppMsgBox: TaskDialogIndirect first with TDF_ALLOW_DIALOG_CANCELLATION
-     so ESC/X closes like MessageBox; simple TaskDialog() only as fallback.
-   - Lister Ins: toggle ListView selection (Ctrl+Click style) + advance focus;
-     T still toggles the separate tag marker.
-
-   Build 14.10 (IFilter rewrite):
-   - FIX: IFILTER_INIT_INDEXING_ONLY was 64 (wrong); real flag is 0x4000.
-   - Prefer BindIFilterFromStream over LoadIFilter(path) (no shell open).
-   - Unified API resolve; removed dead IPersistFile GUID; leaner text cap 8M.
-   - CoFreeUnusedLibraries deferred (return/exit) — was on every extract.
-
-   Build 14.09 (real TaskDialog + 14.x audit):
-   - AppMsgBox: prefer TaskDialog() API (reliable); Indirect + private ctx fallback;
-     About reports last REAL dialog (not a probe that only checked GetProcAddress).
-   - Removed AppTdProbe false "direct"; dead per-file icon path cache.
-
-   Build 14.08 (Alt+F4 from Lister must not Open with):
-   - Root cause: F4 "Open with" (ShellExecuteEx) fired on Alt+F4 after ESC from
-     a preview (focus left on TextView / LVN_KEYDOWN without Alt guard).
-   - g_bAppExiting in WM_CLOSE; ListerOpOpenWith ignores Alt and shutdown;
-     SetFocus(ListView) on return; hide/disable LV before destroy.
-
-   Build 14.07 (Lister exit after preview: no Shell open; g_hIconPrewarm decl):
-   - g_hIconPrewarm declared with other globals (before WndProc) — C2065 fix.
-   - LvIconIndex: removed real-path SHGetFileInfo (loaded assoc apps on paint).
-   - ListerReturnFromFile: ReleaseViewContent + CoFreeUnusedLibraries + cancel prewarm.
-
-   Build 14.06 (Lister exit: no associated-app launch; real TaskDialog; prewarm join):
-   - WM_CLOSE: cancel icon prewarm + join handle (was holding CRT exit on SHGetFileInfo);
-     EmptyClipboard; CoFreeUnusedLibraries (IFilter out-of-proc hosts).
-   - IFilter: CoFreeUnusedLibraries after filter release.
-   - AppMsgBox: hInstance=NULL, always main instruction, no TDF_SIZE_TO_CONTENT
-     (failed call looked like MessageBox while About probe said direct).
-
-   Build 14.05 (IFilter off by default; no Shell on exit; faster close; TD probe):
-   - Disable IFilter defaults ON (INI IFilterDisable=1) — filters were launching
-     the associated app around exit via IPersistFile/LoadIFilter hosts.
-   - IFilter: IPersistStream only (IPersistFile::Load removed).
-   - Exit: worker joins 200 ms max; window already hidden on WM_CLOSE.
-   - TaskDialog: AppTdProbe at startup + About; reports capability not n/a.
-
-   Build 14.04 (audit 14.00–14.03e + TaskDialog process-default harden):
-   - TaskDialog: bootstrap tries RT_MANIFEST 1 then 401 then %%TEMP%%, handles
-     PROCESS_DEFAULT_ALREADY_SET; still no early LoadLibrary of comctl32.
-   - IFilter: IFILTER_INIT_* guards if filter.h absent.
-   - Close: WM_CLOSE still hides first (14.03e).
-
-   Build 14.03e (perceived close speed):
-   - WM_CLOSE hides the main window immediately, cancels workers, then
-     DestroyWindow — joins and SaveSettings run with no visible frozen UI.
-
-   Build 14.03d (IFilter no Shell launch + faster exit):
-   - IFilter prefers IPersistStream + IFILTER_INIT_INDEXING_ONLY (avoids
-     filters that ShellExecute the document / Open-with on IPersistFile::Load).
-   - GetText loop honours g_bLoadCancel; WM_DESTROY waits 3s not 10s on load.
-   - Lister Open-with: only if Lister visible; no SEE_MASK_FLAG_DDEWAIT.
-
-   Build 14.03c (dynamic IFilter format discovery):
-   - IFilter extensions come from HKCR\.ext\PersistentHandler (process cache);
-     no hardcoded PDF/DOC list. Native text/image/archive exts still skipped.
-   - Disable IFilter still short-circuits everything.
-
-   Build 14.03b (IFilter preview + ESC/Lister selection):
-   - NEW: Options > Disable IFilter (INI IFilterDisable=0 default).
-   - FIX: CoInitializeEx on the IFilter worker path (PDF was HEX: COM never inited).
-   - FIX: Lister Enter on .docx/.dotx/.pdf prefers IFilter text (LoadFile + skip ZIP);
-     pure .zip/.7z still EnterZipMode. Fallback to ZIP/Office list if filter fails.
-   - FIX: ESC order — ZipReturn before ListerReturn (document.xml leaf no longer
-     steals selection; back lands on the .docx in the Lister).
-   - FIX: LvSyncSel clears multi-select then focuses one row (no gray leftover).
-   - ADD: .dotx/.dotm/.docm and friends in IFilter extension list.
-
-   Build 14.03a (audit 14.00–14.03: fix/cleanup/perf):
-   - FIX: g_bDocText was both preference and view state — toggling to raw XML
-     disabled harvest on the next document. Split: harvest always on doc members;
-     g_bDocText only selects text vs XML display.
-   - FIX: IFilter only when DetectDefaultView returns VIEW_HEX (avoid slow
-     filter on already-readable text; silent still).
-   - FIX/PERF: Lister InfoTip opens the file ONCE (magic + EXIF share the head);
-     WIC size probe only for image-like extensions/magic.
-   - SIMP: drop dead IFilter typedefs / unused APP_STAT_CHUNK_LOOSE.
-   - PERF: ZipFindMemberEndsWith stops early; EXIF strings via CP_ACP.
-   - Version identity: APP_VERSION stays 14.03 (audit release).
-
-   Build 14.03 (P2.8 IFilter text + P2.11 Lister image InfoTip/EXIF):
-   - NEW P2.8: IFilter bridge via query.dll LoadIFilter (dynamic). PDF/DOC/MSG/…
-     become searchable text when a filter is registered; silent no-op otherwise.
-   - NEW P2.11: Lister LVN_GETINFOTIP — type, size, image dims (WIC), JPEG EXIF
-     (camera/date/orientation from APP1) without full decode.
-   - Version identity: APP_VERSION / rc / manifest / README -> 14.03.
-
-   Build 14.02 (P1.1–P1.6 + TaskDialog bootstrap fix):
-   - FIX: AppTdBootstrapProcessV6 no longer LoadLibraryW("comctl32") before the
-     process-default activation context (mapped 5.82 → every AppMsgBox fell to MessageBoxW).
-   - NEW P1.5: View/Options > Always on Top (g_bTopMost, INI TopMost).
-   - NEW P1.1: Find / Find Bytes / Go To history (16 each; INI FindHistory/BytesHistory/GotoHistory).
-   - NEW P1.2: Alt+Shift+0..9 set mark, Alt+0..9 jump; Edit > Manage Bookmarks...
-   - NEW P1.6: Lister context Copy listing / Copy tagged listing (TSV clipboard).
-   - NEW P1.3: DocXmlHarvestText for document.xml / content.xml / xhtml members → readable text.
-   - Version identity: APP_VERSION / rc / manifest / README -> 14.02.
-
-   Build 14.01 (Lister F-keys actually fire — loop pre-translate + Ctrl+R refresh):
-   - FIX: F2/F4/F5–F8/Del never reached the ListView: the accelerator table
-     ate them (F2=Bookmark, F5=Refresh, F6–F8=CSV sort/filter/clear) and
-     WM_COMMAND ran the OLD actions. Same pattern as the 9.15 F3 fix: the
-     main loop pre-translates Lister/ZIP file-op keys BEFORE
-     TranslateAccelerator. Ctrl+C/X/V in Lister also bypass ID_COPY.
-   - CHG: Refresh is Ctrl+R (menu + accelerator); F5 is Copy to… in Lister.
-   - Version identity: APP_VERSION / rc / manifest / README -> 14.01.
-
-   Build 14.00 (Lister: multi-select, Explorer clipboard, file ops, Extract to):
-   - UI: ListView loses LVS_SINGLESEL (Ctrl/Shift multi-select like Explorer);
-     LVS_EX_GRIDLINES + Explorer theme for a cleaner look; custom-draw zebra
-     softens alternating rows in light/dark themes.
-   - Sel: Ins tags every selected row (or the focused row) and advances; ops
-     act on the ListView selection (fallback: focused row).
-   - Clipboard: Ctrl+C / Ctrl+X / Ctrl+V = CF_HDROP + Preferred DropEffect
-     (copy/cut/paste files like Explorer via SHFileOperation).
-   - Context menu (Lister): F2 Rename, F4 Open with, F5 Copy to..., F6 Move
-     to..., F7 New folder..., Del/F8 Delete; keep Open / View / mask / tags.
-   - Archive list: F9 Extract to... (folder browse + extract selected members
-     of ZIP/TAR/GZ to disk).
-   - Keys in Lister: F2/F4/F5/F6/F7/F8/Del as above; * still refreshes; sort
-     stays on the context menu (no longer bound to F6-F8).
-   - Version identity: APP_VERSION / rc / manifest / README -> 14.00.
-
-   Build 13.61 (strip TaskDialog DebugView noise):
-   - DEAD: AppTdTrace / OutputDebugStringW / s_hrTdLast / <stdarg.h> — field
-     diagnosis stays on Help > About ("TaskDialog: direct / ctx 401 / …").
-   - Version identity: APP_VERSION / rc / manifest / README -> 13.61.
-
-   Build 13.60 (13.x stability close-out: unify 1:1 encodings, WS7 SIMD, TD bootstrap kept):
-   - UNIFY: ViewIsByte1to1(EBCDIC|WS7) collapses the duplicated 1-byte=1-char branches in
-     WfCharsOfBytes / WfBytesOfChars / WfChunkEnd (same semantics; one place to extend).
-   - PERF (ARM64): Ws7Decode processes 32 bytes per iteration on NEON (two 16-byte vectors),
-     matching the CRLF-counter stride; x86/x64 keep the 16-byte SSE2 path (unpack width).
-   - SIMP: AppTdBootstrapProcessV6 reuses AppTdEnsureTempContext for the %TEMP% tier instead
-     of a second open-coded CreateFile/WriteFile/CreateActCtx sequence.
-   - DOC: ViewIsEncoding intentionally includes VIEW_HEX (legacy range <= UTF32BE); ViewIsAny
-     adds IMAGE. No functional change.
-   - Version identity: APP_VERSION / rc / manifest / README -> 13.60.
-   - 13.59 TaskDialog bootstrap (process-default BEFORE InitCommonControlsEx) stands.
-
-   Build 13.59 (TaskDialog: process-default bootstrap BEFORE InitCommonControlsEx):
-   - FIX (root cause of residual MessageBox fallbacks): InitCommonControlsEx in
-     wWinMain could map comctl32 5.82 into the process BEFORE any private
-     activation context ran. On several Windows builds LoadLibraryW("comctl32.dll")
-     inside a later private context then returned the ALREADY-MAPPED 5.82 module
-     (no TaskDialogIndirect export), so tiers 1-2 still fell through to
-     MessageBoxW even after the 13.58 Activate→LoadLibrary order fix. The new
-     AppTdBootstrapProcessV6() runs at the top of wWinMain, BEFORE the first
-     InitCommonControlsEx: if the process-default comctl32 lacks
-     TaskDialogIndirect it creates an activation context (exe RT_MANIFEST id
-     401, else %TEMP% manifest) with ACTCTX_FLAG_SET_PROCESS_DEFAULT and
-     ActivateActCtx once for process lifetime. From then on every LoadLibrary /
-     InitCommonControlsEx / TaskDialogIndirect sees Common-Controls 6.
-   - The per-call ladder (direct / ctx 401 / ctx temp / MessageBoxW) stays as a
-     safety net for late failures and for partial merges that skip the bootstrap.
-   - Version identity: APP_VERSION / rc / manifest / README -> 13.59.
-
-   Build 13.58 (the TaskDialog ladder actually works now — activation-order
-   fix; the 13.56 audit findings stand unchanged):
-   - FIX (the private tiers could never fire): tiers 1-2 resolved comctl32
-     BEFORE activating their private activation context. LoadLibraryW is
-     activation-context sensitive, so the resolve always landed on the 5.82
-     module the process had already mapped — which has no TaskDialogIndirect
-     at all — and every build whose effective manifest lacks the
-     Common-Controls 6 dependency (MSVC default /MANIFEST, NO_RC_MANIFEST
-     without the Manifest Tool input) kept the MessageBoxW fallback the
-     ladder was built to remove. Activate → LoadLibraryW → GetProcAddress →
-     call → deactivate is one function now (AppTdShowInContext); resolution
-     runs INSIDE the active context, exactly where the 13.55 comment claimed
-     it ran.
-   - FIX (resolution robustness): TaskDialogIndirect is exported by name
-     only since comctl32 6.10 (Win7+); Vista's 6.0 SxS shipped the pair by
-     ordinal only (TaskDialog 344, TaskDialogIndirect 345). The resolver
-     tries the name first and falls back to ordinal 345.
-   - NEW (tier 2 = %TEMP% manifest): the third tier no longer needs a
-     comctl32 module handle — without a v6 context only 5.82 is mappable,
-     and 5.82 carries no manifest resource, so the 13.57 tier could never
-     create the very context it was supposed to provide. AppMsgBox now
-     writes the Common-Controls 6 dependency to
-     %TEMP%\4More_TaskDialog.manifest and builds the context from that
-     file: it rescues partial merges (only 4More.cpp integrated, no .rc /
-     resource.h) and every /MANIFEST-flavoured build.
-   - NEW (unmistakable look): a text with no blank line produced dialogs
-     with NO main instruction — a one-line "Pattern not found." over an OK
-     button looks exactly like the old MessageBox. Short single-paragraph
-     texts become the instruction themselves (the Windows 11 short-dialog
-     look); longer ones show the dialog title as the instruction. Every
-     dialog this file serves now has the bold line and the footer.
-   - DOC (reading the field reports): the 13.56/13.57 captures ("sigue
-     mostrando un MessageBox") show the OLD 6.26 dialog's signature — bold
-     first line, NO footer. Any dialog served by the 13.54+ file carries
-     the "4More 13.5x" footer, and Help > About names the tier that served
-     the last dialog (direct / ctx 401 / ctx temp / MSGBOX!): a footer-less
-     capture proves the running exe predates the 13.54 integration.
-   - FIX: the TDF_POSITION_RELATIVE_TO_WINDOW fallback constant was 0x1000
-     — that is TDF_CAN_BE_MINIMIZED (the real value is 0x0200). It only
-     mattered when the SDK headers lack the task dialog block, but wrong
-     is wrong.
-   - Version identity: APP_VERSION / rc / manifest / README -> 13.58.
-
-   Build 13.56 (post-13.55 deep audit of the whole 13.5x diff — stability
-   close-out confirmed; this build is unification + dead stores only):
-   - AUDIT: every 13.54/13.55 change was re-verified end to end against the
-     shipped tree — the TaskDialog private activation context (RT_MANIFEST
-     id 401) and its once-guards, the CSV zebra null-band fix, the WS7 INI
-     save/restore/parser chain, the image-fail hex flip on the worker, the
-     export BOM strip, the video alpha force-opaque, the ZIP handle
-     lifecycle (UI is the only closer; the done-post ordering is safe), the
-     Find-in-Files grow-only decode buffer (single worker, single call
-     site), the SSE2/NEON twins of Ws7Decode and the WS7 CRLF counter
-     (SIMD identity checked against the scalar twins; the x86 gate takes
-     SSE2 by baseline, x64 and ARM64 by architecture), the WS7 walkers and
-     the detection heuristic (9/9). No functional bug was found. 4MoreZip.cpp
-     additionally passed a strict compiler run (-Wall -Wextra -Wshadow
-     -Wunused-but-set-variable -Wlogical-op -Wduplicated-cond
-     -Wnull-dereference) with zero diagnostics.
-   - UNIFY: the five open-coded "which views ride this path?" range tests
-     (worker forced-view gate, INI restore + position parser + save,
-     SetView's guard) are ONE predicate pair now (ViewIsEncoding /
-     ViewIsAny, beside the view enum). This was the 13.54 bug class: a new
-     encoding had to be remembered by four independent comparisons and the
-     position parser was missed. The ULONGLONG overload keeps the
-     pre-cast range semantics for a hand-edited INI entry.
-   - DEAD: three write-only stores in the Find Bytes pattern encode — the
-     UTF-32 / UTF-16 / WS7 text branches set cb = cbPat + 1 only for the
-     shared tail to convert it straight back into the same cbPat. Each
-     branch answers cbPat directly now and cb lives only in the ANSI / UTF-8
-     branch that actually needs it.
-   - PERF: no new hot loop was found — every measured path already carries
-     its SSE2 / NEON twin (decode, CRLF counts, line index, tab scan,
-     export finds, binary probe), the bookmark walks are bounded by their
-     requested line, and the once-per-load detection walks stay scalar on
-     purpose (SIMD there would save microseconds of a tens-of-ms load).
-     The three-architectures gates were re-audited: SSE2 on x86 by CPU
-     baseline, SSE2 on x64, NEON on ARM64, ACLE CRC32 on GCC builds.
-   - Version identity: APP_VERSION / rc / manifest / README -> 13.56.
-
-   Build 13.55 (stability close-out of the 13.5x line):
-   - FIX (TaskDialog never appeared): on any build whose final exe manifest
-     lacks the Common-Controls 6 dependency (MSVC default /MANIFEST, or
-     NO_RC_MANIFEST without the Manifest Tool input) TaskDialogIndirect fails
-     with E_NOTIMPL and every dialog silently degraded to a plain MessageBox
-     — the 13.54 field report ("veo un MessageBox normal en Windows 11").
-     The .rc now embeds the same 4More.manifest a second time under the
-     inert RT_MANIFEST id 401 (the loader only reads id 1) and AppMsgBox
-     activates it as a PRIVATE activation context around every call, so the
-     TaskDialog works under every build configuration; closing it with X/Esc
-     no longer re-shows the same text as a second classic dialog either.
-   - FIX (crash): the CSV zebra paint wrote through the null pBand on every
-     odd table row (TV_PaintDecoRuns passes nullptr since 13.53) — an access
-     violation inside WM_PAINT of any CSV file.
-   - FIX: a WS/VDE file no longer loses its encoding across sessions — the
-     13.54 INI fix covered save and apply but not the PosLookup parser
-     (iView 9 was still rejected there).
-   - FIX: a failed image/video decode (no codec, SEH fault) delivered an
-     EMPTY page while the status bar said "(shown as hex)" — the flip to
-     VIEW_HEX now runs the hex page build on the worker too.
-   - FIX: whole-file export of a BOM'd UTF-8 file emitted TWO BOMs (the page
-     view strips the BOM, the walk decoded it as U+FEFF).
-   - FIX: video thumbnails via Media Foundation read RGB32's UNDEFINED 4th
-     byte as alpha — a decoder leaving 0 there flattened the frame to one
-     solid background block; the frame is forced opaque now.
-   - FIX (ZIP): WM_DESTROY could close a thread handle the worker was
-     closing concurrently (recycled handle -> spurious WAIT_OBJECT_0 ->
-     double free of the extract job); the UI is the only closer now, and the
-     nested-archive view no longer pins the member bytes with a stale cbFile.
-   - FIX: ReadWholeFile ignored a failed rewind (shifted gz/tar probe), the
-     Vista path of the title-ordinal scan died on the Win7-only LARGE_FETCH
-     flag (plain-call retry added), and Find in Files' 258-char root folder
-     silently truncated the "\\*" pattern.
-   - UNIFY/DEAD: one Ws7Decode spelling for the page build and the whole-file
-     walk; WfChunkEnd answers 1:1 for WS7 like EBCDIC; removed the
-     unreachable / write-only leftovers the audit found (cch < 0 after
-     MultiByteToWideChar, POLYTEXTW rcl stores, UNREFERENCED_PARAMETER, the
-     cchNew > nTail dead term, dead pre-zeroed locals in ExportThreadProc).
-   - PERF: the WS7 decode and the WS7 CRLF-expansion pass have SSE2 / NEON
-     twins now (the decode is also shared, the counter is one AND per vector
-     on top of the ANSI identity — verified against the scalar twins); WS7
-     chunk cuts skip the 64 KB line-break probe; IsBinaryData hoists its
-     thresholds (no 64-bit multiply per control byte on x86); Find in Files
-     decodes every file into one grow-only run buffer; the icon caches evict
-     round-robin instead of silently stopping when full.
-   - Version identity: APP_VERSION / rc / manifest / README -> 13.55.
-
-   Build 13.54 (WS/VDE view + CLI audit + TaskDialog fixes):
-   - NEW: View > Encoding > WS/VDE (7-bit, strip bit 8) — VIEW_WS7, the
-     WordStar 7.0 / VDE encoding as a first-class view. The format spec
-     defines the files as "7-bit ASCII" where the 8th bit carries formatting
-     information (flag on the last letter of formatted words, pre-5.0
-     microjustification; 0x8D soft CR; 0xAD soft hyphen), so the whole
-     decode is the spec's own recipe, "masking off the 8th bit" (AND 0x7F).
-     Menu item next to EBCDIC; CLI /ws7 and /wsvde; autodetection with
-     bSure=true (word-final flag letters + 8D 0A pairs; 9/9 on the synthetic
-     test: WordStar and VDE in, CP1252 French/German, UTF-8, Greek CP437,
-     pure ASCII and the all-é-at-word-end edge case out). Wired end to end
-     like any other encoding: page build, whole-file find / export chunk
-     decode, WfCharsOfBytes / WfBytesOfChars (char<->offset map, hit
-     selection), Find Bytes pattern encode, bookmarks (OffsetOfLine /
-     LineAtOffset walk the DECODED breaks: a raw 8A is an LF the ANSI counter
-     never saw), the CRLF pass on the decoded meaning
-     (CountCRLFExpansionWs7), per-file positions in the INI (save + restore —
-     both <= VIEW_UTF32BE range filters excluded the new view) and the
-     worker's forced-view gate (/ws7 would have been silently ignored).
-   - CLI: /image existed since 13.00 but was missing from Help > Command
-     line — documented now, and 14 switches joined for features that already
-     existed: /bytes:HEX (Find Bytes pattern), /wrapw:N, /hexcols:N (8/16/32),
-     /hl /nohl, /greenbar /nogreenbar, /ruler /noruler, /watch /nowatch,
-     /header /noheader. Help > Command line and the README rewritten with
-     all of them plus the 4More /ws7 LETTER.TXT example.
-   - FIX (AppMsgBox / TaskDialog): MB_DEFBUTTON2..4 were ignored on the
-     TaskDialog path (plain MessageBoxW honoured them) — every TD dialog
-     defaulted to its FIRST button; they now map onto the buttons the combo
-     actually shows (a request past the last button clamps to it). Combos
-     with no TaskDialog representation (MB_ABORTRETRYIGNORE and unknowns)
-     fall back to the real MessageBoxW instead of the wrong OK-only dialog
-     the old default branch drew. The dialog now carries a discreet
-     "4More 13.54" footer and centres over its parent
-     (TDF_POSITION_RELATIVE_TO_WINDOW). The MessageBoxW fallback for systems
-     without comctl32 6 is untouched.
-   - Version identity: APP_VERSION / rc / manifest / README -> 13.54.
-
-   Build 13.53 (verification audit: every function read end to end):
-   - AUDIT: 4More.cpp (33,798 lines) and 4MoreZip.cpp (848) read function
-     by function, plus the headers, the miniz wrapper and the resource
-     scripts; the strict-warning pass (-Wshadow -Wlogical-op
-     -Wduplicated-cond -Wduplicated-branches -Wnull-dereference
-     -Wdouble-promotion -Wformat=2 -Wcast-align -Wstrict-overflow=2 over
-     both architectures) reports only style (casts that are useful on the
-     32-bit build, intentional Wf* parameter shadowing). NO functional bug
-     was found: the 13.41-13.52 audit history had already covered every
-     path (ownership, SEH jackets, generation gates, torn-read rules,
-     caps, UTF-8/DBCS boundary walks, zip-nesting lifetimes).
-   - DEAD: TV_PaintDecoRuns reserved a local "bBand" for TvDecoLineColor's
-     band answer and never read it (the band is painted by
-     TV_PaintChunkText, which asks for the answer itself) — a write-only
-     variable no compiler flags, because its ADDRESS is taken. The out
-     parameter of TvDecoLineColor is now optional (nullptr = colour only)
-     and the dead local is gone.
-   - DOC: miniz_config.h claimed a "Visual C on Windows x86/x64" target
-     while the project also builds ARM64 (little-endian like the others;
-     the memcpy-unaligned choice is the safe one there too) — the comment
-     now names all three.
-   - Version identity: APP_VERSION / rc / manifest / README -> 13.53.
-
-   Build 13.52 (audit: image/video pipeline + recent builds — 2 fixes, 3 perf, dead params):
-   - FIX: one press of '+'/'-' zoomed TWICE. The main loop's TranslateMessage
-     delivers BOTH the WM_KEYDOWN (VK_ADD / VK_OEM_PLUS / VK_OEM_MINUS /
-     VK_SUBTRACT) and its translated WM_CHAR, and both the keydown and the
-     char branch zoomed — a single press stepped 1.10 x 1.10 = 1.21x. The
-     zoom now lives ONLY in the WM_CHAR branch (which keeps its original
-     purpose: layouts that do not produce VK_ADD / VK_OEM_PLUS for the plus
-     key; auto-repeat keeps working — every repeated WM_KEYDOWN re-translates
-     its char). The char branch also gained the missing ImageMarkInteractive,
-     so a char-path zoom paints COLORONCOLOR while held and settles HALFTONE.
-     All architecture-neutral; VK_MULTIPLY (100%) stays on WM_KEYDOWN (the
-     '*' char belongs to the Lister).
-   - FIX: a video that MF could not decode but the shell factory COULD
-     (explorer-previewed codecs) showed the thumbnail fine — and flashed
-     "No video codec for this format (shown as hex)" under it: VideoThumbDib
-     set *pbNoCodec unconditionally on the fall-through. It is now set only
-     when both layers failed, so the note appears exactly when the viewer
-     really landed in hex.
-   - PERF: the folder-ordinal scan (13.48's title "(3 / 5000 files)") walked
-     the folder on EVERY load — a Space-walk through a large photo folder
-     paid a full FindFirstFileEx pass per hop. The walk now caches the last
-     folder's file names, validated by the directory's write time: the next
-     hop in the same folder is one linear name compare, no OS enumeration.
-     Loads are strictly serial (one job at a time; the synchronous fallback
-     replaces the worker), so the static cache needs no lock. Folders above
-     20000 entries are not cached (bounded memory) and answer directly.
-   - PERF: mfplat / mfreadwrite load ONCE for the process and MFStartup
-     runs once (the per-video LoadLibrary x2 + MFStartup/MFShutdown pair
-     added 10-40 ms to every video flip). MFShutdown is deliberately not
-     called at exit — process teardown releases everything, exactly like
-     Explorer, which keeps MF started for its life.
-   - PERF: one magic sniff per image load — ImageDecodeAny writes the label
-     and ImageOpenConverter re-wrote the SAME guess before the decoder's
-     GUID refined it; the redundant pass is gone.
-   - DEAD: the ppBits out-parameters of ImageDecodeAny / ImageDecodeDib /
-     VideoThumbMf / VideoThumbDib — all three callers allocated a pixel
-     pointer nobody ever read (a 13.49 leftover: "the DIB section owns its
-     pixels", but the out-params survived). The flatten now gets the pixels
-     from the DIB itself (GetObject / DIBSECTION) and the signatures lose a
-     parameter each.
-   - VERSIONS: manifest was still 13.44.0.0 (rc was ahead) -> 13.52.0.0;
-     APP_VERSION / rc / README -> 13.52.
-
-   Build 13.51 (fix: the real "holding Space through images dings" — busy guard order):
-   - FIX (the one the field kept hitting after 13.50): ViewSiblingFile judged
-     the IDENTITY of the file on screen (clipboard/stdin check → MessageBeep)
-     BEFORE the busy guard. During the flight of a load, BeginLoadJob's
-     ResetViewer has already cleared g_szCurrentFile — the job carries the
-     path and ApplyLoadResult restores it on landing — so every
-     auto-repeated Space/Backspace that arrived inside the flight saw an
-     EMPTY current file and beeped on the clipboard/stdin branch, never
-     reaching the silent "Busy" flash. A text/CSV load is 1-10 ms (the
-     ~33 ms repeat almost never falls inside it — "text does not do it"),
-     an image load is 50-500 ms (2-15 dings per file). The busy guard is now
-     the FIRST check: during any in-flight load the key just flashes "Busy"
-     — no sound, and the walk resumes on the next repeat.
-   - Version identity: APP_VERSION / rc / README -> 13.51.
-
-   Build 13.50 (fix: holding Space through a folder of images dinged):
-   - FIX: the sibling walk (Space / Backspace through a folder) could open
-     a MODAL error box — a file that failed to open (locked by another
-     process, a cloud placeholder, a read error) raised AppMsgBox, and the
-     held-key auto-repeat that drives the walk dismissed it on the very
-     next repeat: the box appeared and closed itself between two repaints,
-     leaving only the system "ding". Field report: "holding Space while
-     browsing images of a folder makes a sound from time to time". A
-     sibling-walk load now reports on the STATUS BAR (StatusFlash) and the
-     walk continues past the failed file; deliberate loads (menu, drop,
-     CLI) keep the modal box. The nav flag is a one-shot consumed at
-     LoadFile's single entry — the archive auto-enter and the too-long-path
-     return forget it, same as the 9.08 g_bZipEnterBackwards pattern — and
-     rides the job (LoadJob::bNav -> StartAsyncLoad).
-   - FIX: ViewSiblingFile's busy guard missed g_pZipJob — an auto-repeating
-     Space during a member extraction slipped through to LoadFile's modal
-     "Still loading or extracting…", which the repeat key itself dismissed
-     with the same invisible ding. The guard now matches LoadFile's own
-     (g_pJob || g_pZipJob || byte search) and flashes "Busy" instead.
-   - Version identity: APP_VERSION / rc / README -> 13.50.
-
-   Build 13.49 (audit: image/video pipeline unified, flatten off the UI thread):
-   - SIMP: ImageDecodeAny is the ONE decode entry — video-or-image decision,
-     WIC / MF / shell decode, alpha flatten. The load worker, View > Image
-     and the theme re-flatten all share it; the worker and ImageApply used
-     to carry hand-maintained twin blocks and ImageLoadFromMemory is gone.
-   - FIX: ImageReflatten (theme change) ran the WIC-only re-decode on
-     whatever was on screen — an alpha-carrying shell video thumbnail came
-     back BLANK, with the video flag and duration lost. The re-flatten now
-     re-decodes through the same video pipeline and keeps zoom/pan either way.
-   - PERF: the alpha flatten (a full pixel pass, up to 256 MB at the 64 Mpx
-     cap, SSE2/NEON fast paths) ran on the UI thread inside the adopt; it
-     now runs where the pixels are produced — on the load WORKER — so the
-     UI thread only blits the ready DIB. bAlpha rides the job
-     (LoadJob::bImgAlpha) and the adopt signature; pImgBits and the pBits
-     parameters died in the process (the DIB section owns its pixels).
-   - AUDIT: swept the image/video viewer end to end (WIC open/convert,
-     MF SourceReader lifetime, shell thumbnail fallback, GetDIBits copy,
-     fit-to-window 13.47, zoom/pan handlers, COM balance on the worker,
-     DetectDefaultView gates) — no further defects. Dead-code sweep over
-     625 file-scope statics: no dead function and no write-only global
-     survived (pImgBits was the one, removed above).
-   - PERF note: x86 keeps -msse2 (the SSE2 vector paths compile on all
-     three targets; ARM64 uses the NEON twins). This sandbox has no
-     aarch64 cross-toolchain, so the ARM64 binary could not be produced here.
-   - Version identity: APP_VERSION / rc / README -> 13.49.
-
-   Build 13.48 (title ordinal everywhere: drop, session restore, tabs):
-   - FIX: the "(3 / 186 files)" ordinal only appeared for files opened from
-     the Lister. Drop, open dialog, recent, CLI and session restore bypass
-     the list — the title showed no count for exactly the files the user
-     drags in. The load WORKER now scans the file's folder (one
-     FindFirstFileEx pass, basic info + large fetch, overlapping the file
-     read) and the title shows the file's position among the folder's
-     FILES, name order — for text, hex, CSV, image and video alike. Stdin,
-     clipboard and synthetic ZIP-member paths are rejected (no folder to
-     scan); page jobs (qwBase) skip the re-scan.
-   - FIX (tabs): the ordinal was not part of the tab state — switching tabs
-     dropped it or showed the previous tab's number. TabDoc now carries
-     iDocOrd/cDocOrd; TabSaveLive/TabRestoreLive move them with the doc.
-   - SEMANTICS: the ordinal counts FILES only, everywhere (folders and the
-     ".." row never count — the ZIP member branch now walks the member table
-     skipping dir entries too), so the number matches the footer's "N files"
-     and is IDENTICAL whether the file came from the Lister, a drop or a
-     session restore. Lister-origin opens still override the scan with the
-     exact table answer (the list's mask and group -> size/date -> name
-     order), because the Lister's display order is not name order.
-   - Version identity: APP_VERSION / rc / README -> 13.48.
-
-   Build 13.47 (title ordinal + fit-to-window enlarges; viewer audit):
-   - NEW: the title bar carries the viewed file's position in the list it
-     was opened from — "(3 / 186 files)". Opened from the Lister: the row
-     ordinal is snapped at open time (ResetViewer clears it; the Space/Bksp
-     sibling walk refreshes it per hop — the Lister table stays live while
-     the file is viewed, so the number always matches the folder view).
-     ZIP member: the member's LIVE position in its archive (g_iZipSel over
-     ZipCount — the full table, not the capped list view), so sibling walks
-     stay exact. Clipboard / STDIN / plain dialog opens show no ordinal:
-     there is no list to count. Every title write now goes through
-     UpdateTitleForDoc — the load-done, clipboard-adopt and ResetViewer
-     call sites wrote their own formats and would have missed the ordinal.
-   - NEW: Fit to Window now ENLARGES too — the largest size that keeps the
-     aspect ratio, capped at 16x (fitting a 16x16 icon onto a 4K desktop
-     would ask ~250x of pure blur; the manual zoom ceiling stays 32x). It
-     is the default view: every image/video open runs ImagePresent ->
-     ImageFitToWindow, so small pictures and video thumbnails now fill the
-     window instead of hovering at 100%.
-   - PERF: the Explorer shell thumbnail ask drops from 4096x4096 (16.7 Mpx
-     decode + scale per video) to 3840x2160 — still every real desktop,
-     half the pixels and memory.
-   - AUDIT: swept the image/video viewer end to end. Confirmed clean: no
-     leaks in the WIC open chain (outs released unconditionally; a failed
-     CopyPixels deletes the DIB), the worker balances CoInitializeEx even
-     on S_FALSE, MFStartup/MFShutdown pair up, PropVariantClear runs
-     whatever the duration's variant type is, the shell HBITMAP is deleted
-     on every path, alpha flattening runs once per decode on the exact
-     pixel count. Simplified: ImageBindSrcDc's twin rebind branches
-     collapsed (ImageFreeDib always nulls the old handle first, so both
-     branches did the same thing).
-   - Version identity: APP_VERSION / rc / README -> 13.47.
-
-   Build 13.46 (video thumbnails — the image pipeline, one frame deep):
-   - NEW: recognised video containers (MP4/MOV/MKV/WebM/AVI/WMV/FLV/MPG/3GP,
-     by magic AND extension) open as a first-frame THUMBNAIL in Image view.
-     Layer 1: Media Foundation SourceReader — mfplat/mfreadwrite load
-     dynamically (Vista-safe), decodes the in-memory buffer (stdin / zip
-     members work) and hands out the native first frame as RGB32 plus the
-     presentation duration. Layer 2: the Explorer thumbnail factory
-     (IShellItemImageFactory::GetImage — the exact call behind Explorer's
-     previews) when MF is absent or cannot decode; it needs a real file path.
-     Both layers failing is the usual hex fallback, now with a status note
-     that says "video".
-   - STATUS: video entries show "MP4 | 1920 x 1080 | 32 bpp | 1:23 | 75%" —
-     the duration sits BEFORE the zoom level (frames are not reliably
-     queryable without a full decode pass; duration is, so that is the pick).
-   - SIMP: ImageGuessFormat's ftyp block now maps every brand to its label in
-     one table (HEIF/AVIF/MP4/MOV/3GP); video magic (EBML, ASF, FLV, MPEG-PS,
-     RIFF/AVI ) joins the same sniffer.
-   - Notes: WMA/ASF audio classifies as WMV and falls back to hex with the
-     note (no video stream); MF's RGB32 conversion handles YUV decoders;
-     kImgMaxPixels (64 Mpx) caps both layers.
-   - FIX (MSVC): the Microsoft SDK gates mfreadwrite.h — IMFSourceReader and
-     the MF_SOURCE_READER_* constants — behind _WIN32_WINNT >= 0x0601 (the
-     Source Reader is a Windows 7 API) while the project baseline is Vista;
-     4More.cpp raises the gate for its own translation unit before windows.h
-     loads. No new static imports (mfplat/mfreadwrite stay runtime-loaded),
-     so Vista still boots and videos fall back to hex there. Link: mfuuid.lib
-     (GUID data only) added to the .vcxproj.
-   - Version identity: APP_VERSION / rc / README -> 13.46.
-
-   Build 13.45 (image classification fix: WebP/HEIF/AVIF + probe removal):
-   - FIX: WebP (and HEIF) never opened as images on ANY machine: the two
-     container GUIDs of the optional-codec probe were corrupted by hand
-     (WebP kept only the E094 prefix of {E094B0E2-67F2-45B3-B0EA-115337CA7CF3};
-     HEIF's last two data4 bytes were 77/3E instead of 76/3F), so the probe
-     failed everywhere and a valid .webp fell through to hex even where
-     Explorer showed a preview.
-   - SIMP: the GUID probe is GONE (ImageProbeOptionalCodecs / ImageHaveCodec
-     / IMG_CODEC_* removed). Classification is content-based now: any magic
-     the sniff recognises is an image candidate and the worker's
-     CreateDecoderFromStream — the same content-sniffing call Explorer makes
-     — is the decider. One less COM probe pass at first load. AVIF
-     (ftyp avif/avis) gains a label; .webp/.heic/.heif/.hif/.avif join the
-     extension candidate list.
-   - FIX: a machine WITHOUT the codec for a classified image no longer lands
-     in hex silently: the open HRESULT travels out (ImageOpenConverter ->
-     ImageDecodeDib -> ImageLoadFromMemory/ImageApply -> LoadJob::bImgNoCodec)
-     and the status bar says "No image codec for this format (shown as hex)."
-     — the load path flashes it after the flow's UpdateStatusBar calls, and
-     View > Image does the same right after its hex fallback.
-   - The corrected GUID constants survive only to label the container a
-     decoder reports (ImageFormatFromGuid) — values copied from wincodec.h.
-   - Version identity: APP_VERSION / rc / README -> 13.45.
-
-   Build 13.44 (fourth sweep: icon unification + write-only cleanup):
-   - ICON: one icon resource — IDI_SMALL/"small.ico" removed (the old
-     design); every load (class big/small, About, tray) uses IDI_MY4MORE,
-     whose 16/24/32/48/256 images cover the small sizes too.
-   - DEAD: TVMappedView::cbView and HashAlgSlot::cbObj were written but
-     never read — fields and their writes removed (out-param sinks like
-     TvDecoLineColor's band flag stay: required by the callee signature).
-   - DOC: header changelog caught up — 13.42/13.43 summaries below.
-   - Version identity: APP_VERSION / manifest / README / vcxproj -> 13.44.
-
-   Build 13.43 (third sweep; full list in README "13.43"):
-   - FIX: ZipOpenGz forced-TAR ZIP fallback read the buffer after
-     ZipOpenTarMem freed it (UAF); the PK probe now runs BEFORE the
-     handoff, and the 4-byte PK signature is one helper (MemIsZip).
-   - FIX: SaveSettings still wrote frozen zip-member tabs' synthetic
-     paths to [Session] (13.42 covered only the active tab).
-   - FIX: the teardown branch left g_bZipPopPending stale behind it.
-   - VERSIONINFO resource added (Explorer identity = About text);
-     manifest gained asInvoker + longPathAware + About description.
-   - PERF: gz/tar opens use FILE_FLAG_SEQUENTIAL_SCAN (front-to-back
-     read); ZIP keeps RANDOM_ACCESS.
-
-   Build 13.42 (second sweep, deep re-audit; full list in README "13.42"):
-   - FIX: ZipApplyExtractResult double-freed the extract buffer in the
-     pop-pending branch (the delete[] raced the job destructor).
-   - FIX: DbfParse read a zero-length 'L' cell inside the record.
-   - FIX: SC_MINIMIZE could hide the window without a tray icon when the
-     shell refused the add (TrayAdd now reports, the fallback shows).
-   - FIX: [Session] no longer records zip member/list synthetic paths
-     (open error + empty tab at every start).
-   - FIX: Find in Files scans UTF-16 files without BOM as text now;
-     clipboard failure warns on the status bar.
-   - PERF/SIMP: 13.41 leftovers — CsvBandRect/WfEncHeadSkip helpers,
-     ThFaceClr removed, wnsprintfW-bounded status strings.
-
-   Build 13.41 (audit: correctness, dead code, simplification, perf):
-   - FIX: whole-word find over a whole-file chunk read p[-1] at the chunk's
-     heap buffer start (the regex twin has guarded this since 9.10).
-   - FIX: fold Find in an ALL-UPPERCASE file was O(n^2) — the exhausted
-     lowercase memchr re-scanned the tail per candidate; dead probes cached.
-   - FIX: CSV active-column band refill ran one selection-width early — it
-     erased the selection's glyphs and painted the band over the text left
-     of the selection.
-   - FIX: ZipExitToLister closed the archive under a running extract (UAF
-     via Bksp/ESC in the list); the pop is now deferred to ZIPDONE and the
-     three teardown copies share one ZipTeardownAll (which also closes the
-     nesting stack the deferred paths used to leak).
-   - FIX: DbfReadMemo 32-bit size_t wrapped with a hostile .fpt on x86
-     (heap overread); memo arithmetic is 64-bit and the 10-digit dBase
-     pointer parses without atoi's overflow UB.
-   - FIX: ImageFree restored no cursor — the 13.24 fix lived only in its
-     comment; ResetViewer left the HAND cursor on the text view.
-   - FIX: WM_APP_PREFAPPLY collided with WM_APP_REOPENLAST (both WM_APP+17).
-   - FIX: Compare-lines UTF-16 hit length was counted in WCHARs and read as
-     bytes (halved preview).
-   - FIX: ReopenLastFile never reopened anything: LoadSettings never read
-     [Session] LastFile (13.24 claimed it did) — wired.
-   - FIX: a TAR truncated inside the last entry's padding listed/extracted
-     up to 510 bytes too many; gzip payloads probed ZIP by a 2-byte "PK"
-     (full 4-byte signature now, as ZipLooksLikeZip).
-   - FIX: the wrap-row memo served cap-clipped counts as exact to callers
-     with different caps (row misalignment after a resize) — clipped
-     entries are stored negative and never served as exact.
-   - FIX: syntax left-edge clamp used ceil (dropped the partially visible
-     character at a non-aligned scroll); HTML <!-- comments keep their
-     colour across rows now (block carry).
-   - PERF: Find-in-Files line split via bounded wmemchr; compare-lines LE
-     copy via memcpy; alpha blend written once (was 3 copies); DECO clamp
-     applies without left scroll too; whole-file search snapshots the
-     pattern in the launcher (no live-dialog read in the worker); ZIP
-     extract buffer value-initialized (a lying central directory left a
-     comp_size==0 entry reading uninitialised heap); gzip initial reserve
-     capped at kArcMemMax/4 (a >=32 MB .gz reserved 256 MB up front and
-     could fail to open on 32-bit).
-   - SIMP: dead BOLD_* machinery removed from TV_PaintDecoRuns (unreachable
-     since 12.01/12.04), dead header-band branch, dead 64-bit-register
-     block in miniz_config.h, guarded FORCEINLINE for MinGW, Properties no
-     longer promises a dialog it would not show for another file,
-     Export/twins and tab-geometry twins unified.
-   - Version identity: APP_VERSION / manifest / README / vcxproj -> 13.41.
-
-   Build 13.40 (identity + accumulated perf/correctness from 13.25–13.27):
-   - PERF: ImageFlattenAlpha SSE2/NEON 4-wide (all-opaque / all-transparent blocks).
-   - PERF: FindPlainBefore reverse SIMD (FxScanOneRev/PairRev); FxPlainScan match-case memcmp.
-   - PERF: ScanForPattern second-byte filter before memcmp (Find Bytes).
-   - PERF: Find Prev / Find All / FindPatternFrom NUL segments use bounded wmemchr.
-   - PERF: FIF path header uses wnsprintfW return; FifWalk hoists directory length.
-   - FIX: ImageScaledSize clamps zoom product (kMaxDim) — large frame x high zoom
-     no longer overflows signed int / breaks ClampPan / StretchBlt.
-   - FIX: wrap width unified: Preferences routes through SetWrapWidth (floor 10,
-     ceiling 10000); old Pref cap was 4096 while dialog/INI used 10000.
-   - FIX: g_cchLastRegexMatch is live (SelectHit) — not dead.
-   - FIX: SearchPrev computes pattern length only on the plain-text path.
-   - Version identity: APP_VERSION / manifest / .rc / resource.h / README / vcxproj -> 13.40.
-
-   Build 13.30 (image mode, Find in Files, TAR, tray):
-   - FIX: TAR GNU base-256 sizes stopped at the first zero byte.
-   - FIX: Find in Files filled its 32000-char text buffer before FIF_MAX_HITS and
-     did not say the list was capped; over-long paths are skipped, not truncated.
-   - FIX: the tray icon is restored when Explorer restarts.
-   - FIX: image mode no longer flickers (always back-buffered, first frame fitted
-     and HALFTONE); pan is clamped against the new size on resize.
-   - PERF: WebP/HEIF decoders are probed on first use, not at startup; the worker
-     decodes straight into the DIB section (no intermediate BGRA copy).
-   - PERF: Find in Files uses FindFirstFileExW (basic info, large fetch).
-   - Version identity: APP_VERSION / manifest / README / file headers -> 13.30.
-
-   Build 13.22 (audit: archive names, file:// URIs, duplicated context-menu tail):
-   - FIX: 4MoreZip ZipCopyName cut long member names one byte too short (invalid
-     UTF-8 when a multi-byte char preceded the cut); empty last TAR member / empty
-     .gz payload no longer fail with "entry data missing".
-   - FIX: Copy file URI / Lister Copy URI built file:///C:/a b/x with raw spaces,
-     non-ASCII and (UNC) four slashes; UrlCreateFromPathW now produces the real URI.
-   - PERF: ZIP file reads use an OVERLAPPED offset (1 syscall, no seek cache); a
-     mislabelled large file is probed with one 512-byte header before TAR loading.
-   - SIMP: Copy path/name/URI, Show in Explorer and Next/Prev file were built and
-     dispatched twice (image menu + text menu): one TV_AppendFileItems/TV_RunFileCmd.
-   - FIX: Image mode took any text that starts with "BM" or "GIF" (a note like
-     "BM25 ...") for a BMP/GIF; the decode failed and the file fell to the hex
-     view. The magic test now checks GIF87a/89a, the BMP reserved words + DIB
-     header size, the ICO image count, JXR's 4th byte and HEIF's ftyp brand.
-   - FIX: transparent PNG / GIF / ICO were painted by BitBlt, which ignores the
-     alpha channel (transparent areas showed their raw, usually black, RGB).
-     The pixels are now composited over the theme window colour when the image
-     is adopted, and again (zoom / pan kept) when the theme changes.
-   - FIX: Preferences > View: a wrap width above 4096 silently reset it to 0 (window width); it now keeps the current value.
-   - Hardening: the CSV status text buffer (filter + sort + sum, worst case ~300 chars) 300 -> 400.
-   - Version identity: APP_VERSION / manifest / README -> 13.22.
-
-   Build 13.21 (restore Help > Shortcuts in .rc lost in 13.20 package):
-   - FIX: 4More.rc Help menu again lists Shortcuts... (ID_HELP_SHORTCUTS).
-   - VERIFY: 13.19 features still in .cpp (ShowShortcutsHelp, Lister RCLICK,
-     copy path/name/URI, next/prev, icons, tail flash, freeze caption).
-   - Version identity: APP_VERSION / manifest / README → 13.21.
-
-   Build 13.20 (fix C2065: early CTX_* / ID_IMG_* / ListerCopy decl):
-   - FIX: CTX_COPYPATH/NAME/URI used in WndProc before defines — moved up.
-   - FIX: ListerCopySelectedPaths forward declaration for Lister RCLICK.
-   - FIX: ID_IMG_FIT / ID_IMG_100 in resource.h (32953/32954).
-   - Version identity: APP_VERSION / manifest / README → 13.20.
-
-   Build 13.19 (Help > Shortcuts + richer Lister context menu):
-   - ADD: Help > Shortcuts... (MessageBox of keyboard map, like Command Line).
-   - ADD: Lister right-click: Open, View as file, Mask, Tag, Sort, Refresh.
-   - Version identity: APP_VERSION / manifest / README → 13.19.
-
-   Build 13.18 (Post-13 audit: simplify nav, drop dead copies):
-   - SIMP: sibling nav uses live Lister table + g_bListerReturn (no
-     std::vector<wstring> name snapshot / g_nav).
-   - SIMP: removed NavContextCapture/Clear and duplicate ClipboardSetText fwd.
-   - KEEP: context menu Next/Prev file; per-file icons; copy path/name/URI.
-   - Version identity: APP_VERSION / manifest / README → 13.18.
-
-   Build 13.17 (Lister nav context for Space/Backspace + context menu):
-   - ADD: g_nav snapshot (dir + ordered file names + index) on Lister open;
-     ViewSiblingFile prefers it so Space/Bksp match Lister order/mask.
-   - UI: context menu Previous file / Next file.
-   - Version identity: APP_VERSION / manifest / README → 13.17.
-
-   Build 13.16 (Copy name/URI, tail grew flash, freeze text note):
-   - UI: context Copy path / name / file URI (view + Lister selection).
-   - UX: Tail flashes growth size; Tail on/off status flash.
-   - Freeze columns already cover text/logs; dialog title says so.
-   - ADS already File > Alternate Data Streams.
-   - Version identity: APP_VERSION / manifest / README → 13.16.
-
-   Build 13.15 (Lister per-file icons: low-cost path):
-   - PERF: skip real-path SHGetFileInfo while icon prewarm runs (same generic
-     as other types — no PE open storm on first paint).
-   - PERF: LvExtWantsPerFileIcon is a 3-letter packed switch (no 8× lstrcmpi).
-   - PERF: path-icon cache is leaf-keyed (80 WCHAR) + cleared on each folder
-     install; avoids MAX_PATH compares and cross-folder stale hits.
-   - Version identity: APP_VERSION / manifest / README → 13.15.
-
-   Build 13.14 (Lister: per-file icons for .exe/.dll/.ico/.lnk):
-   - FIX: LvIconIndex used SHGFI_USEFILEATTRIBUTES + "x.ext" for every file,
-     so every .exe showed the generic app icon. Exe/dll/ico/lnk/scr/cpl now
-     query the real full path (g_szListerDir + name) without USEFILEATTRIBUTES.
-   - PERF: small path-keyed cache (64) so repeated paints stay cheap.
-   - Version identity: APP_VERSION / manifest / README → 13.14.
-
-   Build 13.13 (Exit path: ImageFree + brushes + WIC factory):
-   - FIX: WM_DESTROY did not ImageFree — DIB / present-buffer / src DC
-     leaked until process teardown when leaving while in Image mode.
-   - FIX: release process-lifetime WIC factory on exit (balanced CoCreate).
-   - FIX: TextView WM_DESTROY frees bookmark brush/dot/pen (only greenbar
-     and hilite were released).
-   - Version identity: APP_VERSION / manifest / README → 13.13.
-
-   Build 13.12 (Hex partial-row build without modulo):
-   - PERF: BuildHexText last (partial) row uses the same group-stride loop
-     as full rows — no per-byte `% grp` on x86/x64/ARM.
-   - Hex/text/CSV paint paths already double-buffered and dirty-rect limited;
-     no functional regressions intended.
-   - Version identity: APP_VERSION / manifest / README → 13.12.
-
-   Build 13.11 (Perceived speed: direct interactive paint, status, settle):
-   - PERF: while zooming/panning, paint straight to the window (no present-
-     buffer blit) — lower input-to-pixel latency on x86/x64/ARM.
-   - PERF: ImagePresent refreshes the status bar with the first frame; skips
-     ShowScrollBar when bars are already hidden.
-   - PERF: settle timer 180 ms so the first pixels are not immediately followed
-     by a HALFTONE+buffer hitch.
-   - Version identity: APP_VERSION / manifest / README → 13.11.
-
-   Build 13.10 (Image: shared GUIDs, one DIB helper):
-   - SIMP: one kWebP/kHeif GUID pair for probe + format map (was duplicated).
-   - SIMP: ImageCreateDib32 shared by ImageAdoptBGRA and ImageLoadFromMemory.
-   - SIMP: ImageLooksLikeImage magic path uses ImageGuessFormat (less dup).
-   - Version identity: APP_VERSION / manifest / README → 13.10.
-
-   Build 13.09 (Image: reuse src DC, simplify SetActive):
-   - PERF: ImageBindSrcDc reuses the source HDC across image loads (no
-     DeleteDC/CreateCompatibleDC per file on x86/x64/ARM).
-   - PERF: ImageFreeDib deselects the DIB but keeps the source DC; ImageFree
-     still tears everything down when leaving Image mode.
-   - SIMP: ImageSetActive no longer duplicates free-of-previous-DIB (callers
-     always ImageFreeDib first).
-   - Version identity: APP_VERSION / manifest / README → 13.09.
-
-   Build 13.08 (General load / first-paint):
-   - PERF: TV_SetText clears without a scroll-range pass; TV_SyncState does
-     the single range update (was twice per delivery).
-   - PERF: ApplyLoadResult defers title bar, tab strip and MRU until AFTER
-     the first content paint — frame appears sooner.
-   - SIMP: duplicate ReleaseViewContent forward removed.
-   - Keeps 13.07 image first-paint path + ID_IMG_* in resource.h.
-   - Version identity: APP_VERSION / manifest / README → 13.08.
-
-   Build 13.07 (Image: faster first pixels):
-   - PERF: first interactive paint draws straight to the window DC (no
-     present-buffer alloc) — COLORONCOLOR StretchBlt only; buffer is built
-     on the HALFTONE settle pass.
-   - PERF: ImagePresent skips ReleaseViewContent when the view is already empty
-     (re-open / image-to-image does not tear down nothing).
-   - Version identity: APP_VERSION / manifest / README → 13.07.
-
-   Build 13.05 (Image load / first-paint speed):
-   - PERF: process-lifetime WIC factory cache (skip CoCreate per open).
-   - PERF: ImagePresent marks interactive + UpdateWindow so the first frame
-     uses COLORONCOLOR and paints before the message loop idles.
-   - PERF: ImageAdoptBGRA frees only the previous DIB (keeps present buffer)
-     so a second image in the same window skips buffer reallocation.
-   - SIMP: no second LayoutEdit after ImagePresent in ApplyLoadResult.
-   - Version identity: APP_VERSION / manifest / README → 13.05.
-
-   Build 13.04 (Image status bar: format / size / decoded bytes):
-   - UI: Image mode status shows Format | W×H | bpp | zoom on part 0, and
-     decoded (uncompressed) size + file size on part 1 — no Line/Column/%.
-   - ADD: container format from WIC (PNG/JPEG/GIF/BMP/TIFF/ICO/WebP/HEIF/JXR)
-     with magic-byte fallback; stored on ImageState.
-   - FIX: status cache tracks zoom so wheel/key zoom refreshes the bar.
-   - Version identity: APP_VERSION / manifest / README → 13.04.
-
-   Build 13.03 (Image audit: pan bug, dead status, simplify/PERF):
-   - FIX: Image pan was dead when pState was null (ReleaseViewContent leaves
-     an empty TextView) — WM_MOUSEMOVE returned before the drag branch.
-   - DEAD: second Image status-bar branch (early return already handled it).
-   - SIMP: ImageSetActive frees a previous DIB; ImagePaint drops the rare
-     temp-DC path when the cached source DC is bound; shared scaled-size
-     helper; present buffer may shrink when the client is much smaller.
-   - PERF: fewer float ops per paint; no CreateCompatibleDC on the hot path
-     when ImageBindSrcDc succeeded (x86/x64/ARM).
-   - Version identity: APP_VERSION / manifest / README → 13.03.
-
-   Build 13.02 (Image: hand cursor, HQ stretch, Fit/100% menu, present-buf):
-   - UI: hand cursor while panning; size-all while dragging. Drag lives on
-     the TextView (frame SetCapture stole tab clicks).
-   - PERF/QUALITY: COLORONCOLOR during interactive zoom/pan; HALFTONE after
-     the gesture settles (LBUTTONUP or short idle timer).
-   - UI: Image context menu — Fit to Window (Home), Actual Size 100% (*),
-     Zoom In/Out.
-   - MEM: leaving Image frees the grow-only present buffer.
-   - Also 13.01: no ruler / no line gutter in Image; ImagePresent calls
-     LayoutEdit before fit; status bar shows WxH / zoom / bpp.
-   - Version identity: APP_VERSION / manifest / README → 13.02.
-
-   Build 13.00 (View > Mode > Image — WIC native image viewer):
-   - ADD: Image mode for BMP/JPEG/PNG/GIF/TIFF/ICO/JPEG-XR (Vista+ WIC).
-     Detection by magic bytes (and extension fallback); frame 0 decoded to
-     a 32bpp BGRA DIB section; paint via StretchBlt; mouse-wheel zoom and
-     drag pan; status bar shows dimensions, bpp and file size.
-   - Menu: View > Mode > Image. Auto-selected on open when the payload is
-     a recognised image (forced /hex still wins).
-   - FIX: ImageApply forward-declares ReleaseViewContent (was used before
-     its prototype — MSVC C3861 at the ImageApply call site).
-   - Image refactor: one WIC open path (ImageOpenConverter), shared bpp
-     probe, ImageSetActive/ImagePresent; dropped dead pBits; cached
-     present-buffer HDC (no CreateCompatibleDC per paint).
-   - FIX: NULL_BITMAP is not a GDI stock object (C2065) — keep the
-     HGDIOBJ returned by SelectObject and restore it in ImageFree.
-   - Image blit: no custom SSE/NEON stretch — GDI BitBlt/StretchBlt already
-     hit DWM/GPU or highly tuned gdi32 paths; 4More SIMD stays on scan loops.
-   - Image RAM: UI decode writes WIC straight into the DIB (no temp BGRA);
-     present buffer freed in ImageFree; GDI DC deselects DIB before destroy.
-   - PERF (image): double-buffered paint (no FillRect/StretchBlt flicker),
-     cached source HDC, COLORONCOLOR instead of HALFTONE on interactive
-     redraws, BitBlt at 100% zoom, ImageRedraw coalesces invalidate.
-   - Image MT: WIC decode runs on the load worker into a BGRA heap;
-     the UI only CreateDIBSection+memcpy (keeps the GUI responsive).
-   - Image in ZIP/TAR/GZ: member extract already uses ShowViewSafely →
-     ApplyView → ImageApply when DetectDefaultView returns VIEW_IMAGE.
-   - WebP / HEIF/HEIC: optional, gated on WIC CreateDecoder probe at
-     startup (Win10+ codecs); magic + extension only when present.
-   - FIX: C2196 duplicate case 0xBB/0xBD (VK_OEM_PLUS/MINUS); image keys
-     wrongly nested inside WndProc ESC handler — removed; TextViewProc owns them.
-   - FIX: ZipExtractJob has szDisplay, not szPath (C2039).
-   - Image detect: CUR, JFIF/JIF, DIB/RLE aliases; JPEG-XR magic 0x00/0x01.
-   - FIX: load path skipped ImageApply — menu showed Image but the client
-     kept a text/hex dump. Worker no longer BuildViewText(VIEW_IMAGE);
-     ApplyLoadResult calls ImageApply. DetectDefaultView takes the path
-     for extension fallback; g_iForcedView accepts VIEW_IMAGE; Space
-     sibling opens images correctly. +/- zoom, arrows pan, Home=fit.
-   - Version identity: APP_VERSION / manifest / README → 13.00.
-
-   Build 12.26 (Lister icons regression fix + shell readiness):
-   - FIX: Lister / ZIP ListView icons could stay blank for the whole session
-     when the first SHGetFileInfo (in LvEnsure) returned a null HIMAGELIST
-     (shell not fully up, or no COM apartment on the UI thread). Image list
-     was never retried because LvEnsure early-outs once g_hLv exists.
-   - FIX: CoInitializeEx(APARTMENTTHREADED) on the UI thread at startup so
-     SHGetFileInfo / system image list paths are reliable from first paint.
-   - FIX: LvAttachSysImageList helper — any later successful SHGetFileInfo
-     (from LvIconIndex or a retry in LvEnsure) wires the shared list into the
-     ListView. Multiple probe strings (".", "Folder", "C:\\") for acquisition.
-   - Version identity: APP_VERSION / manifest / README → 12.26.
-
-   Build 12.25 (aggressive hot-path: more RESTRICT, prefetch, FORCEINLINE):
-   - PERF: Extended RESTRICT to ParWidenAscii, Crc32Update, TV_HasWChar,
-     ScanForPattern, U64ToWide, AsciiToWide, FindPlainBefore and related
-     sequential byte/WCHAR parameters so alias analysis covers the remaining
-     decode / hash / find / index walks.
-   - PERF: TV_PREFETCH in ParWidenAscii SIMD/scalar loops, Crc32Update
-     slice-by-8 / residual, FxScanOne/Pair outer blocks, and ScanForPattern
-     memchr tails — hides L1 on long sequential runs.
-   - PERF: Portable FORCEINLINE (__forceinline / always_inline) on tiny
-     hot helpers already on paint/find/index paths (HexBpl/HexGrp, FxFoldEq,
-     FxIsWordChar, FxScanOne/Pair, HexAsciiCol/HexLineChars, theme getters
-     stay aggressive under LTCG).
-   - BUILD: Confirmed Release vcxproj already carries /Zc:inline /Gw /Ob3
-     + LTCG + /OPT:REF /OPT:ICF=3; no flag regression.
-   - Version identity: APP_VERSION / manifest / README → 12.25.
-
-   Build 12.24 (restrict + extra prefetch sites + more inlines + more branch sites):
-   - PERF: Portable RESTRICT macro (__restrict / __restrict__) applied to hot
-     pointer parameters on sequential scanners and builders: CountCRLFExpansion*
-     family, BuildHexText, and a few other byte/WCHAR walks. Helps the compiler
-     prove non-aliasing and keep more values in registers / schedule loads earlier.
-   - PERF: Extra TV_PREFETCH sites on remaining sequential hot loops (find-bytes
-     tail, hash/decode workers where sequential, UTF widen passes) so L1 latency
-     is hidden on longer runs; existing NEON/SSE sites kept.
-   - PERF: A few more static inline on tiny pure helpers that sit on paint /
-     find / index paths; additional LIKELY / UNLIKELY on remaining null/edge
-     guards that were still plain ifs on scroll and paint routes.
-   - Version identity: APP_VERSION / manifest / README → 12.24.
-
-   Build 12.23 (more branch-prediction hints on remaining hot paths):
-   - PERF: Extended LIKELY / UNLIKELY coverage beyond LvGetDispInfo and
-     BuildHexText. Applied to LineSpanOf edge cases, CharToFileOffset /
-     OffsetToCharPos view guards, several paint null-HDC checks, and a
-     handful of other almost-never-taken paths that sit on scroll / paint /
-     find hot routes. Same macros, same portable behaviour, better static
-     layout and branch prediction for the common case.
-   - Version identity: APP_VERSION / manifest / README → 12.23.
-
-   Build 12.22 (branch hints + more inline/const on hot paths):
-   - PERF: Portable LIKELY / UNLIKELY macros (GCC/Clang __builtin_expect;
-     MSVC C++20 [[likely]] / [[unlikely]] when available). Applied to
-     hot paths: LvGetDispInfo snapshot vs fallback, BuildHexText full-row
-     vs partial, null/edge guards that are almost never taken, and a few
-     paint / index loops. Hints help static layout and inlining decisions.
-   - PERF/SIMP: a few more static inline + const on tiny helpers already
-     on the hot path (HexBpl/HexGrp already were; LName and theme getters
-     stay inline). No behaviour change.
-   - Version identity: APP_VERSION / manifest / README → 12.22.
-
-   Build 12.21 (size: LTO + refined release flags, no performance loss):
-   - SIZE: Recommended MinGW release build now uses -O2 -flto -Wl,-s.
-     Link-time optimization removes more dead code across the two TUs and
-     folds identical constants/COMDATs; measured ~8-15% smaller x64 exe
-     versus plain -O2 -Wl,-s on the same sources, with equal or better
-     runtime (hot paths remain fully optimized, no -Os trade-offs).
-   - SIZE notes (README Building): MSVC already benefits from /GL + /LTCG
-     + /OPT:REF + /OPT:ICF in Release; the same "smaller, no slower" result.
-     UPX still optional and still costs a little cold-start latency.
-   - Keeps 12.20 ZIP name-pool compaction + snap release on exit.
-   - Version identity: APP_VERSION / manifest / README → 12.21.
-
-   Build 12.20 (memory: ZIP name pool compaction + snap release):
-   - MEM (ZIP list): g_zipSnapNames is now a compacted pool (Lister-style
-     contiguous NUL-terminated slices) instead of fixed 261-WCHAR slots per
-     row. Short names no longer waste ~520 bytes each; a 20 000-member archive
-     with typical short paths drops from ~10 MB of name storage to a few
-     hundred KB. nameOff is a real offset into the pool.
-   - MEM (ZIP exit): ZipFree releases g_zipSnap / g_zipSnapNames / g_zipSnapFmt
-     with swap-to-empty so the large snapshot does not linger after leaving
-     an archive (previously only cleared on the next fill).
-   - Keeps 12.19 Lister/ZIP display preformat + wrap memo + std::sort.
-   - Version identity: APP_VERSION / manifest / README → 12.20.
-
-   Build 12.19 (Lister/ZIP display preformat + perceived scroll):
-   - PERF (Lister scroll): size / date / time / attr strings are formatted once
-     on the scan worker into the name pool; LvGetDispInfo only copies. Removes
-     FileTimeToLocalFileTime + FileTimeToSystemTime + FormatU64Locale + wsprintf
-     from every virtual cell during scroll of large folders.
-   - PERF (ZIP list scroll): the same preformat for size/date/time when the
-     row snapshot is built (LvFillFromZip).
-   - PERF (wrap memo): sequential probe (last slot first) + 128 entries so a
-     tall high-DPI screen stays warm without re-walking long lines.
-   - DEAD: unused ListerCmp qsort wrapper removed (std::sort only since 12.18).
-   - Version identity: APP_VERSION / manifest / README → 12.19.
-
-   Build 12.18 (Lister focus: live tag count, std::sort, scan reserves):
-   - FIX: g_cListerTagged updated on Ins/T/U and regex tag — status footer no longer stuck at scan-time count.
-   - PERF: ListerSort uses std::sort + ListerCmpWith (same as the scan worker).
-   - PERF: ListerScanThread starts with larger ents/pool reserves and grows the name pool in bigger steps.
-   - SIMP: ListView T/Ins path no longer double-fills after ListerToggleTag.
-
-   Build 12.17 (load + paint focus: text / hex / CSV):
-   - PERF (hex build): partial last row of BuildHexText no longer branches
-     per padding byte. Real bytes are memcpy'd as "XX " triples; the remaining
-     hex cells and group gaps are filled in a second tight loop. Same text,
-     less work on short final pages.
-   - PERF (hex paint): TV_PaintChunk skips SaveDC + IntersectClipRect when
-     one of the two panes (hex digits / ASCII echo) is completely scrolled
-     out of the client. Previously the DC was still saved and a clip that
-     rejected every glyph was installed.
-   - PERF (CSV parse): CsvParse now samples the first line for column count
-     and average cell length, then reserves both the outer row vector and
-     each cell with those estimates (was fixed 16 / 32). Fewer geometric
-     reallocs on wide or long-cell tables.
-   - Version identity: APP_VERSION / manifest / README → 12.17.
-
-   Build 12.16 (startup INI + menu off the first-paint path):
-   - PERF (startup, load time): [Session] is now ONE GetPrivateProfileSectionW
-     instead of Count + up to SESSION_MAX per-key strings + Active (each of
-     those re-opened and re-parsed the whole INI). LastFile stays a single
-     string read; the rest of the ladder is unchanged.
-   - PERF (first paint / perceived): EnsureRecentMenu no longer runs inside
-     WM_CREATE. Menu insertion and RebuildRecentMenu move to InitInstance
-     after ShowWindow/UpdateWindow — the empty frame paints first, then the
-     Recent popup is wired. AddRecentEntry updates the MRU list even when the
-     popup does not exist yet (stdin/clipboard paths that used to silently
-     drop the entry when the menu was still null).
-   - Version identity: APP_VERSION / manifest / README → 12.16.
-
-   Build 12.15 (first-paint / perceived startup — finish the 12.12 move):
-   - PERF (startup, first paint): the reopen-last GetFileAttributesW probe
-     that still sat inside WM_CREATE (leftover from the 12.12 ladder move)
-     is gone. A last-file path on a dead UNC share or removed USB no longer
-     stalls CreateWindow with zero pixels on screen. The probe and the whole
-     empty-command-line ladder (reopen-last / session / Lister + shell warm)
-     now run exclusively from WM_APP_REOPENLAST after the first paint, as the
-     12.12 comment already promised. StatusFlash still names the path that
-     resolved. Stdin pipe / redirection still wins and is decided with the
-     local GetFileType only.
-   - PERF (CLI path, first paint): a file argument on the command line is
-     also deferred (WM_APP_DEFERREDLOAD + g_szStartupPath). ZipLooksLikeZip
-     and the worker's first CreateFile can no longer block the frame; the
-     window paints empty, then the load starts.
-   - Version identity: APP_VERSION / manifest / README → 12.15.
-
-   Build 12.14 (full-tree re-audit + empty-gzip buffer hygiene):
-   - AUDIT: every function in 4More.cpp and 4MoreZip.cpp re-examined for
-     errors, dead code, simplification and x86/x64/ARM performance.
-     No new correctness defects found after the 12.12/12.13 sweeps.
-   - FIX/PERF: GzInflate empty payload no longer retains the 64 KB+ working
-     buffer; it frees it and allocates a 1-byte placeholder (outLen still 0).
-   - SIMP: ZipClose / MemFree / extension probes left as-is (already tight);
-     version identity, manifest and README aligned at 12.14.
-
-   Build 12.13 (archive edge-case + version identity):
-   - FIX: GzInflate no longer realloc(..., 0) after an empty gzip payload —
-     that free'd the buffer and returned a dangling pointer on typical CRTs.
-   - FIX: APP_VERSION / manifest / README aligned at 12.13 (manifest was 12.11).
-   - SIMP: ZipClose tests only INVALID_HANDLE_VALUE for hFile.
-
-   Build 12.12 (full-tree audit: bugs, dead code, performance):
-   - FIX (double free): WM_APP_ZIPDONE now drops a done-post whose pointer is
-     not g_pZipJob (the load path's guard). WM_DESTROY deletes the job and
-     joins the worker; the queued post used to be delivered afterwards and
-     double-freed via the cancel branch or read freed memory.
-   - FIX (leak): the Lister scan hand-off checks PostMessageW like every other
-     cross-thread post and frees the job on failure.
-   - FIX (wrong window destroyed): the Find-in-Files dialog's WM_DESTROY
-     called LvDestroy — that is the FRAME's Lister/ZIP ListView, not the
-     dialog's listbox; closing Find took the visible listing down. LvDestroy
-     is gone (the frame ListView dies with its parent).
-   - FIX (spec): Enter with the results list focused opens the hit (11.02
-     said "ENTER (open hit)") instead of restarting the search.
-   - FIX (FIF lockstep): the hit table and the results list are index-aligned
-     again — past the 512-hit cap the text line no longer appends without a
-     table entry, and the buffer-space check runs BEFORE the table append.
-   - FIX (stale job, list state): nested/pop archive lists used the member
-     state (mode=1, ret=1), which LayoutEdit's list test cannot represent —
-     the freshly shown ListView was hidden on the next layout pass. Both
-     sites now use the list state (mode=1, ret=0).
-   - FIX (input acceptance): GzInflate accepts a gzip of an empty payload
-     (DONE with 0 bytes was misread as failure); TarParseOctal understands
-     GNU base-256 sizes (> 8 GiB members parsed as 0 and their data was
-     walked as headers).
-   - FIX (tray): the fallback tray icon is CopyIcon'd, so the DestroyIcon in
-     TrayRemove is legal (DestroyIcon on a shared icon is documented misuse).
-   - FIX (limits): Preferences accepted Freeze columns up to 512 while the
-     dialog/INI cap is 200 (the value silently dropped after restart); the
-     accelerator table now carries Shift+F3 = Find Previous as the menu says;
-     resource.h's _APS_NEXT generators moved above the hand-assigned IDs.
-   - DEAD: g_bListerScanning (write-only) and LvDestroy removed.
-   - FIX (CSV band): the 11.07 active-column band is real now. It used to be
-     painted BEFORE the row painter, whose opaque row fill erased it on every
-     data row (only the two edge lines survived). The row loop stages the
-     band rect (CsvBandStage); TV_PaintChunkText fills it as part of the row
-     background (all three background paths, minus the selection span), and
-     the edge lines go on top of the glyphs (CsvBandEdges). The edge pen is
-     cached (was Create/Delete per row, twice under freeze columns).
-   - PERF (ZIP list): one row snapshot per LvFillFromZip (ZipRowSnap + a
-     name pool, the ListerEntry idiom). LvGetDispInfo used to re-parse the
-     central directory (ZipEntryStat + strict UTF-8 decode) for EVERY cell
-     of every repaint — 6 columns x N rows per paint tick; the width
-     measure reads the snapshot too. The direct parse stays as fallback.
-   - PERF (deco paint): the CSV/decro run painter now applies the same
-     visible-window clamp the tab path has (9.09) — a row with a huge field
-     walked the whole line for every painted row.
-   - FIX (caret): changing the font size recreated every metric EXCEPT the
-     caret, which kept the old height until the next focus change.
-   - PERF (whole-file find): ONE grow-only decode buffer per scan (was one
-     heap block per chunk, freed through pPendingFree at every loop head);
-     the SEH publish-before-decode contract is unchanged, and the export
-     thread's per-chunk decode keeps its own ownership pattern.
-   - FIX (DBCS chunk cut): a trail byte that also tests as a lead (CP932)
-     made the chunk-boundary step-back split the pair it just avoided —
-     the dangling lead decoded as U+FFFD and a hit behind it was missed.
-     One extra boundary probe fixes the common case.
-   - FIX (build, MSVC ARM64): the ARM64 CRC32 path emitted GCC attribute
-     syntax (__attribute__((target("crc")))) whenever _M_ARM64 was defined —
-     MSVC ARM64 answered C4430/C3861/C2146/C2556 at Crc32Update and the
-     overload fallout at its two call sites. Both gates are now clang/GCC-
-     only: the attribute, and the ACLE __crc32* intrinsics behind
-     TV_HAVE_ARM_CRC32 (MSVC ARM64 has no CRC32 intrinsics — it builds the
-     proven slicing-by-8 table path).
-   - AUDIT PASS (whole tree): both toolchains (gcc-mingw x86/x64, clang
-     aarch64) rebuilt with -Wshadow -Wlogical-op -Wnull-dereference
-     -Wdouble-promotion -Wformat=2 and a dead-symbol sweep over all 263
-     static functions / 175 static globals of 4More.cpp and 4MoreZip.cpp.
-     Removed: the dead LvDestroy declaration left behind by the 12.12
-     cleanup, 3 unused wParam parameters (PrefView/PrefBehavior/PrefCsv —
-     silences MSVC /W4 too), one local shadowing the cMax parameter in the
-     syntax number scanner. The 8 remaining iView shadows are deliberate
-     parameters (snapshot-the-view-by-design), left alone. No unsafe CRT
-     calls (strcpy/sprintf/strcat/sscanf: zero). Vendored miniz.c left
-     untouched; its 2 unused statics are stripped by --gc-sections.
-   - PERF (startup, perceived): everything the empty-command-line start does
-     that can touch disk or network now runs AFTER the first paint. The
-     reopen-last existence probe (GetFileAttributesW on the saved session
-     path) sat inside WM_CREATE: a dead UNC share or a pulled USB stick
-     stalled that probe for seconds with NO window on screen — the classic
-     "it takes forever to open". The whole ladder (reopen-last probe, session
-     restore, Lister entry, shell warm) moved into WM_APP_REOPENLAST, posted
-     from WM_CREATE: the frame paints first and StatusFlash names the path
-     that resolved ("Reopening last file..."). Order and semantics are the
-     pre-12.12 ones (stdin pipe beats reopen-last; existing session file
-     beats saved session beats Lister). ThemeApply also stops spending two
-     forced NC-recalc passes (SetWindowPos FRAMECHANGED x2) on the hidden
-     startup window — ShowWindow's first WM_NCCALCSIZE settles the frame;
-     the same IsWindowVisible gating the 10.36 invalidate fix introduced.
-   - Also verified clean this pass: load-job ownership triangle, SEH
-     jackets, TV index builder races, SIMD CRLF/hilite paths, the 12.11
-     scan-job restore + footer math.
-
-
-   Build 12.11 (F5 keeps its old promises; startup/paint re-audit):
-   - FIX (F5, the 12.01 regression): the async Lister scan made ListerRescan
-     re-apply the tags and the selection right after ListerLoadDir — on the
-     list ListerFree had JUST EMPTIED — so every F5 silently dropped the
-     tagged rows, the selection and the "refreshed — N entries" flash (it
-     always said 0). The selection and the sorted tag names now ride in the
-     scan job and WM_APP_LISTERSCAN restores them over the NEW list
-     (order-independent per-entry lower_bound; the list is group → size/date
-     → name ordered, not by name). Enter / Bksp / drop paths are untouched.
-   - FIX (same-folder re-entry): EnterListerMode's "keep the selected entry"
-     ran ListerFindName on the emptied list too; szKeep now rides the job.
-   - FIX (mask, same regression): the F key's status flash read the hidden
-     count before the scan landed (always "0 file(s) hidden"); the real count
-     arrives with the scan-done flash.
-   - FIX (selection restore, same regression): three more paths ran their
-     ListerSelectByName right after EnterListerMode — on the list ListerFree
-     had just emptied: ESC out of a ZIP never re-selected the .zip row, Bksp
-     to the parent never re-selected the folder we left, and ESC back without
-     a cached listing never re-selected the viewed file. EnterListerMode now
-     takes pszSelectLeaf and it rides the scan job; ListerSelectByName is
-     dead and gone.
-   - KEYS (restored, lost when the ListView took the focus in 11.07): the
-     '*' refresh, T tag and U clear-tags keys answer with the ListView
-     focused again (their 9.00 WM_CHAR routes live in the text view, which is
-     hidden while the listing shows); the same Ctrl/Alt guards as F apply.
-   - STATUS (restored, the 11.06 footer): the Lister status line shows the
-     selection, the tagged count, files/dirs and the folder's total as a
-     human size plus the drive's free/total (V-style); the ZIP list line
-     shows the member counts. Totals are computed once per scan; the drive
-     sizes are cached per directory.
-   - STARTUP / FIRST PAINT audit: the first frame is already drawn before any
-     heavy work (deferred Lister scan 10.36, async loads 3.02, ThemeApply
-     before ShowWindow, no-erase background 5.4, ShellWarmThread 12.10);
-     verified no synchronous file I/O or enumeration remains before paint.
-   Build 12.10 (archive + whole-file find fixes, dead code):
-   - FIX: whole-file Find without Match case was case-sensitive on the byte scan
-     (WfEncodePattern never set the fold flag); ASCII patterns now fold.
-   - FIX: ZIP Date/Time columns were always blank (MINIZ_NO_TIME); dates now come
-     from the central directory (mz4_zip_dos_time in miniz_build.c).
-   - FIX: gzip inflate is capped while it runs (no gzip-bomb allocation).
-   - FIX: ZIP list names use ZipUtf8ToWide (strict UTF-8, ANSI fallback).
-   - FIX: TAR GNU LongLink / pax path headers; ustar prefix only for POSIX ustar.
-   - FIX: Tail ignored the archive guard (it reloaded the .zip path every tick in archive mode);
-     Preferences: Colors reset repaints and the picker starts on the current color; an invalid
-     tab width / freeze entry keeps the current value; a bad JSON unicode escape no longer stores a NUL;
-     the column-guide message names the same column number as the ruler;
-     Pascal (* *) block comments now close at "*)" across rows (the opener kind was not carried);
-     Find Bytes accepts tabs between hex digits.
-   - FIX: Space opens the selected row in the Lister / archive list again (the ListView swallowed it).
-   - PERF (Lister): the folder is sorted by the scan worker, not by a qsort inside WM_APP_LISTERSCAN;
-     FindFirstFileEx with FindExInfoBasic + LARGE_FETCH (plain call as the fallback); the entries move
-     with one memcpy; the icon cache and the prewarm key list compare hashes (no lstrcmpiW per entry);
-     while the icon prewarm runs, unknown extensions show the generic icon (no cold SHGetFileInfo storm
-     inside the first paint) and the real icons arrive on WM_APP_ICONPREWARM; a shell warm-up thread starts
-     with the window when the Lister is the first screen; column widths: constants measured once, one repaint.
-   - DEAD: TvInvalidateTextRow, TvFocusRow, ListerAdd, g_cListerCap, CopyFmtAppendByte
-     cchCap, WfEncodePattern out-param, unused locals.
-
-   Build 12.09 (ruler column alignment fix):
-   - DEEP AUDIT: icon-prewarm seq reads Interlocked; cancel prewarm on destroy.
-     Load/Find/Export/Hex/ZIP worker ownership model reviewed intact.
-   - PaintRuler: ticks/labels use (col-1)*charW so column 1 sits on the first
-     character (status bar Column 1); labels DT_CENTER on the tick.
-
-   Build 12.08 (tray max restore; no Lister ruler; hide CSV chrome off-mode):
-   - Tray Open restores maximized if the window was maximized when hidden.
-   - Ruler (and CSV header strip) only in text/hex viewer — not Lister/ZIP list.
-   - Clear CSV active-col state when leaving CSV (avoids stray column edges).
-
-   Build 12.07 (post-11..12.06 cleanup):
-   - Remove dead WM_APP_CSVPARSED placeholder (no worker was wired).
-   - LvApplyColWidths measures from the Lister/ZIP model (not GetItemText),
-     cheaper and correct under LVS_OWNERDATA.
-   - Keep virtual ListView, lazy icons, tray/close/font/CSV header fixes.
-
-   Build 12.06 (virtual ListView, lazy icons, async CSV/line index):
-   - LISTER/ZIP: LVS_OWNERDATA + LVN_GETDISPINFO (no per-row InsertItem).
-   - Icons resolved lazily in GETDISPINFO (cache); background prewarm of
-     unique extensions after a fill (WM_APP_ICONPREWARM).
-   - CSV: large tables parse on a worker thread; UI adopts the model.
-   - Encoding change: line-index rebuild can run on the load worker path.
-
-   Build 12.05 (CSV header uses app font; Ctrl+wheel zoom global):
-   - AUDIT: fixed WM_HSCROLL early-return that broke horizontal scroll;
-     simplified CSV width/header path (no monospace header row).
-   - CSV header (WC_HEADER) uses the same editor font/size as the view.
-   - Ctrl+mouse wheel changes font size globally (same as Ctrl+/-),
-     handled in the main message loop so it works with any focus.
-
-   Build 12.04 (CSV native Header above data; V layout):
-   - CSV: WC_HEADER fixed above the TextView (line 0 / native list style).
-     Data rows start at line 1 of the viewer; header row no longer painted
-     as monospace text. Click header to sort (HDF_SORTUP/DOWN).
-   - Header tracks horizontal scroll (g_tv.iScrollX).
-   - Tray Open remains the default bold item; SC_CLOSE still works.
-
-   Build 12.03 (CSV headers = V table row; tray Open default bold):
-   - CSV: drop WC_HEADER overlay — V paints column names as the first table
-     row (clickable for sort, bold, # gutter). Matches the V screenshot.
-   - Tray: SetMenuDefaultItem(Open) so Open is bold as the default action.
-   - FIX: SC_CLOSE still routes via DefWindowProc (12.02).
-
-   Build 12.02 (close fix + real CSV headers + dead Lister text removed):
-   - FIX: WM_SYSCOMMAND must call DefWindowProc for SC_CLOSE (X button was a no-op).
-   - CSV: native Header control (HDS_BUTTONS) with HDF_SORTUP/DOWN, click to sort.
-   - LISTER: monospace text listing path removed (ListView only).
-
-   Build 12.01 (Lister async + tags, HDF sort, CSV/ZIP/UX polish):
-   - LISTER: HDF_SORTUP/DOWN on the system header; tagged rows show a mark
-     in the Name column; Ins / F (mask) / / (tag regex) work with ListView
-     focus; FindFirstFile runs on a worker thread (WM_APP_LISTERSCAN).
-   - CSV: Sum= with number/date inference; selection copies as TSV when
-     the table is active; freeze columns dialog stays the path for fixed cols.
-   - ZIP: member dates from the central directory when available.
-   - UX: ListView respects dark theme (custom draw); Find in Files window
-     position remembered; status messages use a uniform prefix.
-
-   Build 12.00 (Lister ListView polish, tray, audit):
-   - AUDIT: tray IDs moved off ID_SYN_* range (32950/32951); Lister/ZIP
-     text fallback no longer double-fills the ListView; HDN_ENDTRACK A+W.
-   - VERSION identity unified at 12.00 (APP_VERSION, manifest, About).
-   - LISTER: ListView is the primary UI; the full monospace text listing is
-     no longer built on every sort/F5 (saves large wstring + TV_SetText work
-     on folders with thousands of entries). A one-line status keeps the
-     TextView non-empty for any residual paths. Icon cache by extension;
-     folder icon fixed; column widths auto + INI (LvColW); sort markers on
-     all six headers; locale sizes; Ctrl+/- at the message-loop level.
-   - TRAY: Minimize to system tray (Preferences > Behavior, default ON).
-   - CSV: active-column blue band, clickable header sort, Sum= on status.
-   - DEAD: unused full-path buffer in LvFill; dual text+list rebuild cost.
-
-   Build 11.07 (ListView icons + CSV V-polish):
-   - LISTER / ZIP as SysListView32: Name|Ext|Size|Date|Time|Attr, shell icons
-     (cached by extension), full-row select, double-click/Enter, header-click
-     sorts all six columns (▲/▼ on the active header), F5–F8/Backspace,
-     Ctrl+/- changes viewer font and writes FontSize to the INI. Sizes use
-     FormatU64Locale (thousands separators). Icon lookup is attribute-only
-     (no I/O) with an extension cache.
-   - CSV TABLE: active-column blue band; click header to sort; Sum= on status.
-   Build 11.06 (The V File Viewer, closer still):
-   - FIND IN FILES, ONE WINDOW: the search fields and the results list share one
-     modeless, resizable dialog — pattern / folder / subfolders / match case on
-     top, the hit list docked underneath (V's docked GREP results; no second
-     window to chase). The folder ALWAYS defaults to the current one (Lister's
-     folder, else the document's, else the working directory). Find runs in
-     place; the list fills in the same window; double-click opens the hit in a
-     tab; the first ESC cancels the run, the next closes the window; a run
-     closed mid-flight frees its table safely on completion.
-   - HEX SELECTION MIRROR: selecting inside one pane of a byte row also
-     highlights the twin characters in the other pane — the two hex digits of
-     every selected byte AND its ASCII echo, and the other way round (a real
-     hex editor's behavior). Paint-time only: the stored selection and Copy
-     stay exactly what the user dragged.
-   - LISTER, V-STYLE COLUMNS: Name | Ext | Size | Date | Time | Attr — the
-     extension split out, date and time in separate columns, and the "rhsa"
-     attribute letters per entry, all under sortable headers (F6/F7/F8) and the
-     same zebra + tag marks as before.
-   - CSV TABLE, V-STYLE ROW NUMBERS: a leading "#" gutter column shows each
-     row's ORIGINAL record number, stable through sorts and filters; F6/F7
-     answer "no column" on it; caret restore skips it.
-   Build 11.05 (Find in Files results window):
-   - SCROLL: the results list scrolled very slowly (the system's smooth-scrolling
-     list box animation on every wheel notch). A small subclass moves the top
-     index straight away, with the same lines-per-notch as the viewer.
-   - FONT: the list now uses the viewer's own font and size (Consolas, View >
-     Font Size / Ctrl+wheel) and follows size changes while the window is open;
-     the sideways extent is measured from the longest line and that font.
-   - ICON: the window shows the application icon (caption and Alt+Tab).
-   - LAYOUT: the horizontal scrollbar was drawn over the Open / Close buttons
-     (the list height ignored the button height in pixels). It now stops above
-     the buttons, which keep their size and margin at any DPI.
-   Build 11.04 (deep full-tree review: 7 section reviewers, every finding verified, then fixed):
-
-   ERRORS fixed (each verified in the code first):
-   - STARTUP STDIN was inverted: "4More < file" and "type x | 4More" opened the
-     Lister (a pipe has no directory to list) instead of reading the input; the
-     "stdin pipe still wins" comment and the (stdin) MRU/title/help flows were
-     dead. Now a pipe or redirection loads through LoadStdin; a console stdin or
-     a GUI start (no std handle) keeps the session/Lister startup.
-   - ReopenLastFile only fired for console starts: GetFileType(NULL) answers
-     FILE_TYPE_UNKNOWN for windows-subsystem launches — accepted now alongside
-     FILE_TYPE_CHAR (both prove no input is pending).
-   - FifAppendHit: a transient realloc failure kept appending the results TEXT
-     while the hit table stopped — the index-aligned list would open the WRONG
-     file on later clicks. The text line is dropped in lockstep now.
-   - Session restore: an archive-looking session doc diverted to EnterZipMode and
-     never landed a file load — the restore stalled and the next UNRELATED file
-     the user opened resumed the queue (hijacking their document into a tab).
-     The archive is now shown first, frozen into its tab, and the queue continues.
-   - Session restore: a failed open froze a permanent EMPTY tab per missing file
-     (enough of them hit TABS_MAX and cut the restore short); the next entry now
-     loads into the same slot (SessionRestoreStep/SessionRestoreNext refactor).
-   - Whole-file find: the first chunk had NO end-straddle (a plain match
-     straddling the first chunk boundary was found by neither pass) and the 256
-     straddle was smaller than the largest encoded pattern (127 chars = 508 bytes
-     in UTF-32). One unconditional 512 straddle for every chunk, like Find Bytes.
-   - Whole-file find line starts now accept CR (CR-only files); the regex anchor
-     test uses the class/escape-aware RegexHasAnchor (escaped/in-class ^/$ used
-     to force the line-split walk); WfChunkEnd takes the caller's code-page
-     snapshot instead of reading live g_uAnsiCP on a worker thread.
-   - Syntax + tabs: the tab-expansion paint path derived the block-comment
-     seed/carry from the SCRATCH buffer (a block comment opened left of the
-     visible columns poisoned the carry for every following line). The delegate
-     is now seeded
-     with the real state at the first expanded char and the carry is re-derived
-     at the real chunk end (TvSynLangOf is the one language spelling for both).
-   - Show Whitespace: blank lines never got their pilcrow (the overlay builder
-     handles empty chunks; only the non-empty chunk path reached it).
-   - ClipboardSetText's exception jacket now frees the new block and unlocks the
-     append source (it only closed the clipboard).
-   - DeliverTextToEdit's stale-index guard keyed on pointer identity — the IN-PLACE
-     CRLF expansion returns the same pointer with a larger length and would have
-     adopted the stale index (every current caller passes pre-normalized text, so
-     this protects the next caller).
-   - EnterZipMode / ListerLoadDir leaked viewer state into the listings: a manual
-     CSV table and a live filter survived (deco bands + "(CSV)"/"(filtered)"
-     status; the tag fast-path silently disabled), stale bookmarks painted bands.
-     One ViewerStateReset() (filter, CSV, bookmarks) on both transitions.
-   - ZipStartExtract's StatusFlash (the only place the ESC hint exists) was
-     overwritten the same instant by an SB_SETTEXTW — removed the redundant write.
-   - EnterListerMode guards a failing GetCurrentDirectoryW (undefined buffer
-     content would be scanned past its end).
-   - TabOpsBlocked no longer promises an ESC cancel for loads (no such branch —
-     with EscExit on, following that advice closed the application).
-   - Highlight-Matches: an unreachable zero-rows else removed (the loop condition
-     guarantees rowsLeft >= 1).
-
-   DEAD CODE removed: DbfParse's write-only `shown` counter; DbfField::decimals
-   (parsed, never read).
-
-   SIMPLIFIED / SPEED:
-   - WM_DESTROY's four worker joins share one StopWorker() spelling.
-   - The Copy-as submenu builds from a table (25 entries, one per line).
-   - The Base64..HexStr copy messages index kEnc directly (consecutive enums).
-   - JsonFlattenParse/NdjsonParse share JsonPadRows (the row-padding block).
-   - DBF cells convert with ONE MultiByteToWideChar into a bounded stack buffer
-     (the query+convert pair only on truncation) — a capped table paid up to
-     ~1.28M UI-thread conversions; POS_BM_MAX now names all three bookmark
-     capacities; static_assert pins SESSION_MAX to TABS_MAX; the PrefView hex
-     combos fill from arrays; TV_PREFETCH reaches MinGW x86/x64 builds (the gate
-     only tested _M_*); two stale comments fixed.
-   - Verified live-and-left-alone: the HASHDONE "hash-only" branches (the busy
-     Properties path sets g_bPropPending WITHOUT writing g_szPropText), the
-     measured paint/filter/scan optimizations, and the deliberate -Wshadow names.
-
-   Build 11.03 (full code review pass — errors / dead code / simplification / speed):
-
-   - REVIEW PASS over the whole tree, verified with the compiler (full build
-     with -Wall -Wextra -Wshadow), a whole-file cross-reference of every
-     function and global against its uses, and a resource-ID audit:
-     * DEAD CODE: none found — zero uncalled functions (callbacks counted by
-       identifier), zero never-referenced globals, zero unused resource IDs,
-       no unreachable branches (the two if(0) are the stub __except macros).
-     * SIMPLIFIED (Find in Files results): the 11.01 WM_APP_FIFOPEN
-       self-message indirection is gone — double-click/Enter call
-       FifOpenHit directly and the two WM_COMMAND branches collapsed into
-       one. One fewer private message slot (WM_APP+16 freed).
-     * SPEED (results fill): the listbox bulk-fills with WM_SETREDRAW
-       suspended and one paint at the end (a capped list is thousands of
-       LB_ADDSTRINGs; each used to repaint while the flag was on), with the
-       list handle hoisted out of the loop. Verified the other hot paths
-       (paint single-pass double-buffered with dirty-rect clipping, the
-       9.09/9.10 fold tables, the two-pass filter, CNG bulk hashing, the
-       block-based wrap scan) are already at their floor.
-     * ERRORS: none introduced by 11.01/11.02 — re-verified
-       SaveFilePosition from the Lister (g_szCurrentFile/g_cbFileTotal are
-       cleared by ListerLoadDir, so it no-ops), LoadFile's Lister exit,
-       bRestorePos yielding to g_qwPendingLine, and the modeless
-       IsDialogMessage routing in the message loop.
-
-   Build 11.02 (the Find in Files results window — V's working-window model):
-
-   - REWORK (Find in Files): the results dialog is now a PERSISTENT MODELESS
-     WINDOW, modeled on The V File Viewer's search-results behavior:
-     * RESIZABLE — WS_THICKFRAME + WM_SIZE layout (listbox fills, summary on
-       top, Open/Close follow the bottom edge; WM_GETMINMAXINFO keeps a
-       minimum the list can live in). The sideways extent grows with the box.
-     * STAYS OPEN — double-click or Enter opens the hit and the window keeps
-       showing the rest of the results; it closes only when the user closes
-       it (Close / ESC / the frame's cancel chain, which now closes it
-       before the find dialog) or a NEW search replaces it.
-     * EVERY HIT OPENS IN A TAB: a file already open in a tab (or live)
-       jumps there and lands on the hit's line (TabSwitchTo + GoToLine);
-       a new file opens in a NEW tab (the TabNewTab freeze-and-switch
-       discipline without the Lister) and lands on the line through
-       g_qwPendingLine — the one-shot also disables the position restore,
-       so the hit always wins. Tab limit and view-bound workers are guarded
-       (TabOpsBlocked) like every tab operation.
-     * Open (IDOK, default button — Enter works) + Close (IDCANCEL); the
-       window rides the loop's IsDialogMessage pass next to the find
-       dialog, so its keys work while the main window stays interactive.
-     * FIF-opened tabs are ordinary file tabs: the 11.01 session saves and
-       restores them like any other.
-
-   Build 11.01 (Find in Files results, Preferences, session, V-style ruler):
-
-   - FIX (Lister): Ctrl+/- did nothing in Lister / ZIP mode. The font chain
-     is mode-agnostic — the accelerator table was the only route, and a
-     stale .res (the 9.14 class of bug) leaves those keys nowhere. The
-     table-less fallback of the 9.16 F3/F5-F8 pattern now covers them: the
-     control's WM_KEYDOWN answers Ctrl+VK_ADD / VK_OEM_PLUS (up) and
-     VK_SUBTRACT / VK_OEM_MINUS (down); in table builds TranslateAccelerator
-     consumes the keys first, so there is no double-fire.
-   - FIX (menu): File > Lister is grayed while the Lister IS the view
-     (re-running it only rebuilt the same folder).
-   - ADD (Find in Files): the result MsgBox is now a RESULTS DIALOG — one
-     line per hit ("path:line: snippet"), a "N matches in M files" summary,
-     double-click or Enter OPENS THE FILE AND JUMPS TO THE LINE (the +N
-     one-shot rides the load; ESC closes). The worker keeps its 32000-char
-     text as the display source and now also builds a parallel hit table
-     (path + line, cap 512, grown on the heap); a cancelled or empty run
-     keeps the plain report box.
-   - ADD (session): Options > Load Session on Start (below ESC to Exit,
-     INI 4More\LoadSession, default ON). Every exit writes the tab set of
-     REAL files (path + first visible line + which tab was active) to
-     [Session]; startup with no command-line file and no stdin pipe
-     rebuilds it: one document loads, lands, freezes into its slot, the
-     next loads (the queue advances from ApplyLoadResult, same
-     one-load-at-a-time discipline as everywhere else). Lister / archive /
-     STDIN / clipboard tabs are session-transient by design. ReopenLastFile
-     keeps working for the single-file case.
-   - ADD (Preferences): Options > Preferences — the FIRST Options item. A
-     category listbox (View / Behavior / CSV / Colors) with one child dialog
-     per category. EVERY program option is there: line numbers, ruler,
-     greenbar, current-line band, whitespace, find-highlight, wrap (+ fixed
-     width), tab width, freeze columns, font size, hex layout (BPL + group),
-     syntax language, theme, ESC exit, session, reopen-last, remember
-     position, prefetch, change notices, context menu, tail jump, find
-     defaults (whole word / regex), CSV header and the four custom colors
-     (live pickers + reset to theme). Extension recipe documented in the
-     source: an option = control + load/apply line; a category = dialog +
-     proc + one g_kPrefPages row. The menus can now shrink.
-   - RULER (V File Viewer style): measuring-tape look — the label sits
-     CENTERED above its tick, decads carry a tall tick, the 5s a medium
-     one, every column a small one; the ticks still paint from ONE region
-     (the 9.10 optimization). Plus V's column grid line: CLICK THE RULER to
-     drop a vertical guide at that column (click the same column again to
-     clear; hidden while word wrap is on), persisted as INI GuideCol=.
-   - INI: + LoadSession, TailJumpFirst (now reachable from Preferences too),
-     GuideCol. Stub headers gained the OEM key codes, ChooseColor and the
-     CreateDialog/GetDlgItemInt family for the Linux audit bench.
-
-   Build 11.00 (multi-document tabs):
-
-   - ADD (tabs): the window hosts SEVERAL documents. By default NOTHING
-     changes: one tab, no strip, pixel-identical to 10.x. File > New Tab
-     (Ctrl+T) freezes the current document into its slot and opens a new
-     tab showing the Lister (in the current document's folder, or the last
-     Lister folder); File > Close Tab (Ctrl+W) closes the selected tab —
-     the LAST tab is the window, so it closes 4More through the normal
-     WM_CLOSE path. A strip above the ruler appears from the second tab:
-     click selects, middle-click closes, Ctrl+Tab / Ctrl+Shift+Tab cycle.
-   - HOW (one live document): the whole program keeps running on the SAME
-     globals it always used; each additional tab is a frozen TabDoc slot
-     that the document state MOVES into (raw page bytes, view text, line
-     index, bookmarks, filter, Lister array + name pool, ZIP archive + its
-     nested stack, CSV table + parse options, code page, syntax language,
-     selection, scroll, watch baseline — pointers, no deep copies: a
-     switch is O(1) and instant). The control already points AT g_tv, so
-     a swap is a struct move plus one repaint.
-   - GUARDS: a tab operation is refused while a worker whose result lands
-     IN the view is running (async load, Find Bytes, whole-file find,
-     compare thread or its dialog, ZIP extract) — the posted result must
-     never hit the wrong document. The OS-cache prefetch and Find in Files
-     stay allowed (document-independent). Compare results die with the
-     switch (they name offsets of the page that left).
-   - FIX (leak): TV_SetText never freed the previous view text and the
-     Lister / ZIP listings delivered through it with plain-new[] buffers
-     NOT recorded in g_pViewText — every F5, sort or rebuild of a Lister
-     or ZIP list leaked the whole listing text, and leaving the mode
-     leaked it again. Ownership is now uniform: g_pViewText is the ONE
-     owner of whatever the control displays; TV_SetText frees the old
-     block and records the new one; the Lister and ZIP listings allocate
-     through AllocViewText like every other view text. The duplicated
-     free-and-record blocks in DeliverTextToEdit and the filter rebuild
-     are gone (TV_SetText owns the transition).
-   - UI: Ctrl+T used to toggle Tail File — Tail moves to Alt+T (menu hint
-     and accelerator), Ctrl+T is New Tab per the 11.00 design.
-
-   Build 10.39 (perceived performance: the wrap-mode interactions, memoized):
-
-   - PERF (wrap mode, the big one): TV_WrapRowsOfLine — "how many visual
-     rows does this logical line occupy" — now answers from a 64-slot ROW
-     MEMO keyed on (text, line, wrap width, row height). The question is
-     asked by the caret scroll, the caret positioning (end of every
-     paint), the gutter's label walk (every repaint of the column), the
-     hit test under the mouse (WM_SETCURSOR, per mouse move over the
-     column) and the PgUp/PgDn row budget — several times per line per
-     interaction, each a full TV_WrapBreak walk of the line's text.
-     Consecutive queries now read the cache; a jump to a distant line
-     re-warms it in one walk. The memo resets with the text (TV_ClearText)
-     and with the tail-append index swap (the same places the line-number
-     memos already reset).
-   - PERF/SIMP (gutter): PaintGutter's wrap walk was a hand-inlined twin
-     of TV_WrapRowsOfLine — replaced by the memoized helper, so the
-     column's labels and every other row consumer share ONE cache.
-   - PERF (caret): TV_PositionCaret's per-line row count (runs at the end
-     of EVERY paint and every caret move) routes through the same memo.
-   - FIX (syntax colors): SynColor's cache key multiplied g_clrText into
-     the theme flags' UINT ((flags) | colour*4): a colour whose bits
-     wrapped at 2^32 could collide with a DIFFERENT (flags, colour)
-     pair and serve a stale palette. The flags and the colour now key
-     two separate words; any change of either rebuilds.
-
-   Build 10.38 (audit: dead API removed; x86-32 SIMD unlocked; chunked numbers):
-
-   - DEAD (4MoreZip): ZipEntryName was exported and never called by anyone —
-     ZipEntryStat has covered every list row since 10.15 (name + dir + size in
-     one parse). Removed from 4MoreZip.cpp and the header.
-   - PERF (x86-32, the big one): the SSE2 gate demanded an x64 compiler
-     target, so EVERY 32-bit x86 build compiled all the SIMD twins (the CR/LF
-     count, the tab scan, FxScan finds, the ASCII widen of the parallel
-     decode, TV_HasWChar-class probes) down to scalar loops — although SSE2
-     is a CPU baseline on any x86 that runs a Windows this targets. The gate
-     now takes _M_IX86/__i386__ too; TV_PREFETCH follows on x86-32.
-   - PERF (all archs): U64ToWide converts in 1e9 chunks — ONE 64-bit division
-     per nine digits instead of one per digit (x86-32 paid the CRT
-     long-division helper per digit; ARM32 the division subroutine). It sits
-     on per-row paths: gutter labels every visible row, Lister/ZIP rows up to
-     20000 per repaint. Verified byte-for-byte against the old loop over
-     every 1e9-split boundary and 200k random values
-     (scripts/test_u64towide.cpp).
-   - SIMP: CharToFileOffset / OffsetToCharPos shared a 12-line twin prologue
-     (line -> [qwLine, qwNext) window + the three clamp rules); extracted
-     once as LineSpanOf.
-
-   Build 10.37 (perf: file load + text view — the last UI-thread scans):
-
-   - PERF (load delivery): the TAB SCAN moved to the load worker. TV_SetText
-     used to run TV_ScanTabs on the UI thread at every delivery of a loaded
-     page: a probe over the WHOLE text (up to 64M characters) plus, when the
-     page holds tabs, a per-line visual-width walk. That sat exactly between
-     the progress bar's 100% and the first paint of the file. RunLoadJob now
-     runs the same scan (TV_ScanTabsCore, results carried in the job:
-     iTabScan/iMaxVisCols) right after it prebuilds the line index; the
-     delivery adopts it with zero scanning. Every other delivery path
-     (view switch, preview, non-load) still scans inline, unchanged.
-   - PERF (wrap view): TV_WrapBreak scanned backwards one WCHAR at a time
-     for the break space/tab. It now probes a 64-char block, takes the LAST
-     space/tab of the block, and only keeps walking left when the block had
-     none — the same break point as before (the last candidate within the
-     wrap width), at a fraction of the comparisons on wrapped rows, which
-     repaint on every visible row of every paint.
-   - PERF (pipe/EOF loads): the over-allocated raw buffer is now shrunk to
-     the exact size ONLY when it is small (<= 4 MB). A pipe page that grew
-     to tens of MB used to pay one full CopyMemory of itself on the load's
-     critical path just to hand heap bytes back; the OS reclaims the whole
-     block at the next delivery anyway. Small stdin outputs still shrink.
-   - PERF (first paint): PREVIEW_REST_BYTES 256 KB -> 64 KB. A 300 KB file
-     on a USB stick / network share fell below the old threshold and never
-     got the WM_APP_LOADPREVIEW first paint — its read ran with the window
-     empty. Any file whose remaining page exceeds the detection window
-     itself now previews.
-
-   Build 10.36 (perf: startup — paint first, scan after):
-
-   - PERF (THE startup fix): double-click start with no file argument ran the
-     WHOLE Lister scan (FindFirstFile walk + qsort + listing render of up to
-     20000 entries) inside WM_CREATE — BEFORE the window painted once. The
-     user watched a blank frame while all of it executed. The scan now runs
-     on WM_APP_DEFERREDLISTER, posted from WM_CREATE: the window (title,
-     menu, status bar) paints FIRST; the listing replaces it a moment
-     later. A pipe on stdin still enters the Lister synchronously (nothing
-     to scan — the pipe test needs no directory walk).
-   - PERF: LoadSettings skips every profile API when the INI does not exist
-     (GetFileAttributesW probe): first run / portable copies no longer pay
-     3+ file opens+reads+parses of a missing file before the window opens.
-   - PERF: ThemeApply's pre-ShowWindow pass no longer invalidates the main
-     window or the view: the window is still hidden, so that "repaint" was
-     pure wasted scheduling; the first paint covers it (WM_PAINT is not in
-     the queue yet — nothing had painted). Dark/Borland title chrome and
-     scrollbar themes still apply exactly as before; the brushes still
-     rebuild and the gutter still re-syncs (TV_SyncState) — only the two
-     InvalidateRect calls on a HIDDEN window are dropped.
-   - Keeps 10.35 CsvRender reserve + filter + parse, single-append
-     Lister/ZIP rows, hex memcpy, U64ToWide sizes, PAR_DECODE_MIN 2 MB,
-     parallel decode, worker line index, async two-phase load.
-
-   - PERF: CsvRender reserves output from real column widths (was *80, far
-     too small for wide tables → repeated geometric reallocs of the table text).
-   - PERF: CsvParse estimates rows with a wmemchr chain and reserves that many.
-   - PERF: CsvContainsI has an all-ASCII needle fast path (no FifLower/BMP on
-     the hot probe) for typical F7 filters.
-   - Load/text path already had parallel decode (2 MB), pre-norm skip, worker
-     line index; left intact.
-   - Keeps 10.34 single-append Lister/ZIP rows, hex memcpy, U64ToWide sizes.
-
-      Version 10.34 (perf: single-append Lister/ZIP rows):
-
-   - PERF: ListerRefreshView builds each entry into a stack buffer and does
-     ONE wstring::append (was ~12 small appends + digit loops per row).
-     Date is written as fixed YYYY-MM-DD HH:MM into that buffer.
-   - PERF: ZIP list rows use the same one-append pattern.
-   - Keeps 10.33 hex partial memcpy, CSV reserve, U64ToWide sizes,
-     PAR_DECODE_MIN 2 MB, archive Enter/F3 routing.
-
-      Version 10.33 (perf: hex partial rows, CSV reserve, ZIP footer):
-
-   - PERF: BuildHexText partial (last) row also memcpy's "XX " triples.
-   - PERF: CsvParse reserves row/cell capacity up front (fewer geometric
-     reallocs on mid-size tables).
-   - HARDEN: ZIP list footer uses wnsprintfW.
-   - Keeps 10.32 Lister/ZIP U64ToWide sizes, full-row hex memcpy,
-     PAR_DECODE_MIN 2 MB, archive Enter/F3 routing.
-
-      Version 10.32 (perf: Lister/ZIP sizes, hex dump, parallel decode):
-
-   - PERF: Lister and ZIP list size columns use U64ToWide (no GetNumberFormatW
-     per row). Fat folders were spending tens of thousands of API calls on
-     locale grouping the user barely notices in a fixed-width column.
-   - PERF: BuildHexText full-row path memcpy's the precomputed "XX " triple
-     instead of three scalar WCHAR stores per byte.
-   - PERF: parallel text decode threshold PAR_DECODE_MIN 4 MB → 2 MB so
-     medium pages also split across cores.
-   - Keeps 10.31 Lister footer bounds, entry cap, archive Enter/F3 routing.
-
-      Version 10.31 (full-project: Lister footer bounds + F3 comment):
-
-   - HARDEN: ListerRefreshView footer builds with remaining-space checks
-     (optional mask/cap clauses no longer chain unbounded wsprintfW into
-     footer[300]).
-   - DOC: ID_FINDNEXT comment corrected — F3 opens as file, not like Enter.
-   - Keeps 10.30 Lister entry cap, Open filter, Session INI double-NUL,
-     archive Enter/F3 routing, extract resilience.
-
-      Version 10.30 (full-project: Lister entry cap + title bound):
-
-   - PERF/UX: ListerLoadDir stops at kListerMax (20000), same order as the
-     ZIP list cap — huge folders no longer freeze qsort + RefreshView.
-     Footer notes when the list is capped.
-   - HARDEN: Lister title uses wnsprintfW.
-   - Keeps 10.29 Open filter, bounded shell/titles, Session INI double-NUL,
-     IsBinaryData early-out, archive Enter/F3 routing, extract resilience.
-
-      Version 10.29 (full-project: Open filter + more bounded formats):
-
-   - UX: Open dialog filter lists Text/logs, Archives (aligned with ZipExt
-     tables), and Office/ODF — not only archives-first.
-   - HARDEN: title bar, ZIP error flash, Explorer /select, context-menu
-     command line use wnsprintfW with explicit buffer sizes.
-   - Keeps 10.28 Session INI double-NUL, IsBinaryData early-out, ADS bounds,
-     export cancel/NUL, archive Enter/F3 routing, extract resilience.
-
-      Version 10.28 (full-project: Session INI double-NUL + prior harden):
-
-   - FIX: SaveSettings [Session] WritePrivateProfileSectionW lacked the
-     required double-NUL terminator (only [4More]/[Recent]/[Positions]
-     terminated correctly). Could read past the stack buffer or write
-     garbage keys into the INI on some layouts.
-   - Keeps 10.27 IsBinaryData early-out, bounded titles/flash, ADS bounds,
-     export cancel/NUL, archive Enter/F3 routing, extract resilience.
-
-      Version 10.27 (full-project: binary detect early-out + bounded titles):
-
-   - PERF: IsBinaryData returns as soon as the NUL (0.5%) or control-byte
-     (10%) threshold is crossed — PE/images no longer scan the full detection
-     window after the verdict is already known.
-   - HARDEN: archive/ZIP error titles and Lister mask/tag flash strings use
-     wnsprintfW with explicit buffer sizes (was unbounded wsprintfW).
-   - Keeps 10.26 ADS list bounds, 10.25 export cancel/NUL, archive Enter/F3
-     routing, UTF-8 name truncate, GzInflate realloc, extract resilience.
-
-      Version 10.26 (full-project pass: ADS list bounds + export hygiene):
-
-   - FIX: ListAlternateStreams formats stream lines with wnsprintfW (bounded)
-     and only appends the "omitted" / open-hint footers when room remains in
-     the 4 KB list buffer — long stream names could stress szLine[420] and
-     the final lstrcatW had no remaining-space check.
-   - Keeps 10.25 export Interlocked cancel peek and page-export NUL snapshot,
-     plus archive routing / UTF-8 / GzInflate / extract fixes (10.15–10.24).
-
-      Version 10.25 (full-project pass: export cancel + page export NUL):
-
-   - FIX: ExportThreadProc page/selection path peeks g_bExportCancel with
-     InterlockedCompareExchange (was a bare volatile read; inconsistent with
-     the whole-file export path and the project's cancel convention).
-   - FIX: page-export snapshot null-terminates the private buffer and skips
-     CopyMemory when the view text is empty/null.
-   - Keeps 10.24 TAR size clamp, truncated ZIP extract resilience, archive
-     Enter/F3 routing, UTF-8 name truncate, GzInflate realloc.
-
-      Version 10.24 (TAR extract size clamp on x86):
-
-   - FIX: ZipExtract (TAR/GZ synthetic entries) clamps e->size against maxBytes
-     in ULONGLONG before casting to size_t — on x86 a >4GB size truncated and
-     could under-allocate the output buffer.
-   - Keeps 10.23 truncated ZIP extract resilience, extension simplify, UTF-8
-     name truncate, GzInflate realloc, Enter/F3 routing.
-
-      Version 10.23 (truncated ZIP extract resilience):
-
-   - FIX: ZipExtract capped (member > maxBytes) accepts any got > 0 from the
-     streaming reader. Requiring got == need failed when the central-directory
-     uncompressed size was overstated but decompression otherwise succeeded.
-   - Keeps 10.22 extension-helper simplify, gz name safety, UTF-8 truncate,
-     GzInflate realloc, Enter/F3 routing.
-
-      Version 10.22 (extension-helper simplify + gz name safety):
-
-   - SIMP: ZipExtIsArchive / ZipExtIsOpenable / ExtIsGzFamily no longer call
-     ExtIsTarGz (.tar.gz already matches via extension ".gz" in kArchiveExts).
-     ExtIsTarGz remains only for ZipOpen's inflate→TAR vs single-file choice.
-   - FIX: ZipOpenGzSingle only strips .gz/.tgz/.svgz when WideCharToMultiByte
-     succeeds (avoids using an uninitialized stack buffer on conversion failure).
-   - Keeps 10.21 UTF-8 name truncate, GzInflate realloc, Enter/F3 routing.
-
-      Version 10.21 (UTF-8 name truncate + GzInflate realloc):
-
-   - FIX: ZipCopyName drops the lead byte of a truncated multi-byte UTF-8
-     sequence (was leaving an incomplete character → invalid UTF-8 in the
-     archive list for long non-ASCII names).
-   - Keeps 10.20 GzInflate realloc clip, full Enter/F3/sibling routing.
-
-      Version 10.20 (GzInflate clip without peak alloc):
-
-   - PERF: GzInflate oversize clip uses realloc in place (tinfl/malloc heap)
-     instead of malloc+memcpy+free — lower peak RAM on huge .gz payloads.
-   - Keeps 10.19 nested ZipExtIsOpenable, full Enter/F3/sibling routing,
-     sticky-flag hygiene, single ZipEntryStat.
-
-      Version 10.19 (nested-member Openable + archive routing complete):
-
-   - FIX: nested archive detection (Space inside a member) uses
-     ZipExtIsOpenable so a nested Office container is listed, not shown raw.
-   - Keeps 10.18 ZipExtIsOpenable API, Lister Enter → EnterZipMode for
-     archives+Office, LoadFile gate = ZipLooksLikeZip, sticky-flag hygiene,
-     single ZipEntryStat, F3 = always raw text/hex/CSV.
-
-      Version 10.18 (archive API cleanup + Enter for Office containers):
-
-   - API: ZipExtIsOpenable (archives + .docx/.xlsx/… by extension, no I/O).
-   - FIX: Lister Enter uses ZipExtIsOpenable → EnterZipMode also for Office
-     containers (was only ZipExtIsArchive).
-   - SIMP: LoadFile archive gate is just ZipLooksLikeZip (already does
-     extension + magic; dropped redundant ZipExtIsArchive OR).
-   - Keeps 10.17 sibling-nav flag clears, sticky-flag hygiene, single
-     ZipEntryStat, F3 = always raw text/hex/CSV.
-
-      Version 10.17 (sibling-nav + full archive-routing sweep):
-
-   - FIX: ViewSiblingFile (Space/Bksp across directory files) clears
-     g_bLoadSkipArchive / g_bZipOpenAsFile so a prior F3 cannot force the
-     next sibling archive into raw Hex instead of its member list.
-   - Keeps 10.16: Lister Enter → EnterZipMode for known archive extensions;
-     ZipFree clears flags; sticky clears on cancel/fail/ResetViewer; single
-     ZipEntryStat in ZipStartExtract; F3 = always raw text/hex/CSV.
-
-      Version 10.16 (full archive-routing sweep):
-
-   - FIX: Lister Enter/Space on a known archive extension calls EnterZipMode
-     directly (never goes through LoadFile's skip-flag path).
-   - FIX: ZipFree clears g_bZipOpenAsFile / g_bLoadSkipArchive.
-   - Keeps 10.15 sticky-flag clears on cancel/fail/early-exit/ResetViewer/
-     Enter/Space/sibling-nav, single ZipEntryStat in ZipStartExtract, and
-     F3 = always raw text/hex/CSV (never list / never nest).
-
-      Version 10.15 (Enter/Space/F3 archive routing + sticky-flag fix):
-
-   - FIX: Enter/Space on ZIP/GZ/TAR from the Lister always enter the archive
-     list. A leftover F3 "view as file" flag (cancelled/failed F3) no longer
-     forces raw Hex instead of the member list.
-   - FIX: F3 always views text/hex/CSV of the raw bytes; never enters the
-     archive list and never nests a member that looks like another archive.
-   - FIX: g_bZipOpenAsFile / g_bLoadSkipArchive cleared on every early-exit,
-     cancel, fail, ResetViewer, Enter/Space and sibling-nav path.
-   - PERF: ZipStartExtract uses one ZipEntryStat (name + size) instead of
-     ZipEntryName + ZipEntryStat.
-   - Keeps 10.14 compound .csv.gz / DBF width polish.
-
-      Version 10.14 (archives + tables polish):
-
-   - FIX: CsvExtKind recognizes compound names (file.csv.gz, file.json.gz).
-   - FIX: DBF column widths use declared field lengths as a floor (schema-
-     aligned grid; short samples no longer collapse columns).
-   - Keeps auto-table for ZIP/GZ members and leave-HEX for DBF tables.
-
-      Version 10.07 (.csv.gz table + DBF view polish):
-
-   - FIX: archive members (.csv inside .gz/.zip, .dbf, …) auto-enable the
-     table view by leaf name (CsvExtKindAny).
-   - FIX: after DBF table, UpdateStatusBar so the bar is not stuck on Hex.
-   - Keeps 10.06 field trim / leave-HEX / CsvStats trimmed widths.
-
-      Version 10.06 (DBF column widths + text view):
-
-   - FIX: DBF N/C/F fields trim leading and trailing spaces (leading pads
-     inflated widths and broke grid alignment).
-   - FIX: after a DBF table is built, leave HEX for a text encoding so the
-     gutter shows line numbers and the bar is not "Hex (CSV)".
-   - PERF: CsvStats measures width on trimmed cell content.
-
-      Version 10.05 (table/archive polish):
-
-   - SIMPLIFY: NdjsonParse reuses JsonParseObject (less code, nested keys work).
-   - PERF/CLEAN: drop redundant g_csvPrn resets inside parsers.
-   - Keeps 10.04 DBF-on-hex auto-table fix.
-
-      Version 10.04 (DBF opens as table, not hex):
-
-   - FIX: after load, "hex page never CSV" cleared g_bCsvMode for .dbf/.dbk
-     even when auto-table had just been armed. Detector correctly picks HEX
-     for binary DBF; ApplyCsvMode(true) must still run for kind 6.
-
-      Version 10.03 (post-C2181 polish):
-
-   - FIX: ApplyCsvMode off-path indentation (harmless leftover from dead-flag removal).
-   - PERF: one CsvExtKind() for the whole ApplyCsvMode entry (hex gate + parse).
-   - PERF: JSON flatten pads prior rows only when new keys appeared.
-   - PERF: ZipOpen resolves .tgz extension once.
-   - TAR zero-block remains ARM-safe (memcpy of 8-byte words).
-
-      Version 10.02 (full-project review):
-
-   - DEAD: removed g_csvNdjson (write-only flag never read).
-   - README updated for TAR/gzip archives, PRN/NDJSON/JSON/DBF tables.
-   - Keeps 10.01 fixes (export selection, DBF empty, JSON depth, gzip retry,
-     SynIsKeyword length filter, single CsvExtKind on load).
-
-      Version 10.01 (review of 9.18 → 10.00):
-
-   - FIX: Export selection (mode 3) wrote the whole file (ExportThreadProc only
-     treated mode 1 as page text). Modes 1 and 3 both use the page snapshot.
-   - FIX: empty DBF (header only) is a valid table; hdrLen == file size allowed.
-   - FIX: JSON flatten depth-limited (32) to avoid stack blow on hostile input.
-   - PERF: SynIsKeyword fold path skips by length before SynCmpFold.
-   - PERF: one CsvExtKind() call on load (was two).
-   - Gzip inflate: retry with trailer present if body-without-trailer fails.
-
-      Version 10.00 (DBF / JSON tables):
-
-   - Table view: dBase .dbf / .dbk (memo via sibling .dbt / .fpt when present).
-   - Table view: .json flattened with path notation (a.b[0].c → columns).
-   - Keeps 9.19 archives (TAR/gzip) and PRN / NDJSON table support.
-
-      Version 9.19 (TAR / gzip archives + PRN / NDJSON tables):
-
-   - Archives: .tar, .gz, .tgz, .tar.gz, .svgz open in the same list mode as
-     ZIP (512-byte TAR headers; gzip via tinfl). Members extract to memory.
-   - CSV table: .prn (space columns, collapsed runs), .ndjson / .jsonl
-     (flat JSON objects → columns from keys, header row).
-
-      Version 9.17 (perceived performance — repaint only what changed):
-
-   - STUDY: the latency paths a user FEELS were read end to end — erase
-     handling, caret movement, lister/ZIP selection moves, wheel scrolling,
-     page flips, the current-line band, and the paint's per-row work.
-   - MAIN WIN (Lister / ZIP list): a focus move changed TWO rows, but
-     TvFocusRow invalidated the WHOLE control — every arrow key paid a full
-     listing-page repaint (header, every row's runs, footer). The selection
-     is widened AFTER TV_ScrollCaret's delta, so that delta never saw the
-     highlight: TvFocusRow now runs the same delta again for just the
-     widened span. Hammering DOWN a big directory now repaints 2 rows per
-     key instead of ~60. ZipFocusSel delegates to TvFocusRow, so both lists
-     get it. Scroll changes still blit (TV_ScrollRows) and repaint only the
-     exposed strip, as before.
-   - COMPANION FIX: the 9.09 in-place tag patch (ListerToggleTag) rode the
-     full invalidate to refresh the patched footer digit — it now
-     invalidates the footer line explicitly through the new
-     TvInvalidateTextRow (one-row rect; wrap/missing metrics fall back to
-     a full repaint). The patched ROW itself repaints through the
-     selection delta.
-   - AUDITED ALREADY-OPTIMAL (left untouched): both WndProcs answer
-     WM_ERASEBKGND with 1 and every InvalidateRect passes FALSE (no
-     background erase anywhere); text-view caret moves use the 5.5
-     selection delta plus the row-scoped current-line band (5.8), and
-     invalidate NOTHING when the selection is empty; wheel scrolling blits
-     with the cached lines-per-notch (6.21); TV_LineFromChar is memoized;
-     brushes, fonts, locale and key-repeat stages are all cached; loads
-     are async with the first page painted on WM_APP_LOADDONE.
-
-   Version 9.16 (keyboard audit — one ESC chain, F3 routes final):
-
-   - AUDIT: every keyboard route re-read end to end (message loop,
-     TextViewProc WM_KEYDOWN Lister/ZIP/general branches, WM_CHAR, the
-     frame's WM_KEYDOWN, the accelerator table).
-   - FIX (ESC): the subclass carried its own copy of the frame's ESC chain
-     and it had DRIFTED — it was missing the export / hash / FIF / compare
-     cancel branches, so ESC in the viewer (where this control eats the
-     key first) closed the whole program while those jobs ran. The chains
-     are now ONE: the control forwards VK_ESCAPE to the frame, whose
-     cancel-first chain (byte search → export → hash → FIF → compare →
-     find dialog → ZIP extract → Lister/ZIP returns → "ESC to Exit") is
-     the single owner. ~40 duplicated lines gone; ZIP-list and Lister ESC
-     behaviour unchanged.
-   - F3 FINAL ARCHITECTURE (all builds, no double-fire):
-     * Lister / ZIP list: the message-loop pre-translate (9.15) opens the
-       selection BEFORE any accelerator or proc can touch the key. The
-       keydown VK_F3 cases (9.14) were provably unreachable — removed.
-     * Text view: the ID_FINDNEXT accelerator handles plain F3 in table
-       builds; the keydown's plain-F3 case (NEW, 9.16) is the table-less
-       fallback. Ctrl+F3 / Shift+F3 unchanged.
-     * The Find Next MENU item keeps opening the selection in Lister/ZIP
-       mode (9.12 routing, reachable by mouse).
-   - FIX (ZIP list): BACKSPACE now mirrors the Lister's "one level up" —
-     out of the archive to the directory Lister — instead of falling
-     through to the general handler, which only beeped.
-   - Verified clean: TV_KeyStage needs no WM_KEYUP bookkeeping (pure
-     timestamp state); ViewSiblingFile already guards ZIP modes; Ctrl+C /
-     Ctrl+A keydown fallbacks stay reachable in table-less builds; the
-     census stays at 0 unused symbols.
-
-   Version 9.15 (F3, third report — loop-level pre-translate):
-
-   - FIX: F3 in the Lister / ZIP list now opens the selected entry from THE
-     MESSAGE LOOP ITSELF: the pre-translate step runs BEFORE
-     TranslateAccelerator, so it beats whatever the binary's accelerator
-     table does with VK_F3 — including a stale .res that swallows the key
-     into a command id this source never sees. Zero dependence on resource
-     vintage; Enter and Space are untouched. This restores the loop-level
-     interception that 9.01 removed (the 9.01 assumption — "the .rc always
-     delivers F3 as ID_FINDNEXT" — is falsified by three field reports).
-   - The other two routes stay: WM_COMMAND ID_FINDNEXT (table-equipped
-     builds) and the control's WM_KEYDOWN VK_F3 case (no-table builds).
-     Only one path can fire per keypress. A find dialog keeps the key
-     first, exactly as before.
-
-   Version 9.14 (F3, second report — layered fix):
-
-   - FIX: F3 STILL opened nothing in one real build. The 9.12 routing in
-     WM_COMMAND(ID_FINDNEXT) is correct, but it presumes the accelerator
-     table actually delivers VK_F3 — that build's resources did not (a
-     stale .res / a build without the current .rc), and 9.12 had REMOVED
-     the keyboard fallback that would have covered it. Defense in depth
-     now: BOTH paths exist. WM_COMMAND ID_FINDNEXT opens the selection in
-     Lister / ZIP mode (table-equipped builds), AND the control's WM_KEYDOWN
-     keeps case VK_F3 -> ListerOpenSelected / ZipOpenSelected (and F5-F6-F7-
-     F8 -> rescan / sort) for builds without the table. They cannot double-
-     fire: TranslateAccelerator consumes the key before the control sees it.
-     Enter and Space were always unaffected (no accelerator involved).
-   - If F3 still does nothing after rebuilding BOTH 4More.cpp AND 4More.rc
-     (or relinking the .res), the key never reaches the program: check that
-     the running exe is the new build (About shows 9.14).
-
-   Version 9.13 (deep dead-code sweep + simplification):
-
-   - DEAD-CODE CENSUS (new scripts/deadscan.py): every file-scope macro,
-     variable and function is counted against its real call sites —
-     0 dead macros, 0 never-read / write-only file-scope variables, 0
-     uncalled functions (the scan's only candidates were the entry point
-     and two calls it mis-read: BuildLocaleInfo runs once under its lock;
-     CmpByteFiles is the byte-compare fallback). The compiler census
-     (-Wunused-function / -variable / -but-set-variable) was already clean.
-   - SIMPLIFIED: the two hex row-shade helpers (TV_HexAsciiBg 93%/+18 and
-     TV_HexCaretBg 88%/+34) collapse into one TV_HexShade(c, lightPct,
-     darkAdd) — identical colors, one derivation, both tints documented
-     together.
-   - PERFORMANCE AUDIT (Win32/Win64, x86, x64, ARM64): no GDI object is
-     created per paint (every CreateSolidBrush / CreatePen / CreateFont
-     site is a cache or a one-time init), ThBrush's 24-slot cache covers
-     the per-frame palette (face / zebra / ASCII / caret tints), the paint
-     paths stay O(1) per row, and -O2 syntax builds pass for x86, x64 and
-     ARM64.
-
-   Version 9.12 (the real F3 fix + dead-key cleanup + audit polish):
-
-   - FIX (the 9.11 F3 never fired): F3 is an ACCELERATOR — "VK_F3
-     ID_FINDNEXT" in 4More.rc — so TranslateAccelerator answers it in the
-     message loop and a WM_KEYDOWN case can never see it. The Lister / ZIP
-     behaviour now lives in the WM_COMMAND ID_FINDNEXT handler (the same
-     mode-first pattern the F5-F8 handlers already use): in the Lister or
-     ZIP list F3 views the selected entry, exactly like Enter and Space.
-   - DEAD CODE: the unreachable VK_F3 / VK_F5 / VK_F6 / VK_F7 / VK_F8 cases
-     in the WM_KEYDOWN Lister and ZIP branches are gone (the accelerator
-     table owns those keys; their handlers live in WM_COMMAND). Ctrl+F3 /
-     Shift+F3 stay (not accelerators, reachable).
-   - AUDIT: the 4 remaining sign-compare warnings were stub artifacts —
-     DragQueryFileW / GetMenuItemID / HeapSize in the test rig now return
-     what the real Windows headers return (UINT / SIZE_T); the census is
-     clean (0 warnings beyond the known constexpr-artifact set).
-   - Lister: the rows zebra like the CSV table (the same quiet per-theme
-     tint on every second entry); the selected row's band still wins.
-   - No text-model change; all paint paths remain O(1) per row.
-
-   Version 9.11 (Lister usability + viewer polish):
-
-   - NEW: F3 opens/views the selection in the Lister and in the ZIP list,
-     exactly like Enter and Space (the classic "view" key); the hint lines
-     say so.
-   - Lister: the SELECTED entry sits on the header band with its name in
-     bold — the caret row was easy to lose in a long listing.
-   - CSV: zebra striping on the data rows (a quiet per-theme tint; the
-     header row and rule unchanged), so dense tables track across columns.
-   - Hex: the byte under a collapsed caret gets a soft highlight on its 2
-     hex digits AND on its ASCII twin — the 6.24 inspector and the status
-     bar read exactly that byte; until now a 2-pixel caret bar was the only
-     indicator. Paint-time only (O(1) per row), a real selection keeps its
-     own colors, scrolled-out cells are skipped.
-   - Gutter: the caret row's line number / offset is drawn once more in an
-     accent colour after the batch paint, so the row the inspector reads is
-     findable at a glance (the column itself stays the quiet 5.9.6 gray).
-   - No change to the text model: everything here is paint-time or key
-     routing, so the caching and dirty-clip systems are untouched.
-
-   Version 9.10 (function-by-function audit of the whole file — every line re-read):
-
-   - FIX: the whole-file REGEX scan dereferenced one WCHAR BEFORE the chunk
-     buffer: on a chunk whose start is not a proven line break the anchored
-     path passed match_prev_avail with first == the allocation start, and the
-     engine read pT[-1] (heap under-read + wrong anchors). The flag stays off
-     at the buffer start; the non-anchored path suppresses the phantom \b
-     there with match_not_bow instead.
-   - FIX: WfDecodeChunk KEPT a leading lone low surrogate that the byte/char
-     walkers drop — every whole-file hit on a chunk that starts mid-astral-
-     pair landed 2 bytes off. The UTF-32 walkers counted a unit above 0x10FFFF
-     as 2 chars where the decoder emits ONE U+FFFD: hits shifted after it.
-   - FIX: RunLoadJob leaked the file handle when the 64 KB head allocation
-     failed (the bad_alloc path closes it; the early return did not).
-   - FIX: the three OOM paths of ApplyFilterToPage returned with g_bFilter
-     still true — Go To / Char Inspector demanded "Turn the filter off first"
-     while the FULL page was on screen. Same fix in SetView's SEH fallback to
-     hex (it kept the stale filter; the direct hex path already cleared it).
-   - FIX: IniSplitSection overshot the next INI line by one WCHAR per trimmed
-     leading space: a space-indented line silently dropped every entry after
-     it (positions, recents, settings).
-   - FIX: TV_PaintChunkText re-derives the block-comment carry where
-     synthesis resumes past a raw-drawn selection — a block comment opened
-     or closed inside the selected span mis-colored the row tail and
-     poisoned every following row's carry (the pre-selection run left the
-     state at iSelLo).
-   - FIX: SynTokenize's Pascal '%' number opener admitted any char <= '1'
-     (0/1 were already covered by the digit alternative): "50% done" in a
-     .pas painted as a number token.
-   - FIX: GutterWidth sized the line-number column for the FILTERED count
-     while the labels print ORIGINAL numbers — 7-digit labels clipped in a
-     4-digit column. ListerTagMatching's status flash could write past its
-     160-char buffer (pattern up to 127 + 5-digit count) — sized for both.
-   - FIX: ViewClipboardAsFile did not sync g_iLastTextView (the 6.16
-     hex-to-text toggle returned to the previous file's stale encoding).
-   - FIX: an invalid Find regex no longer launches the whole-file worker
-     (it just fails there a second time); Find All no longer steals focus
-     from the Find dialog (the 5.8 rule SelectHit already followed).
-   - SPEED: Find Next / Find All / Highlight Matches / Filter Lines share one
-     SIMD candidate scan (FxScanOne/FxScanPair — the TV_HasWChar technique,
-     16 chars per pass, both first-char spellings in one compare). The plain
-     whole-word walk lost its per-rejection NUL probe, which was quadratic on
-     NUL-heavy pages, and returns directly once the scan covered the page.
-   - SPEED: Ctrl+C / Copy writes the selection DIRECTLY into the clipboard
-     block (one copy instead of a growing wstring plus a second memcpy; the
-     appended existing text is bounded by GlobalSize). The ruler paints all
-     its ticks with ONE FillRgn (was one FillRect per visible column per
-     scroll tick). The compare listbox fill batches (WM_SETREDRAW +
-     LB_INITSTORAGE). Find in Files folds the pattern once per file; the
-     filter hoists the pattern length out of its per-line loop.
-   - PORT: the SIMD gates (SSE2 / NEON) are Windows-only now — they assume
-     the 2-byte WCHAR of Windows UTF-16; a 4-byte-wchar_t platform compiles
-     the scalar twins instead (found by the behavior harness).
-   - Dead code removed: the unreachable CharLowerW fallback in FifLower (c is
-     a 2-byte WCHAR), the always-true cExpand > 0 gate, a duplicate ZIP-cancel
-     exchange, the never-false cchChunk guard, a dead cchPat clamp, a dead
-     filter re-apply after FilterClear, the write-only g_genBytesDone, a
-     never-indexed +1 allocation. HexCaretOffset's formula is extracted once
-     (HexCharOffsetUnclamped) so the inspector and hex-selection copies
-     cannot drift from it again (both also gain the iLS<0 guard).
-
-   Version 9.09 (full-code sweep: correctness, memory and performance):
-
-   Build fixes (MSVC C3861):
-   - FIX: WatchResetBaseline (the tail timer's in-place-append re-base) and
-     RegexHasAnchor (the anchor verdict GetCachedRegex records) were used
-     before their definitions: forward declarations added (WatchResetBaseline
-     is static, matching its definition). The whole file now passes a full
-     name-resolution compile (stub rig, g++ -fsyntax-only): zero C3861-class
-     errors remain.
-
-   Second-pass sweep (fresh audit of the 9.09 edits + Lister/ZIP/TV core):
-   - FIX (own 9.09 bug): Go To offset in a filtered view translated the
-     target through g_pFilterOrig the WRONG way (shown → original fed back
-     into the filtered index = row 0 again). The kept-line INDEX k from the
-     binary search is the row.
-   - FIX (own 9.09 bug): TV_PaintSynRuns' left skip tokenized from iA2 with
-     the comment state of iA — a block comment opened/closed inside the
-     skipped prefix mis-painted the whole visible tail. The seed is
-     re-derived at the skip point.
-   - FIX (pre-existing, sharpened by 9.09): the match overlay SKIPPED its
-     redraw when a span started 2+ cells left of the paint origin — the
-     highlight's FillRect erased glyphs and nothing restored them. The
-     redraw now rebases (invisible leading chars skipped, the partially
-     visible one redrawn, rc clips the run).
-   - FIX: the status-bar early-out cache omitted the page window
-     (g_qwBase/cbFile) — percent and hex offset stayed stale after a page
-     change with the caret at 0.
-   - FIX: ESC ordering — a ZIP extract in flight now outranks the Lister
-     return at the frame level (the keydown path already did), and
-     ListerReturnFromFile refuses while g_pZipJob runs (ZIPDONE could
-     force-render the member back over the Lister).
-   - FIX: the ZIP worker fallback released the job pointer BEFORE closing
-     the archive — a racing EnterZipMode could open a new archive into
-     g_pZip and the close would take that one. Close first, release last.
-   - FIX: WM_DESTROY never waited for the ZIP extract worker (its handle
-     was closed at launch): the job and archive could leak on exit.
-     g_hZipThread kept + bounded join, mirroring the load path.
-   - FIX: a ZIP member larger than CB_TEXT_MAX rendered as if complete (the
-     adoption could not tell truncation from completion). ZipStartExtract
-     records the member's real size (ZipEntryStat) and the adoption flashes
-     the truncation. g_cbFileTotal stays the shown size: the pager must not
-     walk the synthetic member path.
-   - PERF: TV_VisCol gained a 2-slot LRU memo (like TV_LineFromChar's): one
-     caret move asked the same (lineStart, caret) pair 3-4 times, each miss
-     walking every tab back to the line start.
-   - PERF: TV_PaintChunkTabs probed the WHOLE chunk for a tab per painted
-     row; the probe now stops at the last visible column (a tab beyond it
-     moves nothing on screen).
-   - PERF: ListerRescan's tag restore rebuilt a std::wstring per comparison
-     (O(n log n) allocations per F5): one two-pointer merge.
-   - PERF: Lister/ZIP listing reserves cover the fixed header (the old
-     budgets forced one extra full-buffer realloc+copy per refresh/Ins).
-
-   Third-pass sweep (fresh audit of the 2nd-pass edits + CSV/hex/encoding
-   + remaining hot paths; the full file still passes the name-resolution
-   compile rig with zero errors):
-   - FIX (own 2nd-pass bug): ListerRescan's tag restore merged two pointers
-     over an ordering the list does not have (group > size/date > name,
-     reversible) — tags were silently dropped. Order-independent
-     heterogeneous lower_bound, still allocation-free.
-   - FIX (own 2nd-pass bug): the match overlay's left rebase counted CELLS
-     as CHARS; with tabs on, a tab straddling the edge skipped glyphs that
-     were never redrawn. The tabs path rebases by column via TV_CharOfCol.
-   - FIX: a text-to-text view switch (and SetAnsiCodePage) rebuilt the FULL
-     page but left the filter state describing the old subset: "(filtered)"
-     stayed in the status bar, bookmarks were blocked and Go To binary-
-     searched stale originals. The filter is re-applied before any line
-     translation, like page landings do.
-   - FIX: Filter Lines and the CSV table fought over the page text — either
-     order desynced g_pFilterOrig or the model. One rule at both gates:
-     the filter wins (ApplyCsvMode refuses while a filter is on; turning
-     the filter on drops the table), FilterClear resets the CSV flags, and
-     page/ZIP landings keep their order guarded.
-   - FIX: bookmarks were allowed in CSV mode but stored RAW-page offsets
-     computed from the RENDERED table line — wrong by one line even
-     unsorted, arbitrary after a sort, and persisted to the INI. Refused
-     with a hint, like the filter guard.
-   - FIX: CsvParse treated a mid-cell quote as the start of a quoted run
-     ("He said "hi", ok") — the row collapsed to fewer columns and every
-     later column misassigned in sort/filter/caret. RFC 4180: a quote is
-     structural only at the start of a field.
-   - FIX: WfCharsOfBytes / WfBytesOfChars did not mirror the decoder's
-     dropped leading LOW surrogate (page base splitting an astral pair) —
-     every mapping on such a page's first line was one unit off.
-   - FIX: Find All's regex path claimed "4,000,000+" without verifying a
-     match follows the cap (exactly kMaxCount matches showed a false cap);
-     it now probes the remaining segments like the plain path.
-   - FIX: the ZIP extract truncation flash reused a helper that does not
-     exist; it now uses FormatU64Locale (the compile rig caught it).
-   - DOC: CsvRender's caret contract described the opposite of what the
-     callers do (same VISUAL row after a sort = a different record).
-   - PERF: TailAppend no longer allocates and copies the whole page (up to
-     128 MB) plus the whole line index on EVERY 2 s tick: the raw buffer
-     and the index are reused in place while slack holds (pointer-keyed
-     slack record + HeapSize as the authority, so no stale state can
-     overwrite the heap); slack-sized allocations for the next tick.
-   - PERF: Highlight Matches' slow path (wrap / tabs / regex) scanned to
-     the line END on every paint; it now clamps to what the paint reaches
-     (wrap: the rows still to draw times the wrap width; no-wrap:
-     TV_CharOfCol over the visible columns). A minified 32 MB line with
-     Highlight all no longer rescans itself per scroll tick.
-   - PERF: TV_VisCol forward-extends from its memo slot — an arrow-key
-     walk on a tabbed line costs one wmemchr over the keystroke delta
-     instead of a walk from the line start.
-   - PERF: Find-in-Files folds the whole BMP through the table (chars above
-     0xFF used to hit CharLowerW per char per line per file); UTF-16LE
-     files decode with one memcpy instead of a per-char shuffle.
-   - FIX: the stdin loader's geometric growth used the THROWING new[] in
-     the worker thread (std::terminate on OOM); nothrow + bOOM, like every
-     neighbor.
-   - ListerToggleTag now patches the listing IN PLACE (tag char + footer
-     digits, same-length only) and falls back to the rebuild whenever any
-     length would change (first tag, digit-count growth, off-model layout):
-     Ins stops rebuilding the whole listing text.
-
-   Memory / crash:
-   - FIX: RunLoadJob's exact page allocation (new BYTE[cbFinal]) fell
-     THROUGH to the map/ReadFile block when it failed: up to the page cap
-     was copied into the <= 64 KB detection buffer (heap overwrite on x86
-     under memory pressure). The whole map/read block now lives inside the
-     allocation's else.
-   - FIX: a whole-file find / export chunk whose mapped page faults during
-     WfDecodeChunk orphaned the decoded buffer (allocated, published only
-     after the loops): WfDecodeChunk now publishes pOut->pText before the
-     decode and runs it under its own SEH jacket, freeing on fault.
-   - FIX: WfChunkEnd (the chunk-boundary line-break search) dereferenced
-     the mapped view OUTSIDE the SEH jacket: a truncation mid-scan escaped
-     to the last-chance filter and killed the process. Both calls moved
-     inside.
-   - FIX: WM_APP_EXPORTDONE kept g_pExportCopy alive until the next export
-     or WM_DESTROY: up to a full page of text per export. Freed in the
-     handler.
-   - FIX: F4 / Shift+F4 (CompareGotoHit) had no busy guard and could read a
-     half-written compare entry while the worker was still appending.
-   - FIX: a whole-file find done queued behind the ESC that reaped its
-     worker fell into Find Bytes' branch (g_bWFActive already cleared) and
-     jumped with stale results. Done messages now carry a search
-     generation; FRESH means the last launch, older ones are dropped
-     wholesale (the fix's own behavior test caught that "any known
-     generation" still misrouted and closed the new worker's handle).
-   - FIX: a file whose handle cannot size itself (path-opened pipe, raw
-     device) clamped the detection window to 0 and showed a silent empty
-     page: unsized handles now read EOF-driven like stdin.
-   - FIX: Find in Files reported "(no matches)" when its 2 MB scan buffer
-     failed to allocate; OOM now says "(not scanned: ...)".
-   - FIX: a truncated [Positions] INI section was parsed and written back
-     (permanent loss of the tail); both PosLookup and PosStore refuse a
-     full buffer now.
-   - FIX: a page that STARTS on the second half of a UTF-16 surrogate pair
-     copied a lone low surrogate into the view (one garbage cell, an
-     invalid WCHAR into Copy/Find): skipped, mirroring the trailing-high
-     guard.
-   - FIX: StartPage failing mid-print still reported "Print job sent." —
-     the printer stopping at page N now says so.
-   - FIX: the status-bar cache ignored the ANSI code page: after Options >
-     Encoding > More code pages the label could stay stale until the caret
-     moved.
-   - FIX: the last hex page could end one row short of EOF (LastPageBase
-     rounded up to 16, LoadPage floors to HexBpl=32): Ctrl+End needed an
-     extra PgDn. LastPageBase rounds to the row the loader aligns to.
-   - FIX: Tail File refreshed only on a SIZE change: a same-size rewrite in
-     place (editor save, dd) stayed stale. The write time is compared too
-     (and re-based after an in-place TailAppend).
-   - FIX: GoTo offset with the FILTER
-     on parked the caret on line 0 of the filtered subset; the offset now
-     translates through g_pFilterOrig (exact kept line, else the nearest at
-     or before).
-   - FIX: whole-file find treated every chunk start as a line start:
-     UTF-16/32 stride-aligned chunks and raw ReadFile cuts reported phantom
-     ^ / whole-word hits mid-line. The chunk's line-boundary verdict is now
-     proven (one unit peeked back inside the SEH jacket; the fallback
-     assumes NOT), and the decode path gained a 256-byte overlap so matches
-     crossing a chunk edge are found (the byte path already had 512).
-   - FIX: in the ZIP list, END / arrow walks / backwards entry could select
-     an entry past the painted 20000-row cap (invisible, but Enter
-     extracted it); ZipFocusSel's clamp used the FULL count and its
-     fallback landed on the blank line before the footer. All list-mode
-     selections now stay inside the painted range and the fallback takes
-     the last entry row.
-
-   Performance:
-   - SynTokenize ran over the WHOLE chunk (a whole logical line in no-wrap)
-     for every repaint, and the tail DrawRun handed GDI every glyph:
-     TV_PaintSynRuns now clamps to the visible columns and re-derives the
-     comment carry with one bounded SynBlockStateAt.
-   - WfDecodeChunk/OOM paths aside, the parallel decoder bailed out of a
-     minified page with one giant cell only AFTER spawning threads: it now
-     checks the largest cell first (a cell absorbing over half the page
-     means no parallelism to win — the serial path is faster).
-   - Find Plain Before (Shift+F3): the case-insensitive first-char filter
-     let every char >= 128 through to a CompareStringOrdinal that could
-     never match an ASCII pattern... reviewed and KEPT: ordinal folding
-     really does map U+212A -> K / U+0131 -> I, the skip would have
-     introduced false negatives.
-   - Find in Files folded case with a CharLowerW API call per char >= 0x80:
-     a one-time Latin-1 table (built from the same call) replaces it.
-   - RegexHasAnchor re-walked the pattern per match attempt (millions of
-     walks for a common single-char pattern): the verdict now rides the
-     compiled-regex cache.
-   - The multi-line comment state seeded only at the first visible line: a
-     partial repaint exposing a strip deep inside a wrapped block-comment
-     line painted comment text as code and poisoned the carry below (one
-     bounded reseed at the first painted row fixes both).
-   - OpenClipboard failed without retry under clipboard-manager contention
-     and a failed plain Ctrl+C was silent: 5 attempts with sleeps, and the
-     failure flashes.
-   - The one-shot sibling scan sorted MAX_PATH-sized slots with qsort
-     (~52 MB of swapping per 100k files): an index array with std::sort.
-   - ShowStatistics walked the page twice (words, then longest line): one
-     pass, identical counts.
-   - The match overlay's per-span redraw handed GDI an unclamped regex
-     span; clamped to the visible columns.
-   - RunLoadJob's unsized-file path and the mapped-copy cancel cadence were
-     re-checked; the 6.00 single-memcpy trade stays (documented decision).
-
-   Deferred with rationale (real but risky-to-retrofit): caret rows deeper
-   than one window inside a wrapped line cannot be shown (the scroll state
-   is a LINE number; showing a sub-row needs row-offset scrolling across
-   paint/gutter/hit-test); UpdateStatusBar's TV_VisCol tab walk on very
-   long lines; the tail's whole-page copy per 2 s tick (worker splice);
-   anchored whole-file regex on empty lines.
-
-   Version 9.08 (ZIP / Lister navigation):
-   - FIX: Backspace from a plain file into a sibling .zip (the file that
-     FOLLOWS the archive in the folder) opened the archive list with member
-     0 selected. Walking BACKWARDS into an archive now starts at its LAST
-     file member — the exact mirror of Space forward, which keeps starting
-     at the top. One-shot flag (g_bZipEnterBackwards): seeded by both
-     ViewSiblingFile paths (Lister cache and one-shot scan) only when the
-     target is an archive, captured and cleared at LoadFile's head (every
-     early return forgets it) and consumed in EnterZipMode, so a refused or
-     non-ZIP landing can never steer a LATER zip open to its last member.
-   - FIX: END in the ZIP archive list selected the last ENTRY, which can be
-     a directory: Enter from there did nothing (ZipOpenSelected's guard ate
-     the key silently). END now walks back to the last FILE member, the
-     same walk the 9.06/9.08 backwards entries use.
-
-   Version 9.06 (full-project review of the 9.05 code, focus on syntax
-   highlighting, printing and dialogs):
-   - FIX: Backspace past the FIRST member of a ZIP closed the archive and
-     opened the previous sibling FILE of the .zip (ViewSiblingFile). The
-     documented behaviour is the mirror of Space: land on the LAST non-dir
-     member of the previous sibling archive. ZipViewSibling(-1) now walks
-     back to the previous .zip of the folder, opens its list with its LAST
-     file member selected (Enter from there re-opens the archive), instead
-     of replacing the ZIP view with a random neighbouring file.
-   - FIX: printing ran to the end once StartDocW began — up to 2000 pages
-     with no way out. The page loop now peeks ESC (GetAsyncKeyState: the
-     print loop owns the UI thread, so the queue is blocked and only the
-     async key state can be seen), closes the open page / document and
-     reports "Print cancelled at page N".
-   - FIX: a failed StartDocW (printer removed, spooler down) was silent:
-     no page printed and no message, the status bar said nothing at all.
-     It now flashes "Could not start the print job."
-   - FIX: SynBlockStateAt (the multi-line comment state seeded at the first
-     visible row) closed a Pascal { } comment with *) and a (* *) comment
-     with }: the state machine did not remember which opener was used, so
-     an apostrophe or brace inside the other comment form could end the
-     comment state early and un-colour the rows below. The opener is now
-     tracked.
-   - FIX: SynTokenize treated an apostrophe as a string opener in EVERY
-     language. A log line ("user's session") or an ASM comment quoted once
-     painted the rest of the row as a string. The apostrophe now opens a
-     string only in the languages that have one (C family, Go, Rust, Swift,
-     Kotlin, Java, JS, PHP, Python, Ruby, SQL, Pascal); ASM, Basic/VB,
-     JSON, Log and HTML/XML keep the quote-only rule.
-   - FIX (numbers): the number tokenizer ate ':', '-', 'T', 'Z' after a digit
-     in EVERY language (the shape of an ISO timestamp — a LOG-only need), so
-     SQL "price=10-2" or C "x=1-2" painted ONE number across the operator.
-     The timestamp shape now applies to LOG only.
-   - FIX/ADD (numbers): number literals gain what real code writes — binary
-     0b1010 and octal 0o777 / 0O777, decimal exponents (1e5, 1.5E-3, one
-     exponent only), digit separators (1_000_000) and the suffixes of each
-     family: C/C++ 100UL / 42LL, C# 1.5f / 9m, JS/TS 100n (BigInt), Python
-     2.5j (complex), Rust 10u8 / 1.5f32 / 1i64 (the sized tail is matched
-     before the single-letter suffix, so 10u8 is u8, never 'u' + '8').
-     Pascal opens numbers with $FF / %1010 / #13 and Basic/VB with &HFF /
-     &O777 — they were plain text before.
-   - ADD (keywords): every language's table was audited against its real
-     keyword list and completed — C++ (co_await / co_return / co_yield /
-     concept / requires / thread_local / char8_t / char16_t / char32_t /
-     static_assert / const_cast family / and_eq / not_eq / or_eq / xor_eq),
-     C# (record / init / stackalloc / dynamic / partial / when / with /
-     nameof-family get/set/value), Java (permits / non-sealed / yield /
-     sealed), JS/TS (declare / enum / readonly / unknown / undefined /
-     keyof / satisfies / module / namespace / implements / interface),
-     PHP (enum / readonly / insteadof / callable), Rust (union / gen /
-     typeof / macro / box), Swift (willSet / didSet / lazy / weak /
-     unowned / convenience / precedencegroup / mutating / nonisolated),
-     Kotlin (value), SQL (truncate / commit / rollback / begin / grant /
-     trigger / procedure / cursor / types varchar..datetime / avg / count /
-     sum / min / max / current_timestamp...), Pascal (raise / property /
-     inherited / try / except / finally / constructor / destructor /
-     class / object / operator / as / is / out / inline / static /
-     virtual / sealed...), Basic/VB (Handles / AddHandler / RemoveHandler /
-     RaiseEvent / DirectCast / TryCast / CType / GetType / WithEvents /
-     MyBase / MyClass / Declare / Preserve / Widening / Narrowing /
-     Operator), Python (match / type soft keywords), ASM (FPU ops, string
-     ops, rep prefixes, setcc / cmovcc families, r8-r15, bits / org /
-     align / equ / times / proc / endp / invoke / local / proto...).
-     The case-sensitive tables are binary-searched, so they are verified
-     SORTED (a check script now enforces it: an unsorted entry would make
-     the search silently miss keywords).
-   - FIX (strings): a number inside quotes is never a number token (JSON
-     "id": 123 keeps 123 as the only number; "123" and '4' stay strings),
-     and an unclosed string stops at CR/LF (it painted across the line
-     break before — a wrapped row showed the break cells as string).
-   - ADD (syntax highlight improvements):
-     * C/C++/C#/Java/JS/Go/Rust/Swift/Kotlin: a # line (preprocessor
-       directive, #include / #define / #pragma...) paints like a comment
-       to the end of the row; the # of Python / Ruby / PHP / Log keeps
-       its comment meaning (unchanged).
-     * HTML/XML: attribute names inside a tag (<a href=...>) paint as
-       numbers (the tag name keeps the keyword colour) and entities
-       (&amp; &#123; &nbsp;) paint as strings.
-     * Pascal: the ' string doubling rule ('') no longer treats a
-       backslash as an escape (Pascal has none).
-   - FIX: PrintCurrentView / UpdateHexMetrics read an UNINITIALIZED
-     TEXTMETRICW when GetTextMetricsW failed (a degenerate printer DC):
-     the metrics became garbage. Both are zero-initialized now (the
-     existing < 1 clamps then produce 1x1 cells, the honest fallback).
-   - DOC: README updated to 9.06 (ZIP Space/Bksp navigation: past the first
-     member Backspace goes to the previous archive's LAST member).
-
-   Version 9.07 (hot-path audit: search / print / Find All):
-   - PERF: Find Previous (Shift+F3) with a regex stops enumerating once it
-     passes the caret with the answer in hand — iAny is only read when no
-     match precedes the caret, so the rest of the text could not change the
-     result. A frequent pattern ("e", ".") near the top of a big page went
-     from millions of regex calls to a handful.
-   - FIX: Find All counts are capped at 4,000,000 (the same guard Find
-     Previous has had since 6.21). A pattern with an empty match on every
-     position ("x*", "()") froze the UI for minutes just to count; the
-     plain path re-ran its NUL-segment scan per match on top (the exact
-     O(matches x text) shape 6.21 fixed for Shift+F3). The status now says
-     "4,000,000+ matches (count capped)" only when a probe really finds
-     one more; the first hit still selects.
-   - FIX: the print-cancel ESC sampler no longer keys on cPages: it fired
-     on every line of pages 1/17/33 (and never on 2..16), so the sample
-     rate depended on where page breaks fell. It now samples every 64
-     logical lines (~one printed page) regardless of pagination.
-
-   Version 9.06 (line-by-line full-project audit, second pass):
-   - FIX (build): two 9.06 edits did not compile under MSVC — the nPat
-     default argument was repeated on TvCollectMatches' definition (C2572;
-     defaults belong to the forward declaration alone), and the print-job
-     cancel summary read bCancel / cPages outside the StartDoc block that
-     declared them (C2065). Both now declare at function scope.
-   - FIX: ESC cancels a running print job (checked once per logical line
-     via GetAsyncKeyState; the loop owns the UI thread, no WM_KEYDOWN
-     arrives) — a 2000-page job was inescapable. StartDocW failing (no
-     printer, spooler down) now says so instead of staying silent.
-   - UNIFY: the ZIP member list's Size column now formats through
-     FormatU64Locale like the Lister's (regional grouping, e.g.
-     "1 234 567"): the same kind of column showed a different number
-     format in the two listings.
-   - PERF: FxPlainScan takes the pattern length as an optional argument;
-     the paint loop passes the nPatHilite it already hoisted per paint
-     (8.07), so the Highlight-All overlay stops re-running lstrlenW on
-     every visible line of every repaint.
-   - CLEAN: the Highlight-All match arrays (aHiLo/aHiHi) are declared
-     once per paint instead of once per logical line.
-
-   Version 9.05 (full-project review of the 9.00-9.04 ZIP / Lister / CSV code):
-   - FIX: APP_VERSION still said 9.03 while the header, the manifest and the
-     README said 9.04: Help > About lied. All of them now say 9.05.
-   - FIX: a ZIP member name may hold control characters (CR / LF / TAB are legal
-     in ZIP, never in an NTFS name). They broke the one-row-per-line listing
-     (rows split, the size column drifted, the line index no longer matched the
-     entry index so Enter opened the WRONG member). ListerFitField now shows
-     any character below U+0020 as U+00B7.
-   - FIX: the ZIP IO callback kept a stale cached file position after a failed
-     SetFilePointerEx / ReadFile; the next sequential read then skipped the
-     seek and read from the wrong offset. The cache is invalidated on failure.
-   - FIX: ZIP names were cut with lstrcpynA, which is DBCS-aware under the ANSI
-     code page (Japanese / Chinese / Korean systems) and could split a UTF-8
-     sequence; the copy is now a plain memcpy cut on a UTF-8 boundary.
-   - PERF: mz_zip_reader_init no longer sorts the central directory (4More only
-     addresses entries by index): an archive with 100 000 members opens without
-     the extra index array and the O(n log n) name sort.
-   - PERF: ZipEntryIsDir asks mz_zip_reader_is_file_a_directory (no stat, no
-     512-byte name copy): ViewSibling skipping a run of folders was one full
-     parse per folder.
-   - PERF: ZipExtract reads the central-directory entry ONCE (the stat carries
-     m_is_directory / m_is_encrypted / m_is_supported); it was four lookups.
-   - PERF: the Lister and ZIP lists build each row with appends instead of one
-     wsprintfW per row (user32's wsprintf is the slowest formatter there is and
-     a 100 000-entry folder paid it on every repaint / sort); the Lister skips
-     the time conversion of the ".." row.
-   - CHG: ZipEntrySize (no caller left) is gone from 4MoreZip.
-   - FIX: ESC in the ZIP list while a member was extracting closed the whole
-     archive (ZipExitToLister) instead of cancelling the extract first, the
-     order the general ESC handler and the README document.
-   - FIX: the greenbar rows were painted with the INI's ColorGreenbar for the
-     band brush but the THEME colour for the text background (the one-call row
-     paint), so a custom ColorGreenbar showed text boxes of another colour.
-   - FIX: Find in Files, case-insensitive, folded ASCII only ("caf\u00E9" never matched
-     "CAF\u00C9"); it now lowers any BMP character (ASCII keeps the no-API fast path).
-   - PERF: Find in Files decode of UTF-8 files reuses the validation pass's
-     character count (one pass over up to 2 MB less per scanned file).
-   - DOC: Help > Command Line lists /lines (accepted since 6.x, missing there).
-   - FIX: ProfileLong multiplied BEFORE clamping: an INI value of 11+ digits wrapped
-     modulo 2^32 (unsigned long is 32 bits on Windows) into a small number instead of
-     saturating. It now saturates before the multiply.
-   - FIX: CSV > First Row is Header was never saved (CsvHeader key): it came back ON at
-     every start. Read in LoadSettings, written in SaveSettings.
-   - FIX: Compare > Lines said "No line differs (the first 4 MB...)" even for small files, and
-     a hit list never said the rest of a big file was not compared. A note now appears only
-     when a file really is larger than the 4 MB window. Compare also refuses a clipboard /
-     pipe / ZIP-member A side (it failed later as "could not be read").
-   - FIX: Find regex: only a ^ or $ outside a [class] and not escaped counts as an anchor
-     (RegexHasAnchor). [^,]* and \$ no longer force the line-by-line walk.
-   - PERF: CSV table: cells are appended straight from the model (no temporary string per
-     cell) and the filter folds in place (no whole-cell copy + lowercase per cell per row).
-
-   Version 9.04 (external review pass):
-   - FIX: CtxMenuInstall / CtxMenuUninstall built the SendTo link path with
-     wsprintfW("%s\\4More.lnk") into a MAX_PATH buffer. wsprintfW has no
-     output bound, so a long SendTo folder wrote up to 10 chars past the end
-     of szLnk (stack corruption). Both sites now use PathCombineW, which
-     answers NULL when the result does not fit.
-   - FIX: g_bZipFreePending was a plain bool written by the UI thread (ZipFree,
-     ZipApplyExtractResult) AND by the extract worker's fallback path — a data
-     race the compiler is free to fold away. It is now a volatile LONG managed
-     with InterlockedExchange / InterlockedCompareExchange, like its sibling
-     g_bZipExtractCancel.
-   - FIX: ListerPadLeft cut an over-long value keeping its LEADING characters.
-     For the size column (a number, right-aligned) that kept the high digits
-     and dropped the significant low ones; it now keeps the LAST width chars.
-
-   Version 9.03 (full-project review: every subsystem read line by line):
-   - PERF: the INI is read ONE section per file instead of key by key. Every
-     GetPrivateProfileIntW / GetPrivateProfileStringW re-opens and re-reads the
-     whole INI; the startup read paid ~40 such calls and PosLookup — which runs
-     on EVERY file open with RememberPosition on — paid up to 24 more. The
-     [4More], [Recent] and [Positions] sections now arrive in three
-     GetPrivateProfileSectionW calls and are split once; the value semantics
-     (defaults, garbage degrades, signed coordinates, unsigned colors) are the
-     old ones. This completes on the read side what 3.06 did on the write side.
-   - CHG: the four copies of the hex "caret column -> file offset" arithmetic
-     (UpdateStatusBar, CaretFileOffset, the data inspector) share
-     HexCaretOffset(); one formula instead of three that could drift.
-
-   Version 9.02 (full review of the 9.00/9.01 ZIP + Lister code):
-   - FIX: ZipUtf8ToWide asks for STRICT UTF-8 (MB_ERR_INVALID_CHARS). The loose
-     conversion "succeeded" on every byte string, so the ANSI fallback never ran
-     and legacy (ANSI/OEM-named) ZIP members showed one U+FFFD per accented
-     letter. Genuinely invalid UTF-8 now falls back to the ANSI code page.
-   - FIX: the ZIP list drops the line-number / offset column the previous view
-     may have left (LayoutEdit — the Lister did this since 9.01, the ZIP list
-     did not), long member names cut with an ellipsis at the column edge
-     instead of pushing the size column sideways, and sizes right-align in a
-     fixed field with the rule drawn to match the real columns.
-   - FIX: EnterZipMode refuses while a member extract is still in flight.
-     LoadFile happens to guard it today, but the entry point opened the new
-     archive and then assigned g_pZip over the one the worker may still be
-     reading (ZipFree defers while a job runs).
-   - FIX: dead ZIP job machinery removed: uSeq/g_uZipExtractSeq could never
-     differ (only one job may run; the sequence only moves when it starts) and
-     ZipExtractJob::bOOM was assigned but never read.
-   - PERF: one central-directory parse per ZIP row (ZipEntryStat replaces the
-     three per-row re-reads in ZipEntryName/ZipEntryIsDir/ZipEntrySize); the
-     Lister summary reuses FormatU64Locale (locale data cached once per
-     session) instead of ListerFmtNum's GetLocaleInfoW on every row; the ZIP
-     IO callback skips SetFilePointerEx when the read is already at the offset;
-     the ZIP listing reserve matches the real row width (no realloc churn).
-   - CHG: PgUp/PgDn in the ZIP list page by the real page height (ListerPageRows),
-     like the Lister, not by a fixed 20 rows.
-   - CHG: Lister/ZIP row focus share TvFocusRow; ZipStartExtract builds the
-     member path with ListerJoinPath; the ZIP extension tables are de-duplicated
-     (4MoreZip: ZipExtIsArchive owns the archive set, ExtIsZip adds the
-     document containers).
-
-   Version 9.01:
-   - CHG: Lister sort keys are now F6 = Name, F7 = Size, F8 = Date (F3/F4/F5 no
-     longer collide with Find Next / Compare / Refresh). F5 only refreshes.
-   - ADD: Lister redesign: title bar line, key hints, boxed column header with
-     sort arrow, tag/folder marker columns, ISO dates, thousands separators,
-     truncated names end in an ellipsis, footer summary; theme-aware colours
-     (folders/archives, tagged rows, header band, muted separators).
-   - ADD: Copy-as (C/ASM/PHP/...) limit 1 MB -> hex page size (8 MB x86 / 32 MB x64); the selection is read in place (no copy)
-     and the output buffer is sized per format (was a flat 18 chars per byte).
-   - CHG: Lister: names in one pool (entry 560 -> 40 bytes), ".." row, selection kept through sort / rescan,
-     PgUp/PgDn = one screen, Ins steps down, parent folder stays selected, one shared text prompt.
-   - ADD: Lister: F = file mask (DOS masks separated by ';', plain text matches anywhere; folders always
-     show; the mask survives folder changes and refreshes), two key-hint lines with bold keys and
-     Enter/Space Open, bold numbers in the summary line, a title glyph that really draws (U+25BA),
-     and no line-number / offset column at all (it showed hex offsets after a hex view).
-   - ADD: archives (.zip .jar .apk .cbz .nupkg .whl .wsz .zipx) are marked and
-     grouped like folders (<ZIP>), directories first, then archives, then files.
-   - ADD: .csv / .tsv files open directly in the CSV table view (turned off again
-     by opening a non-CSV file, unless the user chose CSV by hand).
-   - ADD: CSV table redesign: real field parser (quotes removed, "" unescaped),
-     coloured header row, rule line under it, vertical column separators, numeric
-     columns right-aligned, sort arrow / filter dot in the header.
-   - ADD: CSV columns act on the column under the caret: F6 sorts (asc > desc >
-     off, numeric-aware), F7 filters (case-insensitive substring, !text excludes),
-     F8 clears both. View > CSV Columns has the same commands plus
-     "First Row is Header".
-
-   Version 9.00:
-   - ADD: ZIP browse via miniz (static, read+inflate only; miniz.c untouched).
-     Open .zip/.jar/OOXML/… → list; Enter extracts one member to memory
-     (page-capped, no disk). Display path archive\member.
-   - NAV: Space/Bksp walk non-dir members; past ends → sibling file of the
-     .zip. ESC member → archive list; ESC list → parent Lister (zip selected).
-   - Lister/ZIP list: click selects row; double-click opens (same as Enter).
-   - qsort comparators __cdecl (safe under /Gr). miniz_build.c includes
-     miniz_config.h then miniz.c. OOM paths use nothrow; extract single alloc.
-   - Keeps 8.12 ARM64/NEON/CRC32 and 8.13 Lister fixes.
-
-   Version 8.12:
-   - ADD: ARM64 platform (Debug|ARM64, Release|ARM64). Same _WIN64 page limits.
-   - ADD: NEON paths for CountCRLFExpansion (32 B/iter), TV_HasWChar,
-     ParWidenAscii, CountCRLFExpansionUtf16 LE (16 units/iter).
-   - ADD: ARMv8 CRC32 hardware (__crc32d/w/h/b) for the file-hash worker.
-   - ADD: TV_PREFETCH on hex dump lines and NEON scans (hides L1 latency).
-   - About box reports ARM64; README updated.
-   - FIX: Lister F3/F4/F5 sort (intercept before accelerators).
-   - FIX: Home/End jump to file start/end (same as Ctrl+Home/End).
-   - ADD: Space/Backspace = next/prev sibling file; ESC returns to Lister
-     with the last viewed name selected.
-   - FIX: WM_DESTROY frees the Lister entry table (was leaked on exit).
-   - FIX: SaveSettings section buffer 800→1600 (colors + placement).
-   - FIX: ListerJoinPath uses PathCombineW (no unbounded wsprintf).
-   - PERF: sibling directory scan grows + qsort (was fixed 2 MB + insertion).
-   - FIX: Lister column header uses pad helpers (wsprintf %-width is weak).
-
-   Version 8.11 (full-code review, start to finish):
-   - AUDIT: HexAsciiCol closed form verified against the original loop for every
-     BPL x Group pair (8/16/32 x 1/2/4/8) — identical columns.
-   - AUDIT: case-sensitive keyword tables remain sorted; binary search matches
-     linear lookup on samples (including Rust Self/self).
-   - AUDIT: cancel flags are cleared at worker start (search/hash/export); peek
-     pattern from 8.06 is consistent end-to-end.
-   - AUDIT: load-job ownership (worker never frees; UI / WM_DESTROY retires),
-     WM_DESTROY joins for all workers, Properties vs concurrent hash — intact.
-   - FIX: SynColor cache key no longer shifts ColorText (could drop high bits);
-     mixes flags with (UINT)g_clrText * 4.
-   - DOC: export whole-file still has residual risk if EXCEPTION_IN_PAGE_ERROR
-     fires inside WfDecodeChunk after it allocated (POD WfChunk has no dtor);
-     ownership is taken immediately on successful return.
-   - Retains 8.10..8.05 speed and correctness work (see prior headers / git).
-   - Build identity unified: APP_VERSION, manifest and About all say 8.12.
-
+   Build 16.00 — stable close-out
+
+   THE GLOBAL WINDOW SCALE
+   - One factor (INI Scale, 50..200%, steps of 10) scales every window: main view
+     font (gutter, ruler, tab strip, Lister/CSV headers), status bar, Preferences,
+     About, Find, FIF, Compare, Bookmarks, GoTo, Export, prompts and AppMsgBox
+     (TDN_CREATED). Base font SIZE is a separate preference; Image mode keeps
+     its picture zoom on the same keys.
+   - Persistence: Stage4MoreNow on change; Scale= snap-to-10 on load.
+
+   16.00 CLOSE-OUT (bugs + hardening from the 13.x→16.00 sweeps)
+   - MapWindowRect → MapWindowPoints; ScaleDialog only on WM_INITDIALOG/TDN_CREATED;
+     Ctrl+wheel accumulates one step; Preferences Scale = ApplyScaleAll+Stage4MoreNow.
+   - IniDocParse strips ']' and walks line terminators; IniDocStageSection always
+     copies; IniDocCommit re-emits clean headers (no NULs on disk).
+   - ZipSnapThread handle assignment + cancel flag (no UAF on large ZIPs).
+   - CsvHdrSyncFont inside ApplyEditorFont (no GDI UAF on CSV header).
+   - FxFileTimeText: FileTimeToLocalFileTime (Properties no longer shows UTC).
+   - Status/UI formatters: wnsprintfW with real capacities; DbfLoadMemo sidecar
+     path capacity-checked.
+   - CLEANUP: ScaleFontPx uses DlgFontDpi cache; StatusFontCreateScaled unifies
+     InitInstance + ApplyScaleAll; RdU16/RdU32 shared by EXIF and UTF-32 (ExifGet*
+     / U32At are FORCEINLINE aliases).
+   - SIMD: SSE2 (x86/x64) / NEON (ARM64) twins + ACLE CRC32 intact.
+   - Version identity: APP_VERSION / rc / manifest → 16.00.
+
+   Full version-by-version history: README.md
    ============================================================================================ */
 
 
@@ -2817,8 +47,10 @@
 #undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
 #endif
+#define APP_VERSION L"16.00"                // the single version constant (the update UA reads it)
 #include "4More.h"
 #include "4MoreZip.h"
+#include "4MoreUpdate.h"                    // 15.11: check for new version / self-update
 #include <wincodec.h>          // 13.00: WIC image decode
 #include <mfapi.h>             // 13.46: video thumbnails — Media Foundation first frame
 #include <mfobjects.h>
@@ -2986,7 +218,7 @@ static void EncApplyFromMenu(unsigned cp);
 
 // Version shown in Help > About, the TaskDialog footer (13.54) and the tray.
 // Keep in sync with 4More.rc. Defined BEFORE AppMsgBox: its footer cites it.
-#define APP_VERSION L"15.06"
+
 
 /* -------------------------------------------------------------------------------------------- */
 // AppMsgBox: drop-in for MessageBoxW (same signature) on top of TaskDialogIndirect.
@@ -2995,7 +227,177 @@ static void EncApplyFromMenu(unsigned cp);
 // wrong, every call failed with E_INVALIDARG and fell back to MessageBoxW.
 // TaskDialogIndirect is resolved at run time so the exe still loads without a
 // Common-Controls 6 manifest (4More.rc embeds it as RT_MANIFEST id 1).
+// ============================================================================================
+// 16.00: global window scale. One factor scales EVERY window of the app: the
+// main view font, the status bar, the tab strip, Lister/CSV headers and every
+// dialog (Preferences, About, Find, Compare, message boxes). Stored in the
+// INI as Scale=100 (percent, 50..200, steps of 10). Ctrl+plus / Ctrl+minus
+// (and Ctrl+wheel, and View > Zoom In/Out) change THIS factor now; the base
+// font size stays a separate preference (Options > Preferences > View), so
+// the machine default travels independently of the zoom level.
+UINT g_uScale = 100;
+
+// One integer scale for one pixel length: MulDiv keeps the rounding
+// consistent across x86 / x64 / ARM64. 100% short-circuits to no math.
+FORCEINLINE int ScalePx(int v)
+{
+    if (g_uScale == 100 || v == 0) return v;
+    return MulDiv(v, (int)g_uScale, 100);
+}
+
 typedef HRESULT (WINAPI *PFN_TaskDialogIndirect)(const TASKDIALOGCONFIG*, int*, int*, BOOL*);
+
+// ============================================================================================
+// 16.00: dialog + message-box scaling. One factor (g_uScale, INI "Scale",
+// 50..200%) scales every window of the app. The .rc dialogs are authored at
+// 96-DPI dialog units; ScaleDialog walks the children once, grows their
+// positions/sizes (and the frame) by the factor, then hands them a
+// proportionally larger MS Shell Dlg 2 font. AppMsgBox gets the same walk
+// through its TDN_CREATED callback.
+// ============================================================================================
+#ifndef TDN_CREATED
+#define TDN_CREATED 0
+#endif
+// 16.00: MapWindowPoints is in every SDK we target (it has been in winuser.h
+// since Windows 1.0). A "MapWindowRect" twin was forward-declared here without
+// a body, which produced an unresolved external at link time. The single call
+// site below now uses the standard MapWindowPoints idiom (a RECT and a
+// two-element POINT[] have the same memory layout, so the cast is safe and
+// ubiquitous in Win32 code).
+
+static int DlgFontDpi(void)
+{
+    // 16.00 perf: DPI never changes during a process — cache it. The old
+    // code did GetDC + GetDeviceCaps + ReleaseDC on every ScaleDialog call
+    // (every dialog and every AppMsgBox).
+    static const int s_dpi = []() {
+        HDC hdc = GetDC(nullptr);
+        int iDpi = (hdc != nullptr) ? GetDeviceCaps(hdc, LOGPIXELSY) : 96;
+        if (hdc != nullptr) ReleaseDC(nullptr, hdc);
+        return (iDpi > 0) ? iDpi : 96;
+    }();
+    return s_dpi;
+}
+
+// 16.00 cleanup: ONE path builds the status-bar font at the current scale.
+// InitInstance and ApplyScaleAll used to spell the same SPI_GETNONCLIENTMETRICS
+// + ScalePx(lfHeight) + CreateFontIndirectW block; drift risk and two GetDC
+// sites for the same job.
+static HFONT StatusFontCreateScaled(void)
+{
+    NONCLIENTMETRICSW ncm = {};
+    ncm.cbSize = sizeof(ncm);
+    if (!SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0))
+        return nullptr;
+    ncm.lfStatusFont.lfHeight = (ncm.lfStatusFont.lfHeight < 0)
+        ? -ScalePx(-ncm.lfStatusFont.lfHeight) : ScalePx(ncm.lfStatusFont.lfHeight);
+    return CreateFontIndirectW(&ncm.lfStatusFont);
+}
+
+
+// MS Shell Dlg 2 at the factor: 9pt is the .rc authoring size; the height
+// follows the screen DPI like every dialog font.
+// 16.00 fix: cache the scaled font in a static keyed by g_uScale. The old
+// code called CreateFontW on every ScaleDialog invocation and never
+// DeleteObject'd the result — a long session leaked one GDI handle per
+// dialog/AppMsgBox (hundreds of handles per session). The cached font is
+// recreated only when the scale factor changes; the previous handle is
+// freed at that point. The OS reclaims the final handle at process exit.
+// 16.00 invariant: the static cache is plain (non-atomic) — DlgScaleFont
+// is ONLY called from ScaleDialog, which is ONLY called from WM_INITDIALOG
+// and TDN_CREATED handlers on the UI thread. AppMsgBox (the only other
+// entry) is also UI-thread-only. A future AppMsgBox call from a worker
+// thread would need an InterlockedCompareExchangePointer guard here.
+static HFONT DlgScaleFont(void)
+{
+    static HFONT s_hf = nullptr;
+    static UINT  s_uScaleCached = 0;
+    if (s_hf != nullptr && s_uScaleCached == g_uScale)
+    {
+        return s_hf;                          // cache hit
+    }
+    if (s_hf != nullptr)
+    {
+        DeleteObject(s_hf);                   // scale changed: free the previous
+        s_hf = nullptr;
+    }
+    HFONT hf = CreateFontW(-MulDiv(ScalePx(9), DlgFontDpi(), 72), 0, 0, 0, FW_NORMAL,
+        FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+        CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0x02, L"MS Shell Dlg 2");   // FF_SWISS (2); not in the Vista-level shim
+    if (hf == nullptr)
+    {
+        return (HFONT)GetStockObject(DEFAULT_GUI_FONT);   // never null for the WM_SETFONT below
+    }
+    s_hf = hf;
+    s_uScaleCached = g_uScale;
+    return hf;
+}
+
+static void ScaleDialog(HWND hDlg)
+{
+    if (g_uScale == 100) return;                // nothing to do at 100%
+    // Frame in screen coords; children measured in its client coords.
+    RECT rcDlg;
+    GetWindowRect(hDlg, &rcDlg);
+    const int cxWas = rcDlg.right - rcDlg.left;
+    const int cyWas = rcDlg.bottom - rcDlg.top;
+    const int cxNew = ScalePx(cxWas);
+    const int cyNew = ScalePx(cyWas);
+    // Children FIRST (their rects are relative to the old client), then the
+    // frame; the grow keeps the centre under the owner's eye.
+    HWND hCtl = GetWindow(hDlg, GW_CHILD);
+    while (hCtl != nullptr)
+    {
+        RECT rc;
+        if (GetWindowRect(hCtl, &rc) && MapWindowPoints(nullptr, hDlg, (LPPOINT)&rc, 2) != 0)
+        {
+            SetWindowPos(hCtl, nullptr, ScalePx(rc.left), ScalePx(rc.top),
+                ScalePx(rc.right - rc.left), ScalePx(rc.bottom - rc.top),
+                SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        hCtl = GetWindow(hCtl, GW_HWNDNEXT);
+    }
+    if (cxNew != cxWas || cyNew != cyWas)
+    {
+        // 16.00 fix: clamp the dialog position to the monitor's work area.
+        // The old code kept the CENTER fixed, which could push the top
+        // off-screen when the dialog grew (AppMsgBox appeared "too high").
+        int x = rcDlg.left - (cxNew - cxWas) / 2;
+        int y = rcDlg.top - (cyNew - cyWas) / 2;
+        HMONITOR hMon = MonitorFromRect(&rcDlg, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi = {};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(hMon, &mi))
+        {
+            if (y < mi.rcWork.top) y = mi.rcWork.top;
+            if (y + cyNew > mi.rcWork.bottom) y = mi.rcWork.bottom - cyNew;
+            if (x < mi.rcWork.left) x = mi.rcWork.left;
+            if (x + cxNew > mi.rcWork.right) x = mi.rcWork.right - cxNew;
+        }
+        SetWindowPos(hDlg, nullptr, x, y, cxNew, cyNew, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    HFONT hf = DlgScaleFont();
+    if (hf != nullptr)
+    {
+        hCtl = GetWindow(hDlg, GW_CHILD);
+        while (hCtl != nullptr)
+        {
+            SendMessageW(hCtl, WM_SETFONT, (WPARAM)hf, FALSE);
+            hCtl = GetWindow(hCtl, GW_HWNDNEXT);
+        }
+    }
+}
+
+// 16.00: TDN_CREATED — scale the TaskDialog the same way (its fonts follow
+// the system DPI only).
+static HRESULT CALLBACK AppMsgScaleProc(HWND hWnd, UINT uMsg, WPARAM, LPARAM, LONG_PTR)
+{
+    if (uMsg == TDN_CREATED && hWnd != nullptr)
+    {
+        ScaleDialog(hWnd);
+    }
+    return S_OK;
+}
 
 static int AppMsgBox(HWND hWnd, LPCWSTR pszText, LPCWSTR pszTitle, UINT uType)
 {
@@ -3043,6 +445,9 @@ static int AppMsgBox(HWND hWnd, LPCWSTR pszText, LPCWSTR pszTitle, UINT uType)
     cfg.pszContent = pszText;
     cfg.nDefaultButton = nDefault;
     cfg.pszFooter = L"4More " APP_VERSION;
+    cfg.pfCallback = AppMsgScaleProc;           // 16.00: scale the box to g_uScale (TDN_CREATED).
+                                                // 16.00 fix: the SDK member is pfCallback (a PFTASKDIALOGCALLBACK),
+                                                // not pCallback — the typo failed to compile (C2039).
     switch (uType & MB_ICONMASK)
     {
     case MB_ICONERROR:       cfg.pszMainIcon = TD_ERROR_ICON; break;
@@ -3172,6 +577,10 @@ static void CopyPathVariants(HWND hOwner, LPCWSTR pszPath, int iWhich);
 #define WM_APP_FIFDONE (WM_APP + 10)
 #define WM_APP_COMPAREDONE (WM_APP + 11)
 #define WM_APP_ZIPDONE     (WM_APP + 12)  // 9.00: ZIP member extract worker finished
+// 15.12: the ZIP list snapshot worker finished (built off the UI thread,
+// adopted by the WndProc). +20 is WM_APP_UPDATEDONE in 4MoreUpdate.h; +21 was
+// retired with the 15.12 WinMain simplification.
+#define WM_APP_ZIPSNAPDONE (WM_APP + 22)
 // 10.36: the deferred Lister entry. Double-click start with no file argument
 // used to run the WHOLE directory scan (FindFirstFile walk + qsort + the
 // listing render, up to kListerMax entries) inside WM_CREATE — BEFORE the
@@ -3394,6 +803,18 @@ struct ZipExtractJob
     ULONGLONG cbMember = 0;                    // 9.09 (2nd pass): the member's REAL uncompressed size (ZipEntryStat at launch) — the extract caps at CB_TEXT_MAX, and without this the adoption could not tell truncation from completion
     int    iDetected = 0;                      // VIEW_ANSI (the VIEW_* enum is declared further down)
     bool   bXlsx = false;                      // 15.06: build the whole workbook as text (shared strings resolved) instead of one raw member
+    // 15.12: the member's TEXT PACKAGE precomputed on THIS worker (the same
+    // artifacts RunLoadJob builds): decode + normalize + line index + tab
+    // scan. The UI delivery becomes O(1) — ApplyView's BuildViewText +
+    // CRLF + TV_ScanTabsCore used to run on the UI thread with an IDC_WAIT
+    // cursor (hundreds of ms on a 50-100 MB member).
+    WCHAR* pText = nullptr;                    // decoded+normalized text of iDetected (adopt-or-free)
+    DWORD  cchText = 0;
+    int*   pLineStarts = nullptr;              // TV_BuildLineIndex output
+    int    cLines = 0;
+    int    iMaxLineChars = 0;
+    int    iTabScan = 0;
+    int    iMaxVisCols = 0;
     bool   bFail = false;
     char   szErr[96] = {};
     HWND   hWnd = nullptr;
@@ -3401,8 +822,26 @@ struct ZipExtractJob
     {
         delete[] pBytes;
         pBytes = nullptr;
+        delete[] pText;          // 15.12: package adopt-or-free (the UI nulls them on adoption)
+        pText = nullptr;
+        delete[] pLineStarts;
+        pLineStarts = nullptr;
     }
 };
+// 16.00: g_pZipJob is a raw pointer touched by both threads (worker nulls it
+// at line 34797; UI reads it in busy-gate checks). The races are benign:
+//   - The worker ONLY nulls (never sets) g_pZipJob.
+//   - The UI's stale non-null read (worker has already nulled) is a fast-path
+//     that falls through to the deferred-flag path; no double-free, no UAF.
+//   - On x86/x64 aligned pointer reads/writes are atomic; on ARM64 the
+//     PostMessageW that carries the WM_APP_ZIPDONE is a full kernel barrier,
+//     so the UI's read inside the ZIPDONE handler always observes the
+//     worker's write. The busy-gate reads outside the handler may observe a
+//     stale value, but that only delays the UI's "busy" answer by one message
+//     pump cycle — it never causes a wrong decision.
+// InterlockedExchangePointer would be more "correct" but adds a kernel call
+// to every busy-gate check (which runs on every command). The current benign
+// race is the right tradeoff; this comment documents the contract.
 static ZipExtractJob* g_pZipJob = nullptr;     // non-null while extract worker runs
 static HANDLE g_hZipThread = nullptr;          // 9.09 (2nd pass): kept so WM_DESTROY can wait for the worker (the old handle was closed at launch, so exit never waited and a missing ZIPDONE leaked the job + archive)
 static volatile LONG g_bZipExtractCancel = 0;  // ESC / close / replace
@@ -3567,15 +1006,68 @@ static bool   g_bLvZip = false;             // true = ZIP list, false = folder L
 static int    g_lvColW[6] = {};                // 0 = not set / auto; pixels for Name..Attr
 static bool   g_lvColUser = false;             // true once the user (or INI) sets widths
 enum { LV_COL_NAME = 0, LV_COL_EXT, LV_COL_SIZE, LV_COL_DATE, LV_COL_TIME, LV_COL_ATTR, LV_COL_COUNT };
+// 16.00: ONE ASCII-case-fold packer for file extensions. The old
+// CsvExtKindOne and ListerExtLooksImage each spelled out a chain of
+// lstrcmpiW calls — locale-aware compares on ASCII-only extensions, ~20x
+// slower per call than a packed-int switch (the IFilterExtNativeSkip
+// pattern at line 5235). This helper returns the lowercased pack + the
+// char count, so each caller can switch on it.
+struct ExtPack { unsigned pack; int n; };
+static inline ExtPack ExtPackAscii(const WCHAR* ext)
+{
+    ExtPack ep = { 0, 0 };
+    if (ext == nullptr || ext[0] != L'.') return ep;
+    unsigned pack = 0;
+    int n = 0;
+    for (int i = 1; ext[i] && n < 4; i++, n++)
+    {
+        WCHAR c = ext[i];
+        if (c >= L'A' && c <= L'Z') c = (WCHAR)(c - L'A' + L'a');
+        if (c > 127) { ep.pack = 0; ep.n = 0; return ep; }
+        pack = (pack << 8) | (unsigned)(c & 0xFF);
+    }
+    ep.pack = pack;
+    ep.n = n;
+    return ep;
+}
+
 static int CsvExtKindOne(const WCHAR* ext)  // 1..6 or 0; ext includes the dot
 {
     if (ext == nullptr || ext[0] == L'\0') return 0;
-    if (lstrcmpiW(ext, L".csv") == 0) return 1;
-    if (lstrcmpiW(ext, L".tsv") == 0) return 2;
-    if (lstrcmpiW(ext, L".prn") == 0) return 3;
-    if (lstrcmpiW(ext, L".ndjson") == 0 || lstrcmpiW(ext, L".jsonl") == 0) return 4;
-    if (lstrcmpiW(ext, L".json") == 0) return 5;
-    if (lstrcmpiW(ext, L".dbf") == 0 || lstrcmpiW(ext, L".dbk") == 0) return 6;
+    // 16.00 perf: packed-int switch on the ASCII-case-folded extension.
+    // The old lstrcmpiW chain was 6 locale-aware compares per call; this
+    // is one pack + one switch. CsvExtKindOne is called from ApplyLoadResult
+    // on every load and from the status bar / title path.
+    const ExtPack ep = ExtPackAscii(ext);
+    if (ep.n == 3)
+    {
+        switch (ep.pack)
+        {
+        case 0x637376: return 1;   // csv
+        case 0x747376: return 2;   // tsv
+        case 0x70726e: return 3;   // prn
+        case 0x646266: return 6;   // dbf
+        case 0x64626b: return 6;   // dbk
+        default: break;
+        }
+    }
+    else if (ep.n == 4)
+    {
+        switch (ep.pack)
+        {
+        case 0x6a736f6e: return 5; // json
+        default: break;
+        }
+    }
+    // 16.00 fix: the previous round had a spurious `case 0x6a736f: return 5;`
+    // in the n==3 branch (commented "json 3 of 4 chars"). 0x6a736f is "jso",
+    // a DIFFERENT 3-char extension — the original lstrcmpiW code never matched
+    // .jso as JSON. The case is gone; .json is handled only by the n==4 branch.
+    // ndjson (6) / jsonl (5) — handled by a length-aware check (rare).
+    if (ep.n == 4 && (ep.pack == 0x6e646a73 /* ndjs */ && ext[5] == L'o' && ext[6] == L'n' && ext[7] == 0))
+        return 4; // ndjson
+    if (ep.n == 4 && (ep.pack == 0x6a736f6e /* json */ && ext[5] == L'l' && ext[6] == 0))
+        return 4; // jsonl
     return 0;
 }
 static int CsvExtKind(const WCHAR* pszPath)  // 1 csv 2 tsv 3 prn 4 ndjson 5 json 6 dbf  0 none
@@ -3587,7 +1079,10 @@ static int CsvExtKind(const WCHAR* pszPath)  // 1 csv 2 tsv 3 prn 4 ndjson 5 jso
     int k = CsvExtKindOne(ext);
     if (k != 0) return k;
     // Compound: file.csv.gz / file.json.gz — PathFindExtension only sees ".gz".
-    if (lstrcmpiW(ext, L".gz") == 0 || lstrcmpiW(ext, L".svgz") == 0)
+    // 16.00 perf: use the packed pack for the .gz / .svgz check too.
+    const ExtPack ep2 = ExtPackAscii(ext);
+    if ((ep2.n == 2 && ep2.pack == 0x677a) /* gz */ ||
+        (ep2.n == 4 && ep2.pack == 0x7376677a /* svgz */))
     {
         WCHAR tmp[MAX_PATH];
         lstrcpynW(tmp, pszPath, MAX_PATH);
@@ -3810,10 +1305,9 @@ static int AnsiToWide(UINT cp, const BYTE* p, int cb, WCHAR* pOut)
     if (cp == ENC_MAC_ROMAN)
     {
         const unsigned short* t = EncTableOf(ENC_MAC_ROMAN);
+        if (t == nullptr) return 0;             // defensive: table is compiled-in
         for (int k = 0; k < cb; k++)
-        {
             pOut[k] = (WCHAR)t[p[k]];
-        }
         return cb;
     }
     return MultiByteToWideChar(cp, 0, (LPCCH)p, cb, pOut, cb);
@@ -4115,6 +1609,10 @@ struct LoadJob
     int    iMaxVisCols = 0;                     // longest line in VISUAL columns (valid when iTabScan == 2)
     bool   bOpenFailed = false;                 // CreateFile failed
     bool   bReadError = false;                  // ReadFile failed midway (partial content shown)
+    // 15.12: the decode-format hint (DecDetect over the whole page — two
+    // full passes on a 128 MB text) computed HERE, on the worker, next to
+    // iDetected; the UI only flashes the name.
+    int    iDecFmt = 0;                         // DECFMT_* (0 = none/not run)
     bool   bStreamTruncated = false;            // stdin stream longer than the view cap
     bool   bOOM = false;                        // out of memory while reading or decoding
     bool   bNav = false;                        // 13.50: requested by the sibling walk (Space/Bksp) — errors go to the status bar, not a modal box
@@ -4207,7 +1705,97 @@ struct LoadPreview
 /* -------------------------------------------------------------------------------------------- */
 ATOM MyRegisterClass(HINSTANCE hInstance);
 bool InitInstance(HINSTANCE, int);
+// 15.12: the snapshot is BUILT on a worker and ADOPTED by the fill — the
+// build on the UI thread cost 50-150 ms per fill on a 20k-member archive.
+// The worker only READS g_pZip (ZipEntryStat walks the central directory).
+static void LvIconPrewarmStart(void);
+static void ZipUtf8ToWide(const char* utf8, WCHAR* dst, int cchDst);
+static bool FmtDateW(const FILETIME& ft, WCHAR* szDate, WCHAR* szTime);
+static void FormatU64Locale(WCHAR* pszDst, int cchDst, ULONGLONG ull);
+struct ZipSnapJob
+{
+    std::vector<ZipRowSnap> snap;
+    std::vector<WCHAR> names;
+    std::vector<WCHAR> fmt;
+    int n = 0;
+};
+static ZipSnapJob* g_pZipSnapJob = nullptr;     // non-null while the snap worker runs
+static HANDLE g_hZipSnapThread = nullptr;      // 16.00 fix: kept so ZipFree can join it (the extract worker's contract). Was NEVER assigned — the _beginthreadex handle was CloseHandle'd immediately, so the join at ZipFree was dead code and the worker could dereference g_pZip after the UI freed the archive (UAF on >2000-entry ZIP closed within ~150 ms).
+static volatile LONG g_bZipSnapCancel = 0;     // 16.00 fix: cancel flag the UI sets when the archive is closing; the snap worker checks it inside its loop (same pattern as g_bZipExtractCancel).
+
+static unsigned __stdcall ZipSnapThreadProc(void* p)
+{
+    ZipSnapJob* pJob = (ZipSnapJob*)p;
+    const int n = pJob->n;
+    pJob->snap.resize((size_t)(n > 0 ? n : 0));
+    pJob->names.reserve((size_t)(n > 0 ? n : 0) * 32);
+    pJob->fmt.reserve((size_t)(n > 0 ? n : 0) * 48);
+    for (int i = 0; i < n; i++)
+    {
+        // 16.00 fix: cancel check. The UI sets g_bZipSnapCancel when the
+        // archive is closing; without this, the worker kept reading g_pZip
+        // (ZipEntryStat walks the central directory) after ZipFree had
+        // closed it — a use-after-free on >2000-entry archives closed
+        // within ~150 ms.
+        if (InterlockedCompareExchange(&g_bZipSnapCancel, 0, 0) != 0)
+        {
+            // Cancelled: ZipFree is joining us and will free pJob + close
+            // g_hZipSnapThread. Do NOT post WM_APP_ZIPSNAPDONE — the UI is
+            // tearing down the archive and a late swap-in would race with
+            // the next archive's snapshot. Just return; ZipFree owns the
+            // cleanup from here.
+            return 0;
+        }
+        ZipRowSnap& rs = pJob->snap[(size_t)i];
+        char nameA[260] = {};
+        ZipEntryStat(g_pZip, (unsigned)i, nameA, (unsigned)sizeof(nameA), &rs.isDir, &rs.size, &rs.ft);
+        WCHAR nameW[260];
+        ZipUtf8ToWide(nameA, nameW, 260);
+        const size_t nName = (size_t)lstrlenW(nameW) + 1;
+        if (pJob->names.size() + nName > pJob->names.capacity())
+            pJob->names.reserve(pJob->names.size() + nName + 4096);
+        rs.nameOff = (unsigned)pJob->names.size();
+        pJob->names.insert(pJob->names.end(), nameW, nameW + nName);
+        rs.sizeOff = rs.dateOff = rs.timeOff = 0;
+        if (i == 0)
+        {
+            pJob->fmt.push_back(L'\0');   // 13.23 sentinel: no real slice starts at 0
+        }
+        if (!rs.isDir)
+        {
+            WCHAR szSize[40];
+            FormatU64Locale(szSize, 40, rs.size);
+            const size_t ns = (size_t)lstrlenW(szSize) + 1;
+            rs.sizeOff = (unsigned)pJob->fmt.size();
+            pJob->fmt.insert(pJob->fmt.end(), szSize, szSize + ns);
+        }
+        if (rs.ft.dwLowDateTime || rs.ft.dwHighDateTime)
+        {
+            WCHAR szDate[16], szTime[16];
+            if (FmtDateW(rs.ft, szDate, szTime))
+            {
+                const size_t nd = (size_t)lstrlenW(szDate) + 1;
+                const size_t nt = (size_t)lstrlenW(szTime) + 1;
+                rs.dateOff = (unsigned)pJob->fmt.size();
+                pJob->fmt.insert(pJob->fmt.end(), szDate, szDate + nd);
+                rs.timeOff = (unsigned)pJob->fmt.size();
+                pJob->fmt.insert(pJob->fmt.end(), szTime, szTime + nt);
+            }
+        }
+    }
+    if (hWndMain != nullptr && IsWindow(hWndMain))
+        PostMessageW(hWndMain, WM_APP_ZIPSNAPDONE, 0, (LPARAM)pJob);
+    else
+        delete pJob;                            // window gone: nothing to adopt
+    return 0;
+}
+
+
 LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
+
+// 15.12: early declarations — the WndProc handler (WM_APP_ZIPSNAPDONE) and
+// the LVN_ODFINDITEM type-ahead below run BEFORE the definitions' home in
+// the Lister region (a single-pass compiler needs the order fixed).
 
 // 6.21: the wheel's cached "lines per notch" (defined with the TextView);
 // WM_SETTINGCHANGE in WndProc refreshes the cache.
@@ -4245,6 +1833,8 @@ void HideLoadProgress(void);                    // 3.08: retire the load bar (jo
 void OnLoadProgressTimer(void);                 // 3.12: the WM_TIMER poll that feeds the load bar
 void ApplyEditorFont(void);
 void ChangeEditorFont(int iStep);
+void ChangeWindowScale(int iStep);              // 16.00: the global zoom (50..200%)
+static void ApplyScaleAll(void);                // 16.00: ApplyEditorFont + status bar font + Lister columns
 void UpdateHexMetrics(void);                    // line height / column width of the editor font
 void LayoutEdit(void);                          // size + place the edit control (hex offset column aware)
 void OpenFindDialog(HWND hWnd);
@@ -4808,7 +2398,7 @@ static bool IFilterExtInteresting(LPCWSTR path)
 
     WCHAR key[64];
     // "\.pdf\PersistentHandler" — PathFindExtension already includes the dot
-    wsprintfW(key, L"%s\\PersistentHandler", el);
+    wnsprintfW(key, (int)_countof(key), L"%s\\PersistentHandler", el);
     WCHAR clsid[80] = {};
     DWORD cb = sizeof(clsid);
     const bool has = (RegGetValueW(HKEY_CLASSES_ROOT, key, nullptr, RRF_RT_REG_SZ, nullptr, clsid, &cb) == ERROR_SUCCESS
@@ -4853,6 +2443,7 @@ static bool IFilterExtractText(LPCWSTR pszPath, WCHAR** ppText, DWORD* pcch)
 
     IUnknown* pUnk = nullptr;
     HRESULT hr = E_FAIL;
+    bool bByPath = false;
     // Prefer stream bind — never hands the path to the filter host.
     if (s_pfnBindFromStream != nullptr)
         hr = s_pfnBindFromStream(pStm, nullptr, (void**)&pUnk);
@@ -4860,6 +2451,7 @@ static bool IFilterExtractText(LPCWSTR pszPath, WCHAR** ppText, DWORD* pcch)
     {
         // Fallback: LoadIFilter(path) + IPersistStream::Load(stream).
         hr = s_pfnLoadIFilter(pszPath, nullptr, (void**)&pUnk);
+        bByPath = true;
     }
     if (FAILED(hr) || pUnk == nullptr)
     {
@@ -4879,16 +2471,21 @@ static bool IFilterExtractText(LPCWSTR pszPath, WCHAR** ppText, DWORD* pcch)
         return false;
     }
 
-    // If we used LoadIFilter(path), re-bind via IPersistStream when possible.
-    static const GUID IID_IPersistStream = {0x00000109,0x0000,0x0000,{0xC0,0x00,0x00,0x00,0x00,0x00,0x00,0x46}};
-    IPersistStream* pPs = nullptr;
-    if (SUCCEEDED(pFilter->lpVtbl->QueryInterface(pFilter, IID_IPersistStream, (void**)&pPs)) && pPs != nullptr)
+    // Only the LoadIFilter(path) fallback needs its content handed in through
+    // IPersistStream — BindIFilterFromStream has already consumed the stream and
+    // initialized the filter; running the Load anyway made every main-path
+    // PDF/DOC extract read the whole file a second time for nothing.
+    if (bByPath)
     {
-        // Rewind stream; BindIFilterFromStream may have consumed it.
-        LARGE_INTEGER z = {};
-        pStm->Seek(z, STREAM_SEEK_SET, nullptr);
-        (void)pPs->Load(pStm);
-        pPs->Release();
+        static const GUID IID_IPersistStream = {0x00000109,0x0000,0x0000,{0xC0,0x00,0x00,0x00,0x00,0x00,0x00,0x46}};
+        IPersistStream* pPs = nullptr;
+        if (SUCCEEDED(pFilter->lpVtbl->QueryInterface(pFilter, IID_IPersistStream, (void**)&pPs)) && pPs != nullptr)
+        {
+            LARGE_INTEGER z = {};
+            pStm->Seek(z, STREAM_SEEK_SET, nullptr);
+            (void)pPs->Load(pStm);
+            pPs->Release();
+        }
     }
     pStm->Release();
     pStm = nullptr;
@@ -4986,15 +2583,18 @@ done:
 /* -------------------------------------------------------------------------------------------- */
 // 14.03 P2.11 — JPEG APP1 EXIF (IFD0) light walker: camera, date, orientation
 /* -------------------------------------------------------------------------------------------- */
-static WORD ExifGet16(const BYTE* p, bool be)
+// 16.00 cleanup: ONE endian reader pair shared by EXIF and UTF-32 walks.
+static FORCEINLINE WORD RdU16(const BYTE* p, bool be)
 {
     return be ? (WORD)((p[0] << 8) | p[1]) : (WORD)(p[0] | (p[1] << 8));
 }
-static DWORD ExifGet32(const BYTE* p, bool be)
+static FORCEINLINE DWORD RdU32(const BYTE* p, bool be)
 {
     return be ? ((DWORD)p[0] << 24) | ((DWORD)p[1] << 16) | ((DWORD)p[2] << 8) | p[3]
               : (DWORD)p[0] | ((DWORD)p[1] << 8) | ((DWORD)p[2] << 16) | ((DWORD)p[3] << 24);
 }
+static FORCEINLINE WORD ExifGet16(const BYTE* p, bool be) { return RdU16(p, be); }
+static FORCEINLINE DWORD ExifGet32(const BYTE* p, bool be) { return RdU32(p, be); }
 
 static bool JpegReadExifTip(const BYTE* p, DWORD cb, WCHAR* tip, int cchTip)
 {
@@ -5520,11 +3120,26 @@ static PFN_MFCreateMFByteStreamOnStream s_pMfBsOnStream = nullptr;
 // First call loads the DLLs and starts Media Foundation; later calls are one
 // pointer test. false = this machine has no usable MF (the caller falls back
 // to the shell thumbnail factory).
+// 16.00 fix: the s_bMfTried flag was a plain bool — two threads racing on
+// the first call could both load the DLLs and both call MFStartup (one
+// MFStartup refcount leaked, harmless because MFShutdown is never called).
+// Now uses an InterlockedCompareExchange spin like IFilterEnsureApi.
 static bool MfReady(void)
 {
-    if (s_bMfTried)
+    // Fast path: already initialized.
+    if (InterlockedCompareExchange((volatile LONG*)&s_bMfTried, 0, 0) != 0)
         return (s_pMfStart != nullptr);
-    s_bMfTried = true;
+    // Slow path: claim the init slot. The loser of the CAS spins on the
+    // flag until the winner finishes, then re-reads s_pMfStart.
+    static volatile LONG s_initLock = 0;
+    if (InterlockedCompareExchange(&s_initLock, 1, 0) != 0)
+    {
+        // Lost the race: spin until the winner finishes, then return.
+        while (InterlockedCompareExchange((volatile LONG*)&s_bMfTried, 0, 0) == 0)
+            Sleep(0);
+        return (s_pMfStart != nullptr);
+    }
+    // Won the race: do the load. (s_bMfTried is still 0 here.)
     s_hMfPlat = LoadLibraryW(L"mfplat.dll");
     s_hMfRw = (s_hMfPlat != nullptr) ? LoadLibraryW(L"mfreadwrite.dll") : nullptr;
     if (s_hMfPlat != nullptr && s_hMfRw != nullptr)
@@ -5536,10 +3151,16 @@ static bool MfReady(void)
         if (s_pMfStart != nullptr && s_pMfBsOnStream != nullptr && s_pMfFromUrl != nullptr && s_pMfFromBs != nullptr)
         {
             if (SUCCEEDED(s_pMfStart(MF_VERSION, MFSTARTUP_NOSOCKET)))
+            {
+                InterlockedExchange((volatile LONG*)&s_bMfTried, 1);   // publish
+                InterlockedExchange(&s_initLock, 0);                   // release
                 return true;
+            }
             s_pMfStart = nullptr;         // started nowhere: the shell layer takes over
         }
     }
+    InterlockedExchange((volatile LONG*)&s_bMfTried, 1);   // publish (failed)
+    InterlockedExchange(&s_initLock, 0);                   // release
     return false;
 }
 
@@ -5745,7 +3366,7 @@ static HBITMAP VideoThumbDib(const BYTE* p, DWORD cb, LPCWSTR pszPath,
             if (pqwDurHns != nullptr && *pqwDurHns == 0)   // 13.55: null-checked (contract)
             {
                 IShellItem2* psi2 = nullptr;
-                if (SUCCEEDED(pfct->QueryInterface(IID_PPV_ARGS(&psi2))) && psi2 != nullptr)
+                if (SUCCEEDED(pfct->QueryInterface(IID_IShellItem2, (void**)&psi2)) && psi2 != nullptr)
                 {
                     ULONGLONG dur = 0;
                     // GetUInt64 (not GetInt64): mingw's IShellItem2 lacks the
@@ -5928,9 +3549,13 @@ static void ImagePaint(HWND hWnd, HDC hdc, const RECT* prcPaint)
 
     // Always compose off screen, also while dragging / zooming: erasing and then
     // stretching directly on the window is what flickers.
-    const bool bNeedGrow = (s_hbmImgBuf == nullptr || s_cxImgBuf < rc.right || s_cyImgBuf < rc.bottom);
+    // 15.12: same 64-px block quantisation as the text view's paint buffer —
+    // a live resize of the image view recreated this bitmap per tick.
+    const int cxWant = (rc.right + 63) & ~63;
+    const int cyWant = (rc.bottom + 63) & ~63;
+    const bool bNeedGrow = (s_hbmImgBuf == nullptr || s_cxImgBuf < cxWant || s_cyImgBuf < cyWant);
     const bool bNeedShrink = (s_hbmImgBuf != nullptr
-        && s_cxImgBuf > rc.right * 2 && s_cyImgBuf > rc.bottom * 2);
+        && s_cxImgBuf > cxWant * 2 && s_cyImgBuf > cyWant * 2);
     if (bNeedGrow || bNeedShrink)
     {
         if (s_hdcImgBuf != nullptr)
@@ -5943,8 +3568,8 @@ static void ImagePaint(HWND hWnd, HDC hdc, const RECT* prcPaint)
         }
         if (s_hbmImgBuf != nullptr)
             DeleteObject(s_hbmImgBuf);
-        s_cxImgBuf = rc.right;
-        s_cyImgBuf = rc.bottom;
+        s_cxImgBuf = cxWant;
+        s_cyImgBuf = cyWant;
         s_hbmImgBuf = CreateCompatibleBitmap(hdc, s_cxImgBuf, s_cyImgBuf);
         if (s_hbmImgBuf == nullptr)
         {
@@ -6104,7 +3729,6 @@ static bool LooksLikeUTF16Text(const BYTE* pBytes, DWORD cb, bool* pbBE);
 static int DetectTextView(const BYTE* pBytes, DWORD cb, bool* pbSure = nullptr);   // 6.16: the text encoding, without the binary test
 static bool LooksLikeUTF8Text(const BYTE* pBytes, DWORD cb);   // 2.99: UTF-8 sin BOM
 static WCHAR* U64ToWide(WCHAR* RESTRICT pwDst, ULONGLONG ull);  // 64-bit decimal, no CRT/wsprintf dependency
-static void FormatU64Locale(WCHAR* pszDst, int cchDst, ULONGLONG ull); // decimal + regional grouping
 LONG WINAPI UnexpectedFilter(EXCEPTION_POINTERS* pPointers);
 static void AsciiToWide(WCHAR* RESTRICT pwDst, const char* RESTRICT pszSrc);
 static void CompilerInfo(WCHAR* pszDst);
@@ -6204,6 +3828,7 @@ INT_PTR CALLBACK FindInFilesDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPAR
     {
     case WM_INITDIALOG:
     {
+        ScaleDialog(hDlg);                   // 16.00: scale to the global factor
         // 11.06: the merged dialog owns the hit table from creation on.
         g_hDlgFifResults = hDlg;
         // 11.05: the application icon (caption + Alt+Tab; shared handles, nothing to free)
@@ -7150,6 +4775,7 @@ INT_PTR CALLBACK CompareDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM l
     switch (message)
     {
     case WM_INITDIALOG:
+        ScaleDialog(hDlg);                   // 16.00: scale to the global factor (ONCE, at init)
         g_hCmpDlg = hDlg;
         CheckRadioButton(hDlg, IDC_CMP_MODE_BYTES, IDC_CMP_MODE_LINES,
             g_bCmpLines ? IDC_CMP_MODE_LINES : IDC_CMP_MODE_BYTES);
@@ -7570,7 +5196,7 @@ static int  TV_HitTest(TextViewState* pState, int x, int y);   // 5.7: char unde
 static void TV_ClearText(bool bUpdateScroll = true); // free line index; scroll optional
 static void WrapRowsMemoReset(void);            // 10.39: the wrap-row cache dies with the text
 static void TvVisMemoReset(void);               // 11.00: the VisCol memo slots die with the text (tab address reuse)
-static void TV_SyncState(void);                 // copy g_bWrap/g_bGreenbar etc into g_tv
+                 // copy g_bWrap/g_bGreenbar etc into g_tv
 static int  TV_LineCount(void);                 // number of logical lines
 static int  TV_FirstVisibleLine(void);          // scroll position
 static int  TV_LineFromChar(int iChar);         // line index for a char offset
@@ -7617,6 +5243,15 @@ void NextBookmark(bool bForward);
 void ClearBookmarks(void);
 static void HistPushW(WCHAR* histBase, int stride, int* pc, int maxCch, LPCWSTR psz);
 static void HistLoadSection(LPCWSTR sec, WCHAR* histBase, int stride, int* pc, int maxCch);
+// 15.12 IniDoc: ONE disk read at start, ONE write at exit (the block before
+// PosLookup). Load/Save/Positions/Histories all go through these.
+void IniDocLoad(void);
+void IniDocParse(void);
+WCHAR* IniDocGetSection(LPCWSTR pszName);
+void IniDocCommit(void);
+static void Stage4MoreNow(void);
+static WCHAR* Build4MoreSection(WCHAR* p);
+static void IniDocStageSection(LPCWSTR pszName, WCHAR* pSec);
 static void HistSaveSection(LPCWSTR sec, const WCHAR* histBase, int stride, int c, int maxCch);
 static void ApplyTopMost(void);
 static void SetNumMark(int i);
@@ -7625,6 +5260,16 @@ static void BookmarksDialog(void);
 static void ListerCopyListing(bool bTaggedOnly);
 static WCHAR* DocXmlHarvestText(const BYTE* pUtf8, size_t cb, size_t* pCch);
 static int ZipFindMemberEndsWith(ZipArc* z, const char* suffixUtf8);
+// Case-insensitive match of PathFindExtensionW result against a null-terminated list.
+static bool ExtIsOneOf(const WCHAR* ext, const WCHAR* const* list)
+{
+    if (ext == nullptr || *ext == 0) return false;
+    for (int i = 0; list[i] != nullptr; i++)
+        if (lstrcmpiW(ext, list[i]) == 0) return true;
+    return false;
+}
+
+
 static void DocToggleXmlView(void);
 static void DocFreeRaw(void);
 bool OffsetOfLine(DWORD iLine, ULONGLONG& rqw);  // 5.9.2: file offset of a line's first byte
@@ -7644,7 +5289,7 @@ void BuildIniPath(void);                         // 4More.ini beside the executa
 void LoadSettings(void);                        // INI first: the command line overrides it
 void SaveSettings(void);                         // on exit
 WCHAR* AllocViewText(DWORD cch);                // 5.4: GMEM_FIXED block for the view text
-static void FreeViewText(WCHAR* psz);                  // its pair: GlobalFree (the pointer is the handle)
+                  // its pair: GlobalFree (the pointer is the handle)
 
 // Every text view is built from at most CB_TEXT_MAX source bytes and the
 // loader stops reading there too: the bytes shown are a PAGE (window) of the
@@ -7785,12 +5430,36 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
     BuildIniPath();
     LoadSettings();
 
+    // 15.11: apply a staged update BEFORE any window exists — the binary
+    // being replaced is not running by then (D1 staging). A swap that fails
+    // (AV holding the file) just falls through: this start keeps the old
+    // version and says nothing (UpdApplyStaged restores the original).
+    if (UpdApplyStaged())
+    {
+        // The staged file became the binary; nothing else to do — the very
+        // code now executing is already the new version's disk image.
+    }
+
     // Perform application initialization:
     if (!InitInstance(hInstance, nCmdShow))
     {
         return FALSE;
     }
     ApplyTopMost();                             // 14.02
+
+    // 15.12: the swap already happened (pre-window, before InitInstance) and
+    // the first paint is done — InitInstance ends with ShowWindow +
+    // UpdateWindow, so this point is already past it. The auto check (opt-in,
+    // 7-day throttle) starts its worker HERE: the UI never blocks (the whole
+    // network path lives on the thread), and the window is already painted.
+    if (UpdSwappedThisStart())
+    {
+        StatusFlash(L"4More updated. This is the new version.");
+    }
+    if (UpdAutoDue())
+    {
+        UpdStart(false);                    // auto: never downloads, never prompts
+    }
 
     HACCEL hAccelTable = LoadAccelerators(hInstance, MAKEINTRESOURCE(IDC_MY4MORE));
 
@@ -7883,18 +5552,32 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
             if (bHandled)
                 continue;
         }
-        // 11.07: Ctrl+/- font size at loop level — works with ListView, TextView
-        // or any child focus; does not depend on the accelerator table or menu enable state.
+        // 16.00: Ctrl+/- is the window SCALE now (the base font size lives in
+        // Preferences). Works with ListView, TextView or any child focus.
         if (!bDlg && msg.message == WM_KEYDOWN
             && (GetKeyState(VK_CONTROL) & 0x8000) != 0
             && (msg.wParam == VK_ADD || msg.wParam == VK_OEM_PLUS
                 || msg.wParam == VK_SUBTRACT || msg.wParam == VK_OEM_MINUS))
         {
             const bool bPlus = (msg.wParam == VK_ADD || msg.wParam == VK_OEM_PLUS);
-            ChangeEditorFont(bPlus ? 1 : -1);
+            if (iView == VIEW_IMAGE && g_img.active)
+            {
+                RECT rc; GetClientRect(hWndMain, &rc);
+                ImageZoomAt(rc.right / 2, rc.bottom / 2, bPlus ? 1.10 : (1.0 / 1.10));
+                ImageMarkInteractive(hWndMain);
+                ImageRedraw(hWndMain, true);
+            }
+            else
+            {
+                ChangeWindowScale(bPlus ? 1 : -1);
+            }
             continue;
         }
-        // 12.05: Ctrl+mouse wheel = same zoom, globally (any focused child)
+        // 12.05: Ctrl+mouse wheel = same zoom, globally (any focused child).
+        // 16.00 fix: pass the accumulated (clamped to ±3) notch count to ONE
+        // ChangeWindowScale call. The old code dropped the magnitude (a 5-notch
+        // spin only changed the scale by one step) AND would have called
+        // ChangeWindowScale per notch if it had looped — one rebuild per notch.
         if (!bDlg && msg.message == WM_MOUSEWHEEL
             && (GET_KEYSTATE_WPARAM(msg.wParam) & MK_CONTROL) != 0)
         {
@@ -7903,7 +5586,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
             const int cNotch = s_iCtrlWheelAcc / WHEEL_DELTA;
             s_iCtrlWheelAcc -= cNotch * WHEEL_DELTA;
             if (cNotch != 0)
-                ChangeEditorFont(cNotch > 0 ? 1 : -1);
+            {
+                int iStep = cNotch;
+                if (iStep > 3) iStep = 3;
+                else if (iStep < -3) iStep = -3;
+                ChangeWindowScale(iStep);
+            }
             continue; // do not also scroll the focused control
         }
         if (!bDlg && !TranslateAccelerator(hWndMain, hAccelTable, &msg))
@@ -8147,32 +5835,32 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 HMENU hMenu = CreatePopupMenu();
                 if (hMenu != nullptr)
                 {
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_OPEN,      L"&Open	Enter");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_VIEW,      L"&View as file	F3");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_OPENWITH,  L"Open wit&h...	F4");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_OPEN,      L"&Open      Enter");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_VIEW,      L"&View as file      F3");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_OPENWITH,  L"Open wit&h...      F4");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
                     AppendMenuW(hMenu, MF_STRING, ID_LISTER_COPYLIST, L"&Copy listing");
                     AppendMenuW(hMenu, MF_STRING, ID_LISTER_COPYLIST_TAGGED, L"Copy &tagged listing");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_CUT,       L"Cu&t	Ctrl+X");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_COPY,      L"&Copy	Ctrl+C");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_PASTE,     L"&Paste	Ctrl+V");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_CUT,       L"Cu&t       Ctrl+X");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_COPY,      L"&Copy      Ctrl+C");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_PASTE,     L"&Paste     Ctrl+V");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_RENAME,    L"Rena&me...	F2");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_COPYTO,    L"Copy &to...	F5");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_MOVETO,    L"Mo&ve to...	F6");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_NEWFOLDER, L"&New folder...	F7");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_DELETE,    L"&Delete	Del");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_RENAME,    L"Rena&me... F2");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_COPYTO,    L"Copy &to...        F5");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_MOVETO,    L"Mo&ve to...        F6");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_NEWFOLDER, L"&New folder...     F7");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_DELETE,    L"&Delete    Del");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_MASK,      L"File &mask...	F");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_TAG,       L"&Tag / untag	Ins");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_TAGMATCH,  L"Tag matching...	/");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_CLEARTAGS, L"Clear ta&gs	U");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_MASK,      L"File &mask...      F");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_TAG,       L"&Tag / untag       Ins");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_TAGMATCH,  L"Tag matching...    /");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_CLEARTAGS, L"Clear ta&gs        U");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
                     AppendMenuW(hMenu, MF_STRING, ID_LV_SORTNAME,  L"Sort by &Name");
                     AppendMenuW(hMenu, MF_STRING, ID_LV_SORTSIZE,  L"Sort by &Size");
                     AppendMenuW(hMenu, MF_STRING, ID_LV_SORTDATE,  L"Sort by D&ate");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_REFRESH,   L"&Refresh	*");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_REFRESH,   L"&Refresh   *");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
                     AppendMenuW(hMenu, MF_STRING, CTX_COPYPATH, L"Copy &path(s)");
                     AppendMenuW(hMenu, MF_STRING, CTX_COPYNAME, L"Copy nam&e(s)");
@@ -8211,10 +5899,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 HMENU hMenu = CreatePopupMenu();
                 if (hMenu != nullptr)
                 {
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_OPEN, L"&Open	Enter");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_VIEW, L"&View as file	F3");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_OPEN, L"&Open   Enter");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_VIEW, L"&View as file   F3");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_EXTRACTTO, L"E&xtract to...	F9");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_EXTRACTTO, L"E&xtract to...     F9");
                     const int iCmd = (int)TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hWnd, nullptr);
                     DestroyMenu(hMenu);
                     if (iCmd == ID_LV_OPEN) { g_bZipOpenAsFile = false; ZipOpenSelected(); }
@@ -8278,16 +5966,22 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 }
                 else if ((pk->wVKey == VK_ADD || pk->wVKey == VK_OEM_PLUS) && (GetKeyState(VK_CONTROL) & 0x8000))
                 {
-                    ChangeEditorFont(1);
+                    ChangeWindowScale(1);
                 }
                 else if ((pk->wVKey == VK_SUBTRACT || pk->wVKey == VK_OEM_MINUS) && (GetKeyState(VK_CONTROL) & 0x8000))
                 {
-                    ChangeEditorFont(-1);
+                    ChangeWindowScale(-1);
                 }
                 else if (pk->wVKey == VK_ESCAPE)
                 {
-                    if (g_bZipMode) ZipExitToLister();
-                    else if (g_bListerMode && g_bEscExit) PostMessageW(hWndMain, WM_CLOSE, 0, 0);
+                    // 15.09: forward to the frame's ONE ESC chain (9.16
+                    // architecture). This copy had drifted the same way the
+                    // TextViewProc one did: it only knew ZipExitToLister and
+                    // EscExit-close — with a search/export/hash/compare in
+                    // flight it CLOSED THE PROGRAM instead of cancelling the
+                    // job. The frame chain orders: cancels → ZipReturn →
+                    // ZipExit → ListerReturn → EscExit.
+                    SendMessage(hWnd, WM_KEYDOWN, (WPARAM)VK_ESCAPE, 0);
                 }
                 else if (g_bListerMode && !g_bLvZip)
                 {
@@ -8341,6 +6035,81 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             {
                 LvGetDispInfo((NMLVDISPINFOW*)lParam);
                 return 0;
+            }
+            else if (pnm->code == LVN_ODFINDITEM)
+            {
+                // 15.09: type-ahead on the owner-data list. The Shortcuts help
+                // promised "Type-ahead — jump to name starting with typed
+                // letters" since 13.19, but LVS_OWNERDATA lists only type-ahead
+                // when the PARENT answers LVN_ODFINDITEM — nobody did, so the
+                // keys fell into the void. One handler covers both lists:
+                // Lister rows (pool names) and ZIP rows (member names), case-
+                // insensitive, first hit from row 0. Plain forward scan —
+                // what V did; no LVFI_STARTING-AT wrap.
+                const NMLVFINDITEMW* pf = (const NMLVFINDITEMW*)lParam;
+                if (pf != nullptr && (pf->lvfi.flags & (LVFI_STRING | LVFI_PARTIAL)) != 0
+                    && pf->lvfi.psz != nullptr && pf->lvfi.psz[0] != 0)
+                {
+                    int iHit = -1;
+                    const int nRows = g_bLvZip ? (int)ZipCount(g_pZip) : g_cLister;
+                    for (int i = 0; i < nRows; i++)
+                    {
+                        const WCHAR* pszName = nullptr;
+                        if (g_bLvZip)
+                        {
+                            // 15.12: the snapshot, not a per-row ZipEntryStat —
+                            // ZipEntryStat answers void (its bool use was a
+                            // 15.09 typo that never compiled); the pool slice
+                            // is already UTF-16.
+                            const ZipRowSnap* rs = (i < (int)g_zipSnap.size()) ? &g_zipSnap[(size_t)i] : nullptr;
+                            if (rs != nullptr)
+                            {
+                                const WCHAR* p = (rs->nameOff < g_zipSnapNames.size())
+                                    ? g_zipSnapNames.data() + rs->nameOff : nullptr;
+                                if (p != nullptr && p[0] != 0)
+                                    pszName = p;
+                            }
+                        }
+                        else if (i < g_cLister)
+                        {
+                            pszName = LName(g_pLister[i]);
+                        }
+                        if (pszName == nullptr)
+                            continue;
+                        // Case-insensitive prefix match — the same comparison
+                        // the one-shot Lister scan's find uses (fold A-Z).
+                        const WCHAR* p = pf->lvfi.psz;
+                        bool bMatch = true;
+                        for (const WCHAR* q = pszName; ; p++)
+                        {
+                            if (*p == 0) { bMatch = true; break; }
+                            if (*q == 0) { bMatch = false; break; }
+                            WCHAR a = *p, b = *q;
+                            if (a >= L'A' && a <= L'Z') a += 32;
+                            if (b >= L'A' && b <= L'Z') b += 32;
+                            if (a != b) { bMatch = false; break; }
+                            q++;
+                        }
+                        if (!bMatch)
+                            continue;
+                        if (g_bLvZip) g_iZipSel = i;
+                        else          g_iListerSel = i;
+                        iHit = i;
+                        break;
+                    }
+                    if (iHit >= 0)
+                    {
+                        // ListerFocusSel no-ops outside Lister mode, so ZIP
+                        // rows sync here (LvSyncSel picks g_iZipSel through
+                        // g_bLvZip); Lister rows get it from ListerFocusSel.
+                        if (g_bLvZip)
+                            LvSyncSel();
+                        else
+                            ListerFocusSel();
+                        return iHit;
+                    }
+                }
+                return -1;
             }
             else if (pnm->code == LVN_GETINFOTIP)
             {
@@ -8495,6 +6264,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             break;
         case ID_HELP_SHORTCUTS:
             ShowShortcutsHelp();
+            break;
+        case ID_HELP_CHECKUPD:              // 15.11: manual check; asks before downloading
+            if (!UpdStart(true))
+                StatusFlash(L"An update check is already running.");
             break;
         case ID_ABOUT:
             DialogBox(hInst, MAKEINTRESOURCE(IDD_ABOUTBOX), hWnd, About);
@@ -8877,7 +6650,19 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             break;
         case ID_VIEW_FONTPLUS:
         case ID_VIEW_FONTMINUS:
-            ChangeEditorFont((wmId == ID_VIEW_FONTPLUS) ? 1 : -1);
+            if (iView == VIEW_IMAGE && g_img.active)
+            {
+                // image mode: the command stays a picture zoom (same place
+                // the popup already sends it); elsewhere it is the window scale
+                RECT rc; GetClientRect(hWnd, &rc);
+                ImageZoomAt(rc.right / 2, rc.bottom / 2, (wmId == ID_VIEW_FONTPLUS) ? 1.10 : (1.0 / 1.10));
+                ImageMarkInteractive(hWnd);
+                ImageRedraw(hWnd, true);
+            }
+            else
+            {
+                ChangeWindowScale((wmId == ID_VIEW_FONTPLUS) ? 1 : -1);
+            }
             break;
         case ID_TRAY_OPEN:
             TrayRestore();
@@ -8904,6 +6689,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
     case WM_CREATE:
     {
         hWndMain = hWnd;    // needed by ESC handling and View menu updates
+        UpdSetNotifyWindow(hWnd);                   // 15.11: WM_APP_UPDATEDONE lands here
         // The command line is parsed FIRST: the /wrap switch decides the
         // styles of the edit control before it exists (they are create-only),
         // and /lines /tail /hex... set the startup state the same way.
@@ -9057,11 +6843,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         ApplyEditorFont();
         hStatusBar = CreateWindowExW(0, STATUSCLASSNAMEW, nullptr, WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP, 0, 0, 0, 0, hWnd, (HMENU)IDC_STATUSBAR, hInst, nullptr);
-        NONCLIENTMETRICSW ncm = {};     // zero-filled: a failed SPI_GETNONCLIENTMETRICS
-        ncm.cbSize = sizeof(ncm);       // leaves a default font, never garbage
-        SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
-        hFontStatus = CreateFontIndirectW(&ncm.lfStatusFont);
-        SendMessage(hStatusBar, WM_SETFONT, (WPARAM)hFontStatus, MAKELPARAM(TRUE, 0));
+        // 16.00 cleanup: status font via StatusFontCreateScaled (same path as ApplyScaleAll).
+        hFontStatus = StatusFontCreateScaled();
+        if (hFontStatus != nullptr)
+            SendMessage(hStatusBar, WM_SETFONT, (WPARAM)hFontStatus, MAKELPARAM(TRUE, 0));
         // Create the two parts NOW, not only in WM_SIZE: between WM_CREATE
         // and the first WM_SIZE the bar still has one single part, and any
         // SB_SETTEXT aimed at part 1 is silently dropped — that is exactly
@@ -9155,10 +6940,29 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         // the detected view (and re-marks the menu) when it lands.
         UpdateViewMenu();
         UpdateStatusBar(true);          // parts were just created: write them
+        // 16.00: the menu bar uses the SYSTEM menu font (cannot be scaled
+        // per-app without owner-draw, which looks non-native). The zoom
+        // scales the edit control, status bar, Lister/CSV and every dialog.
+        // The menu bar and title bar follow the system metrics — same as
+        // Notepad, Wordpad and every native Windows app.
+        if (g_uScale != 100)
+        {
+            // If the INI loaded a non-100 factor, apply it now so the
+            // status bar and edit pick up the scaled sizes at creation.
+            ApplyScaleAll();
+        }
         break;
     }
     case WM_SETFOCUS:
-        SetFocus(hEdit);
+        // 15.09: never steal the focus into the hidden viewer while the
+        // Lister/ZIP ListView is on screen — this used to SetFocus(hEdit)
+        // unconditionally, so a frame-level focus (e.g. a dialog closing)
+        // moved the caret into an invisible control: keyboard letters
+        // landed nowhere (LVN_* never fires again until the user clicks).
+        if (g_hLv != nullptr && IsWindowVisible(g_hLv))
+            SetFocus(g_hLv);
+        else
+            SetFocus(hEdit);
         break;
     case WM_KEYDOWN:
         // ESC cancels an in-flight Find Bytes scan first (2.96); then it
@@ -9231,11 +7035,69 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         break;
     
+    case WM_APP_UPDATEDONE:
+    {
+        // 16.00: wParam:
+        //   0 = auto check done
+        //   1 = manual check done (no download offer)
+        //   2 = manual check found a newer build — prompt on THIS thread
+        //   3 = download+stage finished
+        // lParam = 1 if the server answered (throttle only then).
+        UpdNoteCheckDone((lParam != 0));
+        if (wParam == 2)
+        {
+            const int iBtn = MessageBoxW(hWnd,
+                L"A new version was found on GitHub.\n"
+                L"Download it now? (It is applied the next time 4More starts.)",
+                L"4More update", MB_YESNO | MB_ICONINFORMATION);
+            if (iBtn == IDYES)
+            {
+                if (!UpdStartDownload())
+                    StatusFlash(L"An update check is already running.");
+                else
+                    StatusFlash(L"Downloading update...");
+            }
+            else
+                StatusFlash(L"Download cancelled.");
+        }
+        else if (g_szUpdResult[0] != L'\0')
+        {
+            StatusFlash(g_szUpdResult);
+        }
+    }
+    break;
     case WM_APP_ICONPREWARM:
         s_bIconWarm = false;
         if (g_hLv != nullptr && IsWindowVisible(g_hLv))
             InvalidateRect(g_hLv, nullptr, FALSE);
         return 0;
+    case WM_APP_ZIPSNAPDONE:
+    {
+        // 15.12: the ZIP list snapshot worker finished — swap the pools in
+        // (O(1) vector moves) and refresh the virtual list.
+        ZipSnapJob* pJob = (ZipSnapJob*)lParam;
+        if (g_pZipSnapJob == pJob)
+            g_pZipSnapJob = nullptr;
+        if (g_hZipSnapThread != nullptr) { CloseHandle(g_hZipSnapThread); g_hZipSnapThread = nullptr; }
+        if (pJob == nullptr)
+            break;
+        if (g_hLv != nullptr && g_pZip != nullptr && g_bLvZip)
+        {
+            g_zipSnap = std::move(pJob->snap);
+            g_zipSnapNames = std::move(pJob->names);
+            g_zipSnapFmt = std::move(pJob->fmt);
+            const int n = (int)g_zipSnap.size();
+            SendMessageW(g_hLv, WM_SETREDRAW, FALSE, 0);
+            ListView_SetItemCountEx(g_hLv, n, LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
+            SendMessageW(g_hLv, WM_SETREDRAW, TRUE, 0);
+            InvalidateRect(g_hLv, nullptr, TRUE);
+            LvApplyColWidths(g_lvColUser ? false : true);
+            LvSyncSel();
+            LvIconPrewarmStart();
+        }
+        delete pJob;
+    }
+    break;
     case WM_APP_LISTERSCAN:
     {
         ListerScanJob* job = (ListerScanJob*)lParam;
@@ -9312,7 +7174,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             else
             {
                 WCHAR flash[96];
-                wsprintfW(flash, L"Lister: refreshed — %d entries.", g_cLister);
+                wnsprintfW(flash, (int)_countof(flash), L"Lister: refreshed — %d entries.", g_cLister);
                 StatusFlash(flash);
             }
         }
@@ -9346,8 +7208,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             {
                 break;                      // the pipe is the document (11.04 order: stdin beats reopen-last)
             }
-            if (g_bReopenLast && g_szLastSession[0] != L'\0'
-                && GetFileAttributesW(g_szLastSession) != INVALID_FILE_ATTRIBUTES)
+            // 15.12: no GetFileAttributesW probe on the UI thread — a dead
+            // UNC share or a pulled USB stick used to freeze the VISIBLE
+            // window for the network timeout. LoadFile's worker opens the
+            // file off-thread and reports its own failure (LoadErrNote),
+            // so the probe bought nothing but the stall.
+            if (g_bReopenLast && g_szLastSession[0] != L'\0')
             {
                 StatusFlash(L"Reopening last file...");
                 LoadFile(g_szLastSession);
@@ -9587,7 +7453,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             WCHAR szPos[40];
             FormatU64Locale(szPos, 40, qwPos);
             WCHAR szStatus[96];
-            wsprintfW(szStatus, g_bWFActive ? L"Searching the whole file... %s (ESC = cancel)" : L"Searching... %s (ESC = cancel)", szPos);
+            wnsprintfW(szStatus, (int)_countof(szStatus), g_bWFActive ? L"Searching the whole file... %s (ESC = cancel)" : L"Searching... %s (ESC = cancel)", szPos);
             SendMessage(hStatusBar, SB_SETTEXTW, 0, (LPARAM)szStatus);
         }
         return(0);
@@ -9601,7 +7467,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             WCHAR szPos[40];
             FormatU64Locale(szPos, 40, qwPos);
             WCHAR szStatus[96];
-            wsprintfW(szStatus, L"Exporting... %s bytes (ESC = cancel)", szPos);
+            wnsprintfW(szStatus, (int)_countof(szStatus), L"Exporting... %s bytes (ESC = cancel)", szPos);
             SendMessage(hStatusBar, SB_SETTEXTW, 0, (LPARAM)szStatus);
         }
         return(0);
@@ -9937,7 +7803,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                             else
                             {
                                 WCHAR szMsg[64];
-                                wsprintfW(szMsg, L"Column guide at column %d.", g_iGuideCol + 1);   // 12.10: the ruler (12.09) puts column N at x=(N-1)*charW, which is where this line sits
+                                wnsprintfW(szMsg, (int)_countof(szMsg), L"Column guide at column %d.", g_iGuideCol + 1);   // 12.10: the ruler (12.09) puts column N at x=(N-1)*charW, which is where this line sits
                                 StatusFlash(szMsg);
                             }
                         }
@@ -10320,7 +8186,7 @@ void ShowShortcutsHelp(void)
         L"  Ctrl+O / Ctrl+L     Open file / Lister\r\n"
         L"  Ctrl+T / Ctrl+W     New tab / Close tab\r\n"
         L"  Esc                 Back to Lister (if opened from it) / Exit\r\n"
-        L"  Ctrl+Wheel          Zoom font            Ctrl+/-  same\r\n"
+        L"  Ctrl+Wheel          Zoom window         Ctrl+/-  same\r\n"
         L"\r\n"
         L"IMAGE VIEW\r\n"
         L"  + / - or Wheel      Zoom                 Home  Fit   *  100%\r\n"
@@ -10353,11 +8219,16 @@ void ShowShortcutsHelp(void)
 
 INT_PTR CALLBACK About(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 {
+    // 16.00 CRITICAL FIX: ScaleDialog was called HERE — outside the switch,
+    // on EVERY message (WM_PAINT, WM_MOUSEMOVE, WM_TIMER, WM_NCHITTEST...).
+    // That re-scaled the dialog hundreds of times per second, causing the
+    // "half-hang" on Help > About. Moved inside WM_INITDIALOG (runs once).
     UNREFERENCED_PARAMETER(lParam);
     switch (message)
     {
     case WM_INITDIALOG:
     {
+        ScaleDialog(hDlg);                   // 16.00: scale to the global factor (ONCE, at init)
         WCHAR szInfo[160];
         // Version plus architecture of THIS executable. ARM64 is a
         // first-class target since 8.12 (same _WIN64 limits as x64;
@@ -10369,14 +8240,14 @@ INT_PTR CALLBACK About(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 #else
         const WCHAR* pszArch = L"Win32";
 #endif
-        wsprintfW(szInfo, L"4More, Version %s (%s)", APP_VERSION, pszArch);
+        wnsprintfW(szInfo, (int)_countof(szInfo), L"4More, Version %s (%s)", APP_VERSION, pszArch);
         SetDlgItemTextW(hDlg, IDC_ABOUT_VERSION, szInfo);
         // Compile date and time, straight from the compiler's own macros:
         // __DATE__ = "Mmm dd yyyy", __TIME__ = "hh:mm:ss" of THIS build.
         WCHAR szDate[40], szTime[40];
         AsciiToWide(szDate, __DATE__);
         AsciiToWide(szTime, __TIME__);
-        wsprintfW(szInfo, L"Compiled on %s at %s", szDate, szTime);
+        wnsprintfW(szInfo, (int)_countof(szInfo), L"Compiled on %s at %s", szDate, szTime);
         SetDlgItemTextW(hDlg, IDC_ABOUT_BUILD, szInfo);
         CompilerInfo(szInfo);
         SetDlgItemTextW(hDlg, IDC_ABOUT_COMPILER, szInfo);
@@ -10413,69 +8284,19 @@ struct EbcdicTable
     WCHAR w[256];
     EbcdicTable()
     {
-        for (int i = 0; i < 256; i++)
+        // 15.07: ONE source of truth — the table in 4MoreDecode.cpp (kCp037).
+        // Avoids dual maintenance of the 256 CP037 cells (constructor vs EncTableOf).
+        const unsigned short* t = EncTableOf(37);
+        if (t != nullptr)
         {
-            w[i] = 0xFFFD;   // unmapped: the replacement character
+            for (int i = 0; i < 256; i++)
+                w[i] = (WCHAR)t[i];
         }
-        w[0x00] = 0x0000;        // NUL stays NUL (binary heuristics)
-        w[0x40] = L' ';  w[0x4A] = 0x00A2; w[0x4B] = L'.';  w[0x4C] = L'<';
-        w[0x4D] = L'(';  w[0x4E] = L'+';  w[0x4F] = L'|';  w[0x50] = L'&';
-        w[0x5A] = L'!';  w[0x5B] = L'$';  w[0x5C] = L'*';  w[0x5D] = L')';
-        w[0x5E] = L';';  w[0x5F] = 0x00AC; w[0x60] = L'-'; w[0x61] = L'/';
-        w[0x6A] = 0x00A6; w[0x6B] = L',';  w[0x6C] = L'%'; w[0x6D] = L'_';
-        w[0x6E] = L'>';  w[0x6F] = L'?';   w[0x7A] = L':';
-        w[0x7B] = L'#';  w[0x7C] = L'@';  w[0x7D] = 0x0027; w[0x7E] = L'=';
-        w[0x7F] = L'"';
-        for (int i = 0; i < 9; i++)            // a-i
+        else
         {
-            w[0x81 + i] = (WCHAR)(L'a' + i);
-        }
-        for (int i = 0; i < 9; i++)            // j-r
-        {
-            w[0x91 + i] = (WCHAR)(L'j' + i);
-        }
-        for (int i = 0; i < 8; i++)            // s-z
-        {
-            w[0xA2 + i] = (WCHAR)(L's' + i);
-        }
-        for (int i = 0; i < 9; i++)            // A-I
-        {
-            w[0xC1 + i] = (WCHAR)(L'A' + i);
-        }
-        for (int i = 0; i < 9; i++)            // J-R
-        {
-            w[0xD1 + i] = (WCHAR)(L'J' + i);
-        }
-        for (int i = 0; i < 8; i++)            // S-Z
-        {
-            w[0xE2 + i] = (WCHAR)(L'S' + i);
-        }
-        for (int i = 0; i < 10; i++)           // 0-9
-        {
-            w[0xF0 + i] = (WCHAR)(L'0' + i);
-        }
-        // 6.03: the rest of the code page 37 graphic cells: the
-        // brackets/braces/backslash/tilde/caret/grave and the Latin-1
-        // accented letters (n with tilde, vowels with accents...).
-        static const struct { BYTE b; WORD u; } kCp037[] =
-        {
-            {0x41,0x00A0},{0x42,0x00E2},{0x43,0x00E4},{0x44,0x00E0},{0x45,0x00E1},{0x46,0x00E3},{0x47,0x00E5},{0x48,0x00E7},{0x49,0x00F1},
-            {0x51,0x00E9},{0x52,0x00EA},{0x53,0x00EB},{0x54,0x00E8},{0x55,0x00ED},{0x56,0x00EE},{0x57,0x00EF},{0x58,0x00EC},{0x59,0x00DF},
-            {0x62,0x00C2},{0x63,0x00C4},{0x64,0x00C0},{0x65,0x00C1},{0x66,0x00C3},{0x67,0x00C5},{0x68,0x00C7},{0x69,0x00D1},
-            {0x70,0x00F8},{0x71,0x00C9},{0x72,0x00CA},{0x73,0x00CB},{0x74,0x00C8},{0x75,0x00CD},{0x76,0x00CE},{0x77,0x00CF},{0x78,0x00CC},{0x79,0x0060},
-            {0x80,0x00D8},{0x8A,0x00AB},{0x8B,0x00BB},{0x8C,0x00F0},{0x8D,0x00FD},{0x8E,0x00FE},{0x8F,0x00B1},
-            {0x90,0x00B0},{0x9A,0x00AA},{0x9B,0x00BA},{0x9C,0x00E6},{0x9D,0x00B8},{0x9E,0x00C6},{0x9F,0x00A4},
-            {0xA0,0x00B5},{0xA1,0x007E},{0xAA,0x00A1},{0xAB,0x00BF},{0xAC,0x00D0},{0xAD,0x00DD},{0xAE,0x00DE},{0xAF,0x00AE},
-            {0xB0,0x005E},{0xB1,0x00A3},{0xB2,0x00A5},{0xB3,0x00B7},{0xB4,0x00A9},{0xB5,0x00A7},{0xB6,0x00B6},{0xB7,0x00BC},{0xB8,0x00BD},{0xB9,0x00BE},
-            {0xBA,0x005B},{0xBB,0x005D},{0xBC,0x00AF},{0xBD,0x00A8},{0xBE,0x00B4},{0xBF,0x00D7},
-            {0xC0,0x007B},{0xCA,0x00AD},{0xCB,0x00F4},{0xCC,0x00F6},{0xCD,0x00F2},{0xCE,0x00F3},{0xCF,0x00F5},
-            {0xD0,0x007D},{0xDA,0x00B9},{0xDB,0x00FB},{0xDC,0x00FC},{0xDD,0x00F9},{0xDE,0x00FA},{0xDF,0x00FF},
-            {0xE0,0x005C},{0xE1,0x00F7},{0xEA,0x00B2},{0xEB,0x00D4},{0xEC,0x00D6},{0xED,0x00D2},{0xEE,0x00D3},{0xEF,0x00D5},
-            {0xFA,0x00B3},{0xFB,0x00DB},{0xFC,0x00DC},{0xFD,0x00D9},{0xFE,0x00DA}
-        };
-        for (size_t k = 0; k < sizeof(kCp037) / sizeof(kCp037[0]); k++)
-        {
-            w[kCp037[k].b] = (WCHAR)kCp037[k].u;
+            for (int i = 0; i < 256; i++)
+                w[i] = 0xFFFD;
+            w[0] = 0;
         }
     }
 };
@@ -11349,7 +9170,7 @@ static void ApplyFilterToPage(void)
     SendMessage(hEdit, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(hEdit, nullptr, FALSE);
     WCHAR sz[160];
-    wsprintfW(sz, L"Filter: %d of %d lines match.", cShown, cLines);
+    wnsprintfW(sz, (int)_countof(sz), L"Filter: %d of %d lines match.", cShown, cLines);
     StatusFlash(sz);
     UpdateStatusBar(true);
 }
@@ -12846,18 +10667,21 @@ unsigned __stdcall HashThreadProc(void* pParameter)
 // --------------------------------------------------------------------------------------------
 static void FxFileTimeText(const FILETIME& ft, WCHAR* psz, int cch)
 {
-    SYSTEMTIME st = {};
+    // 16.00 audit: FILETIME is UTC. Convert to local before SystemTime or
+    // Properties shows wall-clock times several hours off (the Lister path
+    // already did FileTimeToLocalFileTime via FmtDateW).
     psz[0] = L'\0';
-    if (FileTimeToSystemTime(&ft, &st))
+    if (!(ft.dwLowDateTime || ft.dwHighDateTime) || cch <= 1)
+        return;
+    FILETIME ftLocal = {};
+    SYSTEMTIME st = {};
+    if (!FileTimeToLocalFileTime(&ft, &ftLocal) || !FileTimeToSystemTime(&ftLocal, &st))
+        return;
+    WCHAR szDate[40], szTime[40];
+    if (GetDateFormatW(LOCALE_USER_DEFAULT, DATE_SHORTDATE, &st, nullptr, szDate, (int)_countof(szDate)) > 0 &&
+        GetTimeFormatW(LOCALE_USER_DEFAULT, 0, &st, nullptr, szTime, (int)_countof(szTime)) > 0)
     {
-        WCHAR szDate[40], szTime[40];
-        if (GetDateFormatW(LOCALE_USER_DEFAULT, DATE_SHORTDATE, &st, nullptr, szDate, (int)_countof(szDate)) > 0 &&
-            GetTimeFormatW(LOCALE_USER_DEFAULT, 0, &st, nullptr, szTime, (int)_countof(szTime)) > 0)
-        {
-            // wnsprintfW honors the caller's buffer: two custom long date/time
-            // formats could outgrow it (the cch parameter was never used).
-            wnsprintfW(psz, cch, L"%s %s", szDate, szTime);
-        }
+        wnsprintfW(psz, cch, L"%s %s", szDate, szTime);
     }
 }
 
@@ -12905,7 +10729,7 @@ void ShowFileProperties(const WCHAR* pszPath)
     const bool bSameDoc = (_wcsicmp(pszFile, g_szCurrentFile) == 0);
     if (bSameDoc)
     {
-        wsprintfW(szPage, L"On screen: %s  |  %I64u..%I64u of %I64u bytes",
+        wnsprintfW(szPage, (int)_countof(szPage), L"On screen: %s  |  %I64u..%I64u of %I64u bytes",
             ViewLabel(iView), g_qwBase, g_qwBase + (ULONGLONG)cbFile, g_cbFileTotal);
     }
     else
@@ -12934,7 +10758,7 @@ void ShowFileProperties(const WCHAR* pszPath)
     }
     if (bSameDoc)
     {
-        wsprintfW(g_szPropText,
+        wnsprintfW(g_szPropText, (int)_countof(g_szPropText),
             L"%s\r\n\r\nSize: %s bytes (%I64u)\r\nCreated:   %s\r\nModified:  %s\r\nAccessed:  %s\r\nAttributes: %s\r\n\r\n%s\r\nBookmarks on this page: %d",
             pszFile, szSize, cbSize, szCreated, szWritten, szAccessed, szAttr, szPage, g_cBookmarks);
     }
@@ -12942,7 +10766,7 @@ void ShowFileProperties(const WCHAR* pszPath)
     {
         // 15.03: a different file's request — no page line, no bookmark count
         // that belongs to the document on screen.
-        wsprintfW(g_szPropText,
+        wnsprintfW(g_szPropText, (int)_countof(g_szPropText),
             L"%s\r\n\r\nSize: %s bytes (%I64u)\r\nCreated:   %s\r\nModified:  %s\r\nAccessed:  %s\r\nAttributes: %s",
             pszFile, szSize, cbSize, szCreated, szWritten, szAccessed, szAttr);
     }
@@ -13011,10 +10835,10 @@ void ShowStatistics(void)
     szFilter[0] = L'\0';
     if (g_bFilter)
     {
-        wsprintfW(szFilter, L"\r\nFILTER ON: %d of %d lines shown (Ctrl+Shift+G leaves it)", g_cFilterShown, g_cFilterTotal);
+        wnsprintfW(szFilter, (int)_countof(szFilter), L"\r\nFILTER ON: %d of %d lines shown (Ctrl+Shift+G leaves it)", g_cFilterShown, g_cFilterTotal);
     }
     WCHAR szText[700];
-    wsprintfW(szText,
+    wnsprintfW(szText, (int)_countof(szText),
         L"View: %s%s\r\n\r\nPage: %I64u .. %I64u (%s bytes on screen)\r\nFile on disk: %s bytes\r\n\r\nPage lines: %d  (longest: %d chars)\r\nPage words: %s\r\nPage characters: %d%s",
         ViewLabel(iView), g_bCsvMode ? L" (CSV table)" : L"",
         g_qwBase, g_qwBase + (ULONGLONG)cbFile, szPageSize, szTotal,
@@ -13363,7 +11187,7 @@ void CopyHexAs(int iFmt)
     if (!FxHexSelBytes(&pBytes, (DWORD)CB_HEX_MAX, &cb) || cb == 0)
     {
         WCHAR szMsg[64];
-        wsprintfW(szMsg, L"Select the bytes to copy (up to %u MB).", (unsigned)((DWORD)CB_HEX_MAX >> 20));
+        wnsprintfW(szMsg, (int)_countof(szMsg), L"Select the bytes to copy (up to %u MB).", (unsigned)((DWORD)CB_HEX_MAX >> 20));
         StatusFlash(szMsg);
         return;
     }
@@ -13537,6 +11361,7 @@ INT_PTR CALLBACK ExportDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
     switch (message)
     {
     case WM_INITDIALOG:
+        ScaleDialog(hDlg);                   // 16.00: scale to the global factor (ONCE, at init)
         // 7.03: lParam = 1 opens on Selection (File > Export > Selection...).
         CheckRadioButton(hDlg, IDC_EXPORT_PAGE, IDC_EXPORT_ALL,
             (lParam != 0) ? IDC_EXPORT_SEL : IDC_EXPORT_PAGE);
@@ -15137,6 +12962,14 @@ static INT_PTR CALLBACK PrefViewProc(HWND hDlg, UINT message, WPARAM wParam, LPA
             SendDlgItemMessageW(hDlg, IDC_PREF_SYNTAX, CB_SETCURSEL,
                 (g_iSyntaxLang >= 0 && g_iSyntaxLang < SYN_LANG_COUNT) ? g_iSyntaxLang : 0, 0);
         }
+        // 16.00: the global window scale (50..200%)
+        for (int iPct = 50; iPct <= 200; iPct += 10)
+        {
+            WCHAR szPct[16];
+            wnsprintfW(szPct, (int)_countof(szPct), L"%d%%", iPct);
+            SendDlgItemMessageW(hDlg, IDC_PREF_SCALE, CB_ADDSTRING, 0, (LPARAM)szPct);
+        }
+        SendDlgItemMessageW(hDlg, IDC_PREF_SCALE, CB_SETCURSEL, (int)(g_uScale / 10) - 5, 0);
         return TRUE;
     }
     case WM_APP_PREFAPPLY:
@@ -15186,6 +13019,22 @@ static INT_PTR CALLBACK PrefViewProc(HWND hDlg, UINT message, WPARAM wParam, LPA
         {
             g_iSyntaxLang = iSyn;
         }
+        const int iSc = (int)SendDlgItemMessageW(hDlg, IDC_PREF_SCALE, CB_GETCURSEL, 0, 0);
+        if (iSc >= 0 && iSc <= 15)                       // 50..200 in 10% steps
+        {
+            const UINT uNew = (UINT)(iSc + 5) * 10;
+            if (uNew != g_uScale)
+            {
+                g_uScale = uNew;
+                ApplyScaleAll();             // 16.00 fix: was ApplyEditorFont + UpdateStatusBar —
+                                             // that left the status bar font on the old factor and
+                                             // did not restage the INI (a crash lost the change).
+                if (g_szIniPath[0] != 0)
+                {
+                    Stage4MoreNow();         // same contract as the keyboard path
+                }
+            }
+        }
         return TRUE;
     }
     }
@@ -15200,6 +13049,7 @@ static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam,
     {
     case WM_INITDIALOG:
     {
+        CheckDlgButton(hDlg, ID_PREF_UPDCHK, g_bAutoUpdate ? BST_CHECKED : BST_UNCHECKED);   // 15.11
         CheckDlgButton(hDlg, ID_VIEW_ESCEXIT, g_bEscExit ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, ID_VIEW_TOPMOST, g_bTopMost ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, ID_OPTIONS_NOIFILTER, g_bIFilterDisable ? BST_CHECKED : BST_UNCHECKED);
@@ -15227,6 +13077,7 @@ static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam,
     case WM_APP_PREFAPPLY:
     {
         g_bEscExit = (IsDlgButtonChecked(hDlg, ID_VIEW_ESCEXIT) == BST_CHECKED);
+        g_bAutoUpdate = (IsDlgButtonChecked(hDlg, ID_PREF_UPDCHK) == BST_CHECKED);   // 15.11
         g_bTopMost = (IsDlgButtonChecked(hDlg, ID_VIEW_TOPMOST) == BST_CHECKED);
         g_bIFilterDisable = (IsDlgButtonChecked(hDlg, ID_OPTIONS_NOIFILTER) == BST_CHECKED);
         g_bMinToTray = (IsDlgButtonChecked(hDlg, ID_PREF_MINTOTRAY) == BST_CHECKED);
@@ -15369,12 +13220,19 @@ static INT_PTR CALLBACK PrefShellProc(HWND hDlg, UINT message, WPARAM wParam, LP
     {
     case WM_INITDIALOG:
     {
+        // 16.00: scale the shell FIRST — the page content rect below is
+        // measured from the (already grown) listbox and dialog rect.
+        ScaleDialog(hDlg);
         // Create + position the pages: the content rect is everything right
         // of the category listbox and above the buttons (pixel math from the
         // actual controls — no dialog-unit conversion anywhere).
         for (int i = 0; i < (int)_countof(g_kPrefPages); i++)
         {
             g_hPrefPages[i] = CreateDialogParamW(hInst, MAKEINTRESOURCEW(g_kPrefPages[i].iRes), hDlg, g_kPrefPages[i].proc, 0);
+            if (g_hPrefPages[i] != nullptr)
+            {
+                ScaleDialog(g_hPrefPages[i]);       // each page is a dialog too
+            }
             SendDlgItemMessageW(hDlg, IDC_PREF_TAB, LB_ADDSTRING, 0, (LPARAM)g_kPrefPages[i].pszTitle);
         }
         HWND hList = GetDlgItem(hDlg, IDC_PREF_TAB);
@@ -16316,11 +14174,7 @@ static int CountCRLFExpansionUtf16(const BYTE* RESTRICT pBytes, DWORD cb, bool b
 // 6.18: UTF-32 (LE / BE). The text is decoded to UTF-16 (an astral code point = a surrogate pair, anything invalid
 // = U+FFFD); the line <-> byte-offset helpers work on the 4-byte units with the SAME break rule as every other
 // view: a LF unit is a break, a CR unit is a break unless the next unit (inside the range) is a LF.
-static inline DWORD U32At(const BYTE* p, bool bBE)
-{
-    return bBE ? (((DWORD)p[0] << 24) | ((DWORD)p[1] << 16) | ((DWORD)p[2] << 8) | (DWORD)p[3])
-               : (((DWORD)p[3] << 24) | ((DWORD)p[2] << 16) | ((DWORD)p[1] << 8) | (DWORD)p[0]);
-}
+static FORCEINLINE DWORD U32At(const BYTE* p, bool bBE) { return RdU32(p, bBE); }  // 16.00: alias of RdU32
 
 static int CountCRLFExpansionUtf32(const BYTE* RESTRICT p, DWORD cb, bool bBE)
 {
@@ -17566,6 +15420,13 @@ void RunLoadJob(LoadJob* pJob)
                 {
                     pJob->iTabScan = TV_ScanTabsCore(pNorm, (int)cchNorm, pJob->pLineStarts, pJob->cLines, pJob->iMaxLineChars, &pJob->iMaxVisCols);
                 }
+                // 15.12: the decode-format hint here too — DecDetect walks
+                // the whole page (uncapped hex/base64/PEM probes); on the UI
+                // it sat between LOADDONE and the first pixel.
+                if (pJob->pBytes != nullptr && pJob->cbFile > 0)
+                {
+                    pJob->iDecFmt = DecDetect(pJob->pBytes, pJob->cbFile, nullptr);
+                }
             }
         }
         else
@@ -17613,9 +15474,9 @@ void ApplyLoadResult(LoadJob* pJob)
     // when the whole document is a decodable layer — the StatusFlash the export path
     // already uses, nothing modal.
     DecResetDoc();
-    if (pFileBytes != nullptr && cbFile > 0)
+    if (pJob->iDecFmt != DECFMT_NONE && pJob->iDecFmt != 0)   // 15.12: worker-computed
     {
-        const int iDecFmt = DecDetect(pFileBytes, cbFile, nullptr);
+        const int iDecFmt = pJob->iDecFmt;
         if (iDecFmt != DECFMT_NONE)
         {
             WCHAR szDecHint[96];
@@ -19987,7 +17848,7 @@ static int TV_CharOfCol(int iLS, int iDE, int iCol, bool bNearest = true)
     return iDE;
 }
 
-static int TV_DispEnd(const WCHAR* pText, int iLS, int iLE);
+
 
 // 6.08: called once per delivered text: does it hold a tab, and how wide is its widest line in
 // visual columns (the horizontal scroll range). A line of L characters is at most L * tab-width
@@ -21012,15 +18873,75 @@ static void TV_ScrollRows(HWND hWnd, TextViewState* pState, int iNewFirst)
     if (pState->cLines <= 0) iNewFirst = 0;
     else if (iNewFirst > iMaxFirst) iNewFirst = iMaxFirst;
     if (iNewFirst == pState->iFirstVisible) return;
-    int dy = (iNewFirst - pState->iFirstVisible) * iHexLineH;
+    // 15.12: WRAP mode gets the same blit as no-wrap. The pixel delta of a
+    // line-to-line move is the sum of the VISUAL rows of the lines crossed
+    // (TV_WrapRowsOfLine, memoized) — computed on the cheap path and only
+    // when one is actually crossed. Before, every wheel notch in wrap was a
+    // full repaint of the client (re-walk + ExtTextOut of every visible row).
+    // 15.12: WRAP gets the same blit as no-wrap — the pixel delta of a
+    // line-to-line move is the sum of the VISUAL rows of the crossed lines
+    // (TV_WrapChars for the width, the memoized TV_WrapRowsOfLine for the
+    // counts; the paint just warmed that cache). Before, every notch in
+    // wrap was a full-client repaint (re-walk + ExtTextOut of every row).
+    int dy;
+    if (pState->bWrap)
+    {
+        RECT rcW;
+        if (!GetClientRect(hWnd, &rcW) || iHexLineH <= 0 || rcW.right <= 0)
+        {
+            return;
+        }
+        const int cVis = rcW.bottom / iHexLineH + 1;
+        const int iMaxChars = TV_WrapChars(g_tv.iWrapWidth, rcW.right);
+        int cRows = 0;
+        const int iFrom = (iNewFirst < pState->iFirstVisible) ? iNewFirst : pState->iFirstVisible;
+        const int iTo   = (iNewFirst < pState->iFirstVisible) ? pState->iFirstVisible : iNewFirst;
+        for (int i = iFrom; i < iTo && i < pState->cLines; i++)
+        {
+            cRows += TV_WrapRowsOfLine(i, iMaxChars, cVis);
+        }
+        if (cRows <= 0)
+        {
+            cRows = (iTo - iFrom);              // degenerate (no lines): line pitch
+        }
+        dy = cRows * iHexLineH * ((iNewFirst > pState->iFirstVisible) ? 1 : -1);
+    }
+    else
+    {
+        dy = (iNewFirst - pState->iFirstVisible) * iHexLineH;
+    }
     pState->iFirstVisible = iNewFirst;
     pState->bGutterDirty = true;   // 5.6: the labels shifted with the content
     SCROLLINFO si = {}; si.cbSize = sizeof(si); si.fMask = SIF_POS; si.nPos = iNewFirst;
     SetScrollInfo(hWnd, SB_VERT, &si, TRUE);
     RECT rc;
-    if (GetClientRect(hWnd, &rc) && !pState->bWrap && dy >= -rc.bottom && dy <= rc.bottom &&
+    if (GetClientRect(hWnd, &rc) && dy >= -rc.bottom && dy <= rc.bottom &&
         ScrollWindowEx(hWnd, 0, -dy, &rc, nullptr, nullptr, nullptr, SW_INVALIDATE) != 0)
     {
+        // 15.12: the child blitted its settled rows; the PARENT's gutter can
+        // do exactly the same instead of a full repaint (fill + up to 512
+        // PolyTextOut labels) on every tick: blit the labels that moved and
+        // invalidate only the exposed strip.
+        if (hWndMain != nullptr)
+        {
+            RECT rcParent;
+            if (GetClientRect(hWndMain, &rcParent))
+            {
+                const int iGutW = GutterWidth();
+                const int iStripH = TabStripHeight();
+                RECT rcGut = { 0, iStripH, iGutW, rcParent.bottom };
+                RECT rcChildInParent;
+                if (MapWindowPoints(hWnd, hWndMain, (POINT*)&rcChildInParent, 2) != 0)
+                {
+                    rcGut.top = (rcChildInParent.top > iStripH) ? rcChildInParent.top : iStripH;
+                    rcGut.bottom = (rcChildInParent.bottom < rcParent.bottom) ? rcChildInParent.bottom : rcParent.bottom;
+                }
+                if (rcGut.right > rcGut.left && rcGut.bottom > rcGut.top)
+                {
+                    ScrollWindowEx(hWndMain, 0, -dy, &rcGut, &rcGut, nullptr, nullptr, SW_INVALIDATE);
+                }
+            }
+        }
         return;   // blit done: only the exposed strip is invalid now
     }
     InvalidateRect(hWnd, nullptr, FALSE);
@@ -22730,6 +20651,7 @@ static void DecInstallBuf(const unsigned char* p, size_t n)
 {
     // the module keeps its own copy of every layer (and of the original), so the
     // buffer the loader gave us is released here instead of leaking per press
+    if (n > (size_t)0xFFFFFFFFu) n = (size_t)0xFFFFFFFFu;   // cbFile is DWORD
     BYTE* pNew = new (std::nothrow) BYTE[(n > 0) ? n : 1];
     if (pNew == nullptr)
     {
@@ -23688,89 +21610,11 @@ static void TV_MoveCaretWord(TextViewState* pState, int iDir, bool bShift)
     TV_ScrollCaret();
 }
 
-// 7.02: the Win32 profile API stores ANSI unless the file is UTF-16 LE (BOM FF FE): every path outside the ANSI
-// code page became '?' in [Recent], [Session] and [Positions] and could not be reopened. A missing or ANSI INI is
-// rewritten as UTF-16 LE once per run, before the first write (temp file + replace, so a failure keeps the old
-// INI); the API reads both. A UTF-8 or UTF-16 BE file, or one that cannot be read, is left alone.
-static void EnsureUnicodeIni(void)
-{
-    static bool s_bDone = false;
-    if (s_bDone || g_szIniPath[0] == L'\0')
-    {
-        return;
-    }
-    s_bDone = true;
-    BYTE* pRaw = nullptr;
-    DWORD cb = 0;
-    HANDLE h = CreateFileW(g_szIniPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h != INVALID_HANDLE_VALUE)
-    {
-        LARGE_INTEGER li;
-        const bool bSized = GetFileSizeEx(h, &li) != FALSE && li.QuadPart >= 0 && li.QuadPart < (16 << 20);
-        if (bSized && li.QuadPart > 0)
-        {
-            cb = (DWORD)li.QuadPart;
-            DWORD got = 0;
-            pRaw = new (std::nothrow) BYTE[cb];
-            if (pRaw == nullptr || !ReadFile(h, pRaw, cb, &got, nullptr) || got != cb)
-            {
-                delete[] pRaw;
-                CloseHandle(h);
-                return;
-            }
-        }
-        CloseHandle(h);
-        if (!bSized)
-        {
-            return;
-        }
-    }
-    else if (GetLastError() != ERROR_FILE_NOT_FOUND)
-    {
-        return;                                 // access denied, sharing violation...: leave it as it is
-    }
-    if ((cb >= 2 && ((pRaw[0] == 0xFF && pRaw[1] == 0xFE) || (pRaw[0] == 0xFE && pRaw[1] == 0xFF))) ||
-        (cb >= 3 && pRaw[0] == 0xEF && pRaw[1] == 0xBB && pRaw[2] == 0xBF))
-    {
-        delete[] pRaw;
-        return;                                 // already Unicode (or a UTF-8 file the profile API cannot read anyway)
-    }
-    int cch = 0;
-    WCHAR* pW = nullptr;
-    if (cb > 0)
-    {
-        cch = MultiByteToWideChar(CP_ACP, 0, (LPCSTR)pRaw, (int)cb, nullptr, 0);
-        pW = (cch > 0) ? new (std::nothrow) WCHAR[(size_t)cch] : nullptr;
-        if (pW == nullptr || MultiByteToWideChar(CP_ACP, 0, (LPCSTR)pRaw, (int)cb, pW, cch) != cch)
-        {
-            delete[] pW;
-            delete[] pRaw;
-            return;
-        }
-    }
-    delete[] pRaw;
-    WCHAR szTmp[MAX_PATH + 8];
-    wnsprintfW(szTmp, (int)_countof(szTmp), L"%s.tmp", g_szIniPath);
-    HANDLE hw = CreateFileW(szTmp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    bool bOk = false;
-    bool bCreated = false;                      // 13.42: only THIS instance's .tmp
-    if (hw != INVALID_HANDLE_VALUE)
-    {
-        bCreated = true;
-        static const WCHAR kBom = 0xFEFF;
-        DWORD w1 = 0, w2 = 0;
-        bOk = WriteFile(hw, &kBom, sizeof(kBom), &w1, nullptr) && w1 == sizeof(kBom) &&
-              (cch == 0 || (WriteFile(hw, pW, (DWORD)cch * sizeof(WCHAR), &w2, nullptr) && w2 == (DWORD)cch * sizeof(WCHAR)));
-        CloseHandle(hw);
-    }
-    delete[] pW;
-    // 13.42: a second instance that lost the race on the SHARED .tmp name used
-    // to DeleteFileW a file it never created — yanking the winner's rename.
-    if ((bCreated && !bOk) || !MoveFileExW(szTmp, g_szIniPath, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-    {
-        DeleteFileW(szTmp);
-    }
-}
+// 7.02/15.12/16.00: EnsureUnicodeIni is GONE. It used to convert a non-UTF-16
+// INI to UTF-16 LE once per run; since 15.12 IniDocCommit writes the UTF-16
+// BOM the original file had (13.42's guarantee, now structural). The body
+// was removed in 16.00 — it had no callers but consumed 79 lines and owned
+// a function-local static (s_bDone) plus ~14 locals.
 
 // ---- remember where I was (INI [Positions]: P1 = "offset|view|cp|font|bms|path", most recent first) ----
 
@@ -23830,30 +21674,660 @@ static bool IniFind(const IniLine* aLn, int n, LPCWSTR pszKey, const WCHAR** ppV
     return false;
 }
 
+// ============================================================================================
+// 15.12 — IniDoc: the whole INI as ONE disk read at start and ONE write at exit.
+// The profile APIs open, parse and rewrite the file on EVERY call: LoadSettings
+// paid 8 such passes before the first window (existence probe + [4More] +
+// [Recent] + [Session] + LastFile + 3 histories), and exit paid 8 full
+// read-modify-write cycles ([4More], [Recent], [Session], LastFile, [Positions],
+// 3 histories). On a spinning disk with an antivirus watching, each cycle is a
+// seek + a scan: tens of ms of startup and up to ~1 s of "window gone but the
+// process is still there" — every run.
+//
+// Model:
+//   IniDocLoad()        ONE CreateFileW + ReadFile (pre-window). The document
+//                       is parsed ONCE into a section list; no second read ever.
+//   IniDocGetSection()  a malloc'd "k=v\0...\0\0" copy of one section — the
+//                       same shape GetPrivateProfileSectionW returned, so the
+//                       existing parsing code (IniSplitSection) is unchanged.
+//   IniDocPeekKey()     one key's value, no copy (LastFile / probe paths).
+//   IniDocStageSection()/IniDocCommit() — the write side. Staged sections are
+//                       kept in memory; a commit composes the whole file (every
+//                       UNSTAGED section copied verbatim, so unknown/user
+//                       sections survive) and replaces the INI with ONE write:
+//                       <ini>.tmp + MoveFileEx. A commit reloads the document,
+//                       so a later commit in the same run builds on it.
+//
+// Sections and keys are case-insensitive (like the profile APIs). Only the UI
+// thread ever touches this (Load/Save/Positions are UI-thread).
+static WCHAR* s_pIniDoc = nullptr;                 // the file's WCHARs; owned
+static DWORD  s_cbIniDoc = 0;                      // WCHAR count (excludes the BOM)
+static bool   s_fIniUnicode = false;               // it began with a UTF-16 BOM
+
+struct IniDocSec { const WCHAR* pBody; const WCHAR* pEnd; };   // body range in the doc
+struct IniDocNamed
+{
+    const WCHAR* pszHdr;                          // points at the '[' of the header line; the ']' is NUL-terminated in place by IniDocParse so pszHdr+1 is the bare name
+    IniDocSec    sec;
+};
+static IniDocNamed* s_aIniSecs = nullptr;          // the parsed list
+static int          s_cIniSecs = 0;
+
+struct IniDocStaged
+{
+    WCHAR  szName[24];
+    WCHAR* pSec;                                  // owned "k=v\0...\0\0"; nullptr = remove
+    IniDocStaged* next;
+};
+static IniDocStaged* s_pIniStaged = nullptr;
+
+// ONE read + parse. A missing file is an empty document (first run).
+void IniDocLoad(void)
+{
+    if (s_pIniDoc != nullptr || g_szIniPath[0] == L'\0')
+        return;
+    s_fIniUnicode = false;
+    WCHAR* p = nullptr;
+    DWORD cch = 0;
+    HANDLE h = CreateFileW(g_szIniPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        LARGE_INTEGER li = {};
+        if (GetFileSizeEx(h, &li) && li.QuadPart > 0 && li.QuadPart < 8 * 1024 * 1024)
+        {
+            const DWORD cb = (DWORD)li.QuadPart;
+            p = (WCHAR*)malloc((size_t)cb + 16);   // bytes in, WCHARs out; +16 pads every walk
+            if (p != nullptr)
+            {
+                DWORD cbRead = 0;
+                if (ReadFile(h, p, cb, &cbRead, nullptr) && cbRead >= 2)
+                {
+                    if (p[0] == 0xFEFF)            // UTF-16 BOM: not part of any line
+                    {
+                        s_fIniUnicode = true;
+                        memmove(p, (BYTE*)p + 2, cbRead - 2);
+                        cbRead -= 2;
+                    }
+                    cch = cbRead / 2;             // whole WCHARs; an odd trailing byte drops
+                }
+                else
+                {
+                    free(p);
+                    p = nullptr;
+                }
+            }
+        }
+        CloseHandle(h);
+    }
+    if (p == nullptr)
+    {
+        p = (WCHAR*)malloc(8 * sizeof(WCHAR));    // empty document: all-stop pad
+        if (p == nullptr)
+            return;                              // OOM: the doc stays null; readers see "no file"
+        cch = 0;
+    }
+    p[cch] = L'\0';
+    p[cch + 1] = L'\0';
+    p[cch + 2] = L'\0';
+    p[cch + 3] = L'\0';
+    s_pIniDoc = p;
+    s_cbIniDoc = cch;
+    IniDocParse();
+}
+
+// Parse into the section list. Line terminators inside a section are
+// NORMALISED TO NULS in place (the INI's own on-disk format; a hand-edited
+// CRLF file reads identically). Comments (';'/'#' at a line start) and blank
+// lines are dropped — the profile APIs never returned them either.
+void IniDocParse(void)
+{
+    if (s_aIniSecs != nullptr)
+    {
+        free(s_aIniSecs);
+        s_aIniSecs = nullptr;
+        s_cIniSecs = 0;
+    }
+    if (s_pIniDoc == nullptr)
+        return;
+    // Pass 1: upper bound on sections = header count.
+    // 16.00 CRITICAL FIX: walk via LINE terminators (NUL/LF/CR), not via
+    // lstrlenW+1. The old code used lstrlenW(q)+1, which advances to the
+    // next NUL — but INI files on disk use \r\n or \n line terminators,
+    // not NULs. So lstrlenW returned the length of the ENTIRE remaining
+    // buffer, q jumped past qEnd, the loop ran exactly once, and cMax = 1.
+    // Pass 2 then only carved the first section — most settings never
+    // loaded on restart.
+    int cMax = 0;
+    {
+        const WCHAR* q = s_pIniDoc;
+        const WCHAR* qEnd = s_pIniDoc + s_cbIniDoc;
+        while (q < qEnd)
+        {
+            if (*q == L'[')
+                cMax++;
+            // advance one line: skip to end of line, then skip line terminators
+            while (q < qEnd && *q != L'\0' && *q != L'\n' && *q != L'\r')
+                q++;
+            while (q < qEnd && (*q == L'\0' || *q == L'\n' || *q == L'\r'))
+                q++;
+        }
+    }
+    if (cMax == 0)
+        return;
+    s_aIniSecs = (IniDocNamed*)malloc((size_t)cMax * sizeof(IniDocNamed));
+    if (s_aIniSecs == nullptr)
+        return;
+
+    // Pass 2: carve. The document is walked as lines; a "[...]" line names a
+    // section, everything until the next header is its body. Terminators are
+    // NUL-normalised in place as we go, so the body itself becomes the
+    // "k=v\0k=v\0" blob the split expects.
+    WCHAR* w = s_pIniDoc;
+    WCHAR* wEnd = s_pIniDoc + s_cbIniDoc;
+    while (w < wEnd && *w == L'\0')
+        w++;
+    int n = 0;
+    while (w < wEnd && n < cMax)
+    {
+        WCHAR* line = w;
+        WCHAR* eol = line;
+        while (eol < wEnd && *eol != L'\0' && *eol != L'\n' && *eol != L'\r')
+            eol++;
+        if (line[0] != L'[')
+        {
+            *eol = L'\0';                         // normalise and drop the line
+            w = (eol < wEnd) ? (eol + 1) : wEnd;
+            while (w < wEnd && (*w == L'\n' || *w == L'\r' || *w == L'\0'))
+                w++;
+            continue;
+        }
+        WCHAR* pClose = line + 1;            // 16.00 fix: was const WCHAR* — we need to write through it below
+        while (pClose < eol && *pClose != L']')
+            pClose++;
+        if (pClose >= eol)
+        {
+            *eol = L'\0';                         // "[unclosed: not a header; drop the line
+            w = (eol < wEnd) ? (eol + 1) : wEnd;
+            while (w < wEnd && (*w == L'\n' || *w == L'\r' || *w == L'\0'))
+                w++;
+            continue;
+        }
+        // A header. Its line stays intact in the doc (pointed at by pszHdr);
+        // the body starts at the next line and runs to the next header.
+        // 16.00 CRITICAL FIX: NUL-terminate at the ']' so pszHdr+1 yields the
+        // bare name ("4More\0"), not "4More]\0". Without this, IniDocIndex and
+        // IniDocIsStaged never matched any section — every INI read returned
+        // empty (no settings persisted across restarts) and every commit wrote
+        // DUPLICATE sections (the verbatim pass never skipped staged ones).
+        *pClose = L'\0';   // strip the ']' — name is now "4More\0"
+        *eol = L'\0';       // strip the line terminator too
+        WCHAR* body = (eol < wEnd) ? (eol + 1) : wEnd;
+        while (body < wEnd && (*body == L'\n' || *body == L'\r' || *body == L'\0'))
+            body++;
+        s_aIniSecs[n].pszHdr = line;
+        s_aIniSecs[n].sec.pBody = body;
+        n++;
+        // Walk the body, normalising terminators, until the next header line.
+        WCHAR* wSecEnd = wEnd;
+        WCHAR* scan = body;
+        while (scan < wEnd)
+        {
+            if (scan[0] == L'[')
+            {
+                // only a REAL header ends the section (needs a ']' on the line)
+                WCHAR* e2 = scan;
+                while (e2 < wEnd && *e2 != L'\0' && *e2 != L'\n' && *e2 != L'\r')
+                    e2++;
+                const WCHAR* c2 = scan + 1;
+                while (c2 < e2 && *c2 != L']')
+                    c2++;
+                if (c2 < e2)
+                {
+                    wSecEnd = scan;
+                    break;
+                }
+            }
+            WCHAR* e3 = scan;
+            while (e3 < wEnd && *e3 != L'\0' && *e3 != L'\n' && *e3 != L'\r')
+                e3++;
+            if (e3 < wEnd && (*e3 == L'\n' || *e3 == L'\r'))
+                *e3 = L'\0';
+            scan = (e3 < wEnd) ? (e3 + 1) : wEnd;
+            while (scan < wEnd && (*scan == L'\n' || *scan == L'\r' || *scan == L'\0'))
+                scan++;
+        }
+        s_aIniSecs[n - 1].sec.pEnd = wSecEnd;
+        w = wSecEnd;                              // continue at the next header
+    }
+    s_cIniSecs = n;
+}
+
+// List lookup (case-insensitive). -1 = absent.
+static int IniDocIndex(LPCWSTR pszName)
+{
+    // 16.00 simplification: IniDocParse now NUL-terminates at the ']', so
+    // pszHdr+1 is the bare name ("4More\0") — no need to scan for ']' here.
+    // The old scan + length + lstrcmpiW triplet is replaced by one lstrcmpiW.
+    if (pszName == nullptr || s_aIniSecs == nullptr)
+        return -1;
+    for (int i = 0; i < s_cIniSecs; i++)
+    {
+        if (lstrcmpiW(s_aIniSecs[i].pszHdr + 1, pszName) == 0)
+            return i;
+    }
+    return -1;
+}
+
+// A malloc'd "k=v\0...\0\0" copy of one section (the exact shape the split
+// expects; free() it). A missing section yields an empty blob.
+WCHAR* IniDocGetSection(LPCWSTR pszName)
+{
+    if (s_pIniDoc == nullptr)
+        IniDocLoad();
+    const int i = (s_aIniSecs != nullptr) ? IniDocIndex(pszName) : -1;
+    if (i < 0)
+    {
+        WCHAR* p = (WCHAR*)malloc(4 * sizeof(WCHAR));
+        if (p != nullptr)
+        {
+            p[0] = p[1] = p[2] = p[3] = L'\0';
+        }
+        return p;
+    }
+    const IniDocSec& s = s_aIniSecs[i].sec;
+    WCHAR* p = (WCHAR*)malloc(((size_t)(s.pEnd - s.pBody) + 4) * sizeof(WCHAR));
+    if (p == nullptr)
+        return nullptr;
+    DWORD k = 0;
+    const WCHAR* q = s.pBody;
+    while (q < s.pEnd)
+    {
+        const WCHAR* e = q;
+        while (e < s.pEnd && *e != L'\0')
+            e++;
+        const DWORD cchLine = (DWORD)(e - q);
+        memmove(p + k, q, cchLine * sizeof(WCHAR));
+        k += cchLine;
+        p[k++] = L'\0';
+        q = (e < s.pEnd) ? (e + 1) : s.pEnd;
+    }
+    while (k > 0 && p[k - 1] == L'\0')
+        k--;
+    p[k] = L'\0';
+    p[k + 1] = L'\0';
+    return p;
+}
+
+// One key's value inside the document, no copy (valid until the next parse).
+static const WCHAR* IniDocPeekKey(LPCWSTR pszSection, LPCWSTR pszKey)
+{
+    const int i = (s_aIniSecs != nullptr) ? IniDocIndex(pszSection) : -1;
+    if (i < 0)
+        return nullptr;
+    const IniDocSec& s = s_aIniSecs[i].sec;
+    const int cchKey = lstrlenW(pszKey);
+    const WCHAR* q = s.pBody;
+    while (q < s.pEnd)
+    {
+        const WCHAR* e = q;
+        while (e < s.pEnd && *e != L'\0')
+            e++;
+        const WCHAR* pEq = q;
+        while (pEq < e && *pEq != L'=')
+            pEq++;
+        if (pEq < e && (int)(pEq - q) == cchKey && lstrcmpiW(q, pszKey) == 0)
+        {
+            const WCHAR* v = pEq + 1;
+            while (v < e && *v == L' ')
+                v++;
+            return (v < e) ? v : nullptr;
+        }
+        q = (e < s.pEnd) ? (e + 1) : s.pEnd;
+    }
+    return nullptr;
+}
+
+// Replace (or remove: pSec=nullptr) a section at the NEXT commit. pSec is
+// COPIED (the caller retains ownership; safe for stack buffers).
+// 16.00 CRITICAL FIX: IniDocStageSection now ALWAYS copies the section data
+// (malloc + memcpy). The old contract was "takes ownership of pSec" — but
+// Stage4MoreNow and SaveSettings pass STACK buffers, so IniDocCommit's
+// free(s->pSec) was free()-ing a stack pointer = UB = crash on every
+// Ctrl+wheel / Preferences scale change. HistSaveSection passes a heap
+// pointer and relied on the old "takes ownership" contract; it now frees
+// its own buffer after staging. The new contract is "copies in; caller
+// retains ownership" — safe for both stack and heap callers.
+static void IniDocStageSection(LPCWSTR pszName, WCHAR* pSec)
+{
+    if (pszName == nullptr || pszName[0] == L'\0')
+    {
+        return;   // caller owns pSec; nothing staged
+    }
+    IniDocStaged* s = s_pIniStaged;
+    while (s != nullptr)
+    {
+        if (lstrcmpiW(s->szName, pszName) == 0)
+            break;                                // restage: the earlier blob is dropped
+        s = s->next;
+    }
+    if (s == nullptr)
+    {
+        s = (IniDocStaged*)malloc(sizeof(IniDocStaged));
+        if (s == nullptr)
+        {
+            return;   // OOM: nothing staged, caller owns pSec
+        }
+        lstrcpynW(s->szName, pszName, _countof(s->szName));
+        s->pSec = nullptr;
+        s->next = s_pIniStaged;
+        s_pIniStaged = s;
+    }
+    // 16.00 L1 fix: don't free the old copy until the new copy is ready.
+    // The old code freed s->pSec first, then if malloc failed, s->pSec stayed
+    // nullptr — which the commit loop interprets as "remove this section".
+    // Now we malloc the copy first; only on success do we free the old.
+    WCHAR* pCopy = nullptr;
+    if (pSec != nullptr)
+    {
+        // Compute the size of the double-NUL-terminated blob.
+        size_t cch = 1;   // the final NUL
+        for (const WCHAR* q = pSec; *q != L'\0'; q += lstrlenW(q) + 1)
+            cch += (size_t)lstrlenW(q) + 1;
+        pCopy = (WCHAR*)malloc((cch + 1) * sizeof(WCHAR));
+        if (pCopy != nullptr)
+        {
+            memcpy(pCopy, pSec, cch * sizeof(WCHAR));
+            pCopy[cch] = L'\0';   // safety extra NUL
+        }
+    }
+    if (pCopy != nullptr || pSec == nullptr)
+    {
+        // Success (or a nullptr = removal request): swap the copy in.
+        if (s->pSec != nullptr)
+            free(s->pSec);   // free the previous COPY (heap-allocated, safe)
+        s->pSec = pCopy;
+    }
+    // else: OOM and pSec was non-null — keep the previous s->pSec intact
+    // (stale data is better than a silent section removal).
+}
+
+// Is this section name staged? (commit's verbatim pass needs to know)
+static bool IniDocIsStaged(const WCHAR* pszName)
+{
+    for (const IniDocStaged* s = s_pIniStaged; s != nullptr; s = s->next)
+    {
+        if (lstrcmpiW(s->szName, pszName) == 0)
+            return true;
+    }
+    return false;
+}
+
+// Compose the whole INI — staged sections first (header + body), every
+// UNSTAGED section verbatim from the document (unknown sections survive) —
+// and replace the file with ONE write: <ini>.tmp + MoveFileEx(REPLACE).
+// A crash leaves the old file; the tmp is deleted on any failure.
+void IniDocCommit(void)
+{
+    if (g_szIniPath[0] == L'\0')
+        return;
+    if (s_pIniDoc == nullptr)
+        IniDocLoad();
+    if (s_pIniDoc == nullptr)
+        return;
+
+    // Sizing pass (worst case; a few dozen KB — microseconds).
+    unsigned long long cch = 8;
+    for (const IniDocStaged* s = s_pIniStaged; s != nullptr; s = s->next)
+    {
+        if (s->pSec == nullptr)
+            continue;                             // removal: simply not emitted
+        cch += lstrlenW(s->szName) + 4;           // "[name]\n"
+        const WCHAR* q = s->pSec;
+        while (*q != L'\0')
+        {
+            cch += lstrlenW(q) + 1;               // line + \n
+            q += lstrlenW(q) + 1;
+        }
+        cch += 1;                                 // the blank line that closes a section
+    }
+    for (int i = 0; i < s_cIniSecs; i++)
+    {
+        if (IniDocIsStaged(s_aIniSecs[i].pszHdr + 1))
+            continue;
+        // 16.00 CRITICAL FIX: the in-memory doc has NULs where ']' and line
+        // terminators were (IniDocParse normalises them in place). The old
+        // verbatim pass memmove'd those NULs to disk, corrupting the section
+        // header to "[Name\0\0..." — on reload IniDocParse saw no ']' and
+        // dropped the section. Now we re-emit the header cleanly and walk
+        // the body line-by-line, converting NULs to \n (mirroring the staged
+        // pass above).
+        cch += (unsigned long long)lstrlenW(s_aIniSecs[i].pszHdr + 1) + 4;   // "[name]\n"
+        const WCHAR* b = s_aIniSecs[i].sec.pBody;
+        const WCHAR* bEnd = s_aIniSecs[i].sec.pEnd;
+        while (b < bEnd)
+        {
+            const WCHAR* be = b;
+            while (be < bEnd && *be != L'\0')
+                be++;
+            cch += (unsigned long long)(be - b) + 1;   // line + \n
+            b = (be < bEnd) ? be + 1 : bEnd;
+        }
+        cch += 1;   // the blank line that closes a section
+    }
+
+    WCHAR* pOut = (WCHAR*)malloc(((size_t)cch + 16) * sizeof(WCHAR));
+    if (pOut == nullptr)
+        return;
+    WCHAR* w = pOut;
+    for (const IniDocStaged* s = s_pIniStaged; s != nullptr; s = s->next)
+    {
+        if (s->pSec == nullptr)
+            continue;
+        *w++ = L'[';
+        lstrcpynW(w, s->szName, lstrlenW(s->szName) + 1);
+        w += lstrlenW(s->szName);
+        *w++ = L']';
+        *w++ = L'\n';
+        const WCHAR* q = s->pSec;
+        while (*q != L'\0')
+        {
+            const int cchLine = lstrlenW(q);
+            memmove(w, q, (size_t)cchLine * sizeof(WCHAR));
+            w += cchLine;
+            *w++ = L'\n';
+            q += cchLine + 1;
+        }
+        *w++ = L'\n';
+    }
+    for (int i = 0; i < s_cIniSecs; i++)
+    {
+        if (IniDocIsStaged(s_aIniSecs[i].pszHdr + 1))
+            continue;
+        // 16.00 CRITICAL FIX: re-emit the header cleanly (the in-memory
+        // pszHdr has a NUL where ']' was). Then walk the body line-by-line,
+        // converting NULs to \n. The old code memmove'd the raw bytes
+        // (including the NULs), corrupting the on-disk section.
+        *w++ = L'[';
+        const size_t nlen = lstrlenW(s_aIniSecs[i].pszHdr + 1);
+        memmove(w, s_aIniSecs[i].pszHdr + 1, nlen * sizeof(WCHAR));
+        w += nlen;
+        *w++ = L']';
+        *w++ = L'\n';
+        const WCHAR* b = s_aIniSecs[i].sec.pBody;
+        const WCHAR* bEnd = s_aIniSecs[i].sec.pEnd;
+        while (b < bEnd)
+        {
+            const WCHAR* be = b;
+            while (be < bEnd && *be != L'\0')
+                be++;
+            memmove(w, b, (size_t)(be - b) * sizeof(WCHAR));
+            w += (be - b);
+            *w++ = L'\n';
+            b = (be < bEnd) ? be + 1 : bEnd;
+        }
+        *w++ = L'\n';                             // sections are separated by a blank line
+    }
+
+    // ONE write: <ini>.tmp, then the atomic rename. Unicode paths survive
+    // (13.42): the tmp carries the same UTF-16 BOM the original had.
+    WCHAR szTmp[MAX_PATH + 8];
+    wnsprintfW(szTmp, _countof(szTmp), L"%s.tmp", g_szIniPath);
+    HANDLE h = CreateFileW(szTmp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        DWORD cbW = 0;
+        BOOL bW = TRUE;
+        if (s_fIniUnicode)
+            bW = WriteFile(h, "\xFF\xFE", 2, &cbW, nullptr);
+        const DWORD cbBody = (DWORD)((w - pOut) * sizeof(WCHAR));
+        if (bW)
+            bW = WriteFile(h, pOut, cbBody, &cbW, nullptr) && (cbW == cbBody);
+        if (bW)
+            FlushFileBuffers(h);
+        CloseHandle(h);
+        if (bW)
+        {
+            if (!MoveFileExW(szTmp, g_szIniPath, MOVEFILE_REPLACE_EXISTING))
+                DeleteFileW(szTmp);               // keep the old file rather than a torn one
+        }
+        else
+        {
+            DeleteFileW(szTmp);
+        }
+    }
+    free(pOut);
+    for (IniDocStaged* s = s_pIniStaged; s != nullptr; )
+    {
+        IniDocStaged* next = s->next;
+        if (s->pSec != nullptr)
+            free(s->pSec);
+        free(s);
+        s = next;
+    }
+    s_pIniStaged = nullptr;
+    // The document changed on disk: reload so a later commit in this run
+    // starts from what this one wrote.
+    free(s_pIniDoc);
+    s_pIniDoc = nullptr;
+    s_cbIniDoc = 0;
+    if (s_aIniSecs != nullptr)
+    {
+        free(s_aIniSecs);
+        s_aIniSecs = nullptr;
+        s_cIniSecs = 0;
+    }
+    IniDocLoad();
+}
+
+// ONE composer of the [4More] blob: every key SaveSettings ever wrote, in
+// the same order, from the CURRENT globals. Returns the write cursor (the
+// caller terminates the blob). 15.12: extracted from SaveSettings so
+// Stage4MoreNow (mid-run Ctrl+/-) writes the SAME section — a partial
+// restage would drop keys and degrade the INI on the next start.
+static WCHAR* Build4MoreSection(WCHAR* p)
+{
+    WINDOWPLACEMENT wp = {};
+    wp.length = sizeof(wp);
+    if (hWndMain != nullptr && GetWindowPlacement(hWndMain, &wp))
+    {
+        // rcNormalPosition arrives in WORK-AREA coordinates; the INI holds
+        // real screen coordinates (they can be negative — 6.21), so the
+        // work-area origin of the monitor the window sits on is added back.
+        RECT rc = wp.rcNormalPosition;
+        HMONITOR hMon = MonitorFromWindow(hWndMain, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi = {};
+        mi.cbSize = sizeof(mi);
+        if (hMon != nullptr && GetMonitorInfoW(hMon, &mi))
+        {
+            OffsetRect(&rc, mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
+        }
+        p += wsprintfW(p, L"WinLeft=%d", (int)rc.left) + 1;
+        p += wsprintfW(p, L"WinTop=%d", (int)rc.top) + 1;
+        p += wsprintfW(p, L"WinRight=%d", (int)rc.right) + 1;
+        p += wsprintfW(p, L"WinBottom=%d", (int)rc.bottom) + 1;
+        p += wsprintfW(p, L"Maximized=%d",
+            (IsZoomed(hWndMain) || (wp.flags & WPF_RESTORETOMAXIMIZED)) ? 1 : 0) + 1;
+    }
+    p += wsprintfW(p, L"FontSize=%d", 0 - g_iFontSizes[g_iFontIndex]) + 1;
+    p += wsprintfW(p, L"Scale=%u", g_uScale) + 1;
+    p += wsprintfW(p, L"Theme=%d", g_iTheme) + 1;
+    p += wsprintfW(p, L"TopMost=%d", g_bTopMost ? 1 : 0) + 1;
+    p += wsprintfW(p, L"LineNumbers=%d", g_bLineNums ? 1 : 0) + 1;
+    p += wsprintfW(p, L"Ruler=%d", g_bRuler ? 1 : 0) + 1;
+    p += wsprintfW(p, L"Greenbar=%d", g_bGreenbar ? 1 : 0) + 1;
+    p += wsprintfW(p, L"HighlightLine=%d", g_bHiliteLine ? 1 : 0) + 1;
+    p += wsprintfW(p, L"HighlightAll=%d", g_bHiliteAll ? 1 : 0) + 1;
+    p += wsprintfW(p, L"ShowWhitespace=%d", g_bShowWS ? 1 : 0) + 1;
+    p += wsprintfW(p, L"Wrap=%d", g_bWrap ? 1 : 0) + 1;
+    p += wsprintfW(p, L"WrapWidth=%d", g_iWrapWidth) + 1;
+    p += wsprintfW(p, L"TabWidth=%d", g_iTabWidth) + 1;
+    p += wsprintfW(p, L"FreezeCols=%d", g_iFreezeCols) + 1;
+    p += wsprintfW(p, L"HexCols=%d", g_iHexBpl) + 1;
+    p += wsprintfW(p, L"HexGroup=%d", g_iHexGroup) + 1;
+    p += wsprintfW(p, L"GuideCol=%d", g_iGuideCol) + 1;
+    p += wsprintfW(p, L"EscExit=%d", g_bEscExit ? 1 : 0) + 1;
+    p += wsprintfW(p, L"UpdateCheck=%d", g_bAutoUpdate ? 1 : 0) + 1;
+    p += wsprintfW(p, L"UpdateLast=%ld", UpdGetLastCheck()) + 1;
+    p += wsprintfW(p, L"IFilterDisable=%d", g_bIFilterDisable ? 1 : 0) + 1;
+    p += wsprintfW(p, L"MinToTray=%d", g_bMinToTray ? 1 : 0) + 1;
+    p += wsprintfW(p, L"LoadSession=%d", g_bLoadSession ? 1 : 0) + 1;
+    p += wsprintfW(p, L"ReopenLastFile=%d", g_bReopenLast ? 1 : 0) + 1;
+    p += wsprintfW(p, L"RememberPosition=%d", g_bRememberPos ? 1 : 0) + 1;
+    p += wsprintfW(p, L"Prefetch=%d", g_bPrefetch ? 1 : 0) + 1;
+    p += wsprintfW(p, L"WatchChanges=%d", g_bWatch ? 1 : 0) + 1;
+    p += wsprintfW(p, L"TailJumpFirst=%d", g_bTailJumpFirst ? 1 : 0) + 1;
+    p += wsprintfW(p, L"CsvHeader=%d", g_bCsvHeader ? 1 : 0) + 1;
+    p += wsprintfW(p, L"FindWholeWord=%d", (fr.Flags & FR_WHOLEWORD) ? 1 : 0) + 1;
+    p += wsprintfW(p, L"FindRegex=%d", g_bRegexFind ? 1 : 0) + 1;
+    // An unset custom color is written EMPTY: the read side answers the
+    // sentinel (the theme default) for an empty key, never a black window.
+    if (g_clrWindow != 0xFFFFFFFF)
+        p += wsprintfW(p, L"ColorWindow=%u", (unsigned)g_clrWindow) + 1;
+    else
+        p += wsprintfW(p, L"ColorWindow=") + 1;
+    if (g_clrText != 0xFFFFFFFF)
+        p += wsprintfW(p, L"ColorText=%u", (unsigned)g_clrText) + 1;
+    else
+        p += wsprintfW(p, L"ColorText=") + 1;
+    if (g_clrGreenbar != 0xFFFFFFFF)
+        p += wsprintfW(p, L"ColorGreenbar=%u", (unsigned)g_clrGreenbar) + 1;
+    else
+        p += wsprintfW(p, L"ColorGreenbar=") + 1;
+    if (g_clrGutter != 0xFFFFFFFF)
+        p += wsprintfW(p, L"ColorGutter=%u", (unsigned)g_clrGutter) + 1;
+    else
+        p += wsprintfW(p, L"ColorGutter=") + 1;
+    return p;
+}
+
+// Restage [4More] from the CURRENT globals — used by ChangeEditorFont (Ctrl+/-
+// from Lister or viewer) so the value survives a crash. The exit commit writes
+// it anyway; this keeps it alive mid-run at one small tmp+rename.
+static void Stage4MoreNow(void)
+{
+    if (g_szIniPath[0] == L'\0') return;
+    WCHAR sec[1600];
+    WCHAR* p = Build4MoreSection(sec);
+    *p = L'\0';
+    IniDocStageSection(L"4More", sec);
+    IniDocCommit();
+}
 static bool PosLookup(const WCHAR* pszPath, PosEntry* pE)
 {
     if (!g_bRememberPos || g_szIniPath[0] == L'\0')
     {
         return false;
     }
-    // 9.03: ONE section read instead of up to 24 per-key reads. Same order,
-    // same "first missing / empty key ends it" rule, same value cap.
-    WCHAR* pSec = new (std::nothrow) WCHAR[40000];
+    // 15.12 IniDoc: the section from the document (one disk read at startup,
+    // none here). A hand-edited oversize section is parsed as-is — the commit
+    // drops what it cannot carry instead of silently trusting a cut tail.
+    WCHAR* pSec = IniDocGetSection(L"Positions");
     if (pSec == nullptr)
     {
         return false;                       // OOM: no position restore this time
     }
-    pSec[0] = L'\0';
-        // 9.09: a section larger than the buffer arrives TRUNCATED (the last
-        // line cut mid-token); parsing it and writing it back in PosStore
-        // would lose the tail permanently. A full buffer means " Positions
-        // does not fit": treat as absent instead of trusting the cut.
-        const DWORD dwCopied = GetPrivateProfileSectionW(L"Positions", pSec, 40000, g_szIniPath);
-        if (dwCopied >= 40000 - 2)              // buffer filled to the brim: the tail was cut
-        {
-            delete[] pSec;
-            return false;
-        }
     IniLine aLn[32];
     const int cLn = IniSplitSection(pSec, aLn, (int)_countof(aLn));
     bool bOk = false;
@@ -23931,7 +22405,7 @@ static bool PosLookup(const WCHAR* pszPath, PosEntry* pE)
             break;
         }
     }
-    delete[] pSec;
+    free(pSec);   // 15.12: IniDocGetSection is malloc'd
     return bOk;
 }
 
@@ -23939,21 +22413,12 @@ static void PosStore(const WCHAR* pszPath, const PosEntry* pE)
 {
     try
     {
-        // 9.03: the existing entries arrive in ONE section read (the old loop
-        // re-opened the INI up to 24 times on every save). OOM: read nothing,
-        // write nothing — the old catch kept the INI untouched too.
-        WCHAR* pSec = new (std::nothrow) WCHAR[40000];
+        // 15.12 IniDoc: the existing entries from the document (no disk).
+        // OOM: read nothing, write nothing — the old catch kept the INI
+        // untouched too.
+        WCHAR* pSec = IniDocGetSection(L"Positions");
         if (pSec == nullptr)
         {
-            return;
-        }
-        pSec[0] = L'\0';
-        // 9.09: a truncated section read must not be written back — the cut
-        // tail of [Positions] would be lost for good. Full buffer: leave the
-        // INI untouched (the position is not stored this time).
-        if (GetPrivateProfileSectionW(L"Positions", pSec, 40000, g_szIniPath) >= 40000 - 2)
-        {
-            delete[] pSec;
             return;
         }
         IniLine aLn[32];
@@ -23974,7 +22439,7 @@ static void PosStore(const WCHAR* pszPath, const PosEntry* pE)
             }
             v.push_back(pszRaw);
         }
-        delete[] pSec;
+        free(pSec);   // 15.12: IniDocGetSection is malloc'd
         WCHAR szOff[32];
         U64ToWide(szOff, pE->qwOff);
         // the 6.22 entry: offset|view|cp|font|bm,bm,...|path
@@ -24016,7 +22481,8 @@ static void PosStore(const WCHAR* pszPath, const PosEntry* pE)
             entry += pszPath;
         }
         PosMruMerge(v, entry, pszPath, POS_MAX);
-        EnsureUnicodeIni();
+        // 15.12 IniDoc: staged + ONE commit (tmp+rename). The blob is copied
+        // out of the wstring; the stage owns it from here.
         std::wstring sec;
         for (size_t i = 0; i < v.size(); i++)
         {
@@ -24027,7 +22493,15 @@ static void PosStore(const WCHAR* pszPath, const PosEntry* pE)
             sec.push_back(L'\0');
         }
         sec.push_back(L'\0');
-        WritePrivateProfileSectionW(L"Positions", sec.c_str(), g_szIniPath);
+        WCHAR* pBlob = (WCHAR*)malloc((sec.size() + 2) * sizeof(WCHAR));
+        if (pBlob != nullptr)
+        {
+            memmove(pBlob, sec.c_str(), sec.size() * sizeof(WCHAR));
+            pBlob[sec.size()] = L'\0';
+            IniDocStageSection(L"Positions", pBlob);   // 16.00: copies; caller frees
+            free(pBlob);
+            IniDocCommit();
+        }
     }
     catch (...)
     {
@@ -24221,8 +22695,8 @@ static void TV_ShowContextMenu(HWND hWnd, int x, int y)
         AppendMenuW(hMenu, MF_STRING, ID_IMG_FIT, L"&Fit to Window\tHome");
         AppendMenuW(hMenu, MF_STRING, ID_IMG_100, L"&Actual Size (100%)\t*");
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(hMenu, MF_STRING, ID_VIEW_FONTPLUS, L"Zoom &In\t+");
-        AppendMenuW(hMenu, MF_STRING, ID_VIEW_FONTMINUS, L"Zoom &Out\t-");
+        AppendMenuW(hMenu, MF_STRING, ID_VIEW_FONTPLUS, L"Zoom &In\tCtrl++");
+        AppendMenuW(hMenu, MF_STRING, ID_VIEW_FONTMINUS, L"Zoom &Out\tCtrl+-");
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
         TV_AppendFileItems(hMenu, bFile);
         const int iCmd = (int)TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, hWnd, nullptr);
@@ -24473,9 +22947,16 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         if (hdcMem != nullptr && rc.right > 0 && rc.bottom > 0)
         {
             // 14.19: grow as needed; shrink when the window is much smaller (free RAM).
-            const bool bGrow = (s_hbmPaintBuf == nullptr || s_cxPaintBuf < rc.right || s_cyPaintBuf < rc.bottom);
+            // 15.12: grow in 64-px BLOCKS. A live resize recreated the bitmap
+            // at the exact client size on EVERY tick (60/s = ~180 MB/s of
+            // alloc/free churn on a 1000x800 window); block quantisation makes
+            // the re-creation rare (most ticks reuse the buffer) at the cost
+            // of a little slack.
+            const int cxWant = (rc.right + 63) & ~63;
+            const int cyWant = (rc.bottom + 63) & ~63;
+            const bool bGrow = (s_hbmPaintBuf == nullptr || s_cxPaintBuf < cxWant || s_cyPaintBuf < cyWant);
             const bool bShrink = (s_hbmPaintBuf != nullptr
-                && s_cxPaintBuf > rc.right * 2 && s_cyPaintBuf > rc.bottom * 2);
+                && s_cxPaintBuf > cxWant * 2 && s_cyPaintBuf > cyWant * 2);
             if (bGrow || bShrink)
             {
                 if (s_hbmPaintBuf != nullptr)
@@ -24483,8 +22964,8 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                     DeleteObject(s_hbmPaintBuf);
                     s_hbmPaintBuf = nullptr;
                 }
-                s_cxPaintBuf = rc.right;
-                s_cyPaintBuf = rc.bottom;
+                s_cxPaintBuf = cxWant;
+                s_cyPaintBuf = cyWant;
                 s_hbmPaintBuf = CreateCompatibleBitmap(hdc, s_cxPaintBuf, s_cyPaintBuf);
                 if (s_hbmPaintBuf == nullptr)
                 {
@@ -24840,8 +23321,13 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         // the scroll it painted, and TV_ClearText forces one repaint per
         // delivery. 5.9.6: the hex view's byte-position header rides the
         // same rule (it scrolls horizontally exactly like the text ruler).
+        // 15.12: the ruler no longer piggybacks on bGutterDirty — sharing
+        // the flag made every vertical tick repaint it too (fill + ticks +
+        // one label per visible column, with iScrollX unchanged). It now
+        // repaints only when iScrollX actually moved; font/size changes
+        // still repaint it through the parent's own WM_PAINT path.
         if (g_bRuler && iHexCharW > 0 && iHexLineH > 0 && hWndMain != nullptr && !g_bListerMode && !(g_bZipMode && !g_bZipReturn) &&
-            (bGutWasDirty || pState->iPaintedRulerX != pState->iScrollX))
+            (pState->iPaintedRulerX != pState->iScrollX))
         {
             RECT rcParent;
             if (GetClientRect(hWndMain, &rcParent))
@@ -24890,39 +23376,13 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
             }
         }
 
-        // 9.00: Lister — '*' refresh, '/' tag-by-regex, T toggle, U clear tags.
-        if (g_bListerMode && pState != nullptr)
-        {
-            if (wParam == L'*')
-            {
-                ListerRescan();
-                return 0;
-            }
-            if (wParam == L'/' || wParam == L'?')
-            {
-                ListerTagMatching();
-                return 0;
-            }
-            if (wParam == L't' || wParam == L'T')
-            {
-                ListerToggleTag();
-                return 0;
-            }
-            if (wParam == L'f' || wParam == L'F')
-            {
-                ListerMaskCmd();
-                return 0;
-            }
-            if (wParam == L'u' || wParam == L'U')
-            {
-                ListerClearTags();
-                ListerRefreshView();
-                UpdateStatusBar(true);         // 12.11: the footer counts tagged rows
-                StatusFlash(L"Lister: tags cleared.");
-                return 0;
-            }
-        }
-        break;   // not Lister (or unhandled): default character processing
+        // 15.09: the 9.00 Lister letter keys ('*' refresh, '/' tag-by-regex,
+        // T toggle, F mask, U clear tags) are GONE from here. Since 11.07 the
+        // Lister view is the owner-data ListView and it holds the focus —
+        // this control is hidden and can never see a keystroke in Lister
+        // mode. They live in one place now: the frame's LVN_KEYDOWN branch
+        // (12.01/12.11), with the same guards.
+        break;   // not handled: default character processing
     }
     case WM_KEYDOWN:
     {
@@ -25275,13 +23735,21 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         case VK_OEM_PLUS:
             // 11.01: the font keys' table-less fallback (the F5-F8 pattern).
             // In table builds TranslateAccelerator consumes these before the
-            // control ever sees them, so there is no double-fire; a stale
-            // .res (the 9.14 class of bug) used to leave Lister / ZIP mode
-            // without font zoom at all. Lister and ZIP branches fall through
-            // here for every key they do not take.
+            // control ever sees them, so there is no double-fire. 16.00: the
+            // keys change the window scale; image mode zooms the image.
             if (bCtrl)
             {
-                ChangeEditorFont(1);
+                if (iView == VIEW_IMAGE && g_img.active)
+                {
+                    RECT rc; GetClientRect(hWnd, &rc);
+                    ImageZoomAt(rc.right / 2, rc.bottom / 2, 1.10);
+                    ImageMarkInteractive(hWnd);
+                    ImageRedraw(hWnd, true);
+                }
+                else
+                {
+                    ChangeWindowScale(1);
+                }
                 return 0;
             }
             break;
@@ -25289,7 +23757,17 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         case VK_OEM_MINUS:
             if (bCtrl)
             {
-                ChangeEditorFont(-1);
+                if (iView == VIEW_IMAGE && g_img.active)
+                {
+                    RECT rc; GetClientRect(hWnd, &rc);
+                    ImageZoomAt(rc.right / 2, rc.bottom / 2, 1.0 / 1.10);
+                    ImageMarkInteractive(hWnd);
+                    ImageRedraw(hWnd, true);
+                }
+                else
+                {
+                    ChangeWindowScale(-1);
+                }
                 return 0;
             }
             break;
@@ -25348,11 +23826,18 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         if (cScroll == 0) return 0;
         if (GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL)
         {
-            // 6.06: Ctrl+wheel zooms (the View > Font bigger / smaller commands)
-            const int cSteps = (cScroll > 0) ? ((cScroll > 3) ? 3 : cScroll) : ((cScroll < -3) ? 3 : -cScroll);
-            for (int k = 0; k < cSteps; k++)
+            // 6.06→16.00: Ctrl+wheel is the window scale (image mode already
+            // zoomed the picture at the top of this handler).
+            // 16.00 fix: ONE call to ChangeWindowScale with the accumulated
+            // step. The old loop called it per notch, and each call recreates
+            // the viewer font + the status bar font AND writes the INI to
+            // disk — a 5-notch wheel spin was 5 font rebuilds + 5 disk writes.
+            int iStep = cScroll;
+            if (iStep > 3) iStep = 3;
+            else if (iStep < -3) iStep = -3;
+            if (iStep != 0)
             {
-                SendMessage(hWndMain, WM_COMMAND, MAKEWPARAM((cScroll > 0) ? ID_VIEW_FONTPLUS : ID_VIEW_FONTMINUS, 0), 0);
+                ChangeWindowScale(iStep);
             }
             return 0;
         }
@@ -25507,10 +23992,30 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         {
             const int x = GET_X_LPARAM(lParam);
             const int y = GET_Y_LPARAM(lParam);
+            const int iOldX = g_img.panX;
+            const int iOldY = g_img.panY;
             g_img.panX = g_img.pan0X + (x - g_img.dragX);
             g_img.panY = g_img.pan0Y + (y - g_img.dragY);
             ImageClampPan();
-            ImageRedraw(hWnd, false);
+            // 15.12: the pan is a pure translation of an ALREADY COMPOSED
+            // frame — blit the settled pixels and let only the exposed strip
+            // re-stretch, instead of a full-client FillRect + StretchBlt on
+            // every WM_MOUSEMOVE (60 Hz on a zoomed image was the heaviest
+            // paint in the program).
+            const int dx = g_img.panX - iOldX;
+            const int dy = g_img.panY - iOldY;
+            RECT rcC;
+            if (dx != 0 || dy != 0)
+            {
+                if (GetClientRect(hWnd, &rcC) && rcC.right > 0 && rcC.bottom > 0)
+                {
+                    ScrollWindowEx(hWnd, dx, dy, &rcC, &rcC, nullptr, nullptr,
+                                   SW_INVALIDATE);
+                    UpdateWindow(hWnd);         // the exposed strips paint NOW, not on the next idle
+                    return 0;
+                }
+            }
+            ImageRedraw(hWnd, false);           // clamp pinned us (no net move): the plain path
             return 0;
         }
         if (pState == nullptr) return 0;    // 5.2: same guard as WM_LBUTTONDOWN
@@ -26003,8 +24508,8 @@ void UpdateMenuEnable(void)
     MenuEnableCmd(hBar, ID_VIEW_PREVPAGE, bFile && g_qwBase > 0);
     MenuEnableCmd(hBar, ID_VIEW_REFRESH, bFile);
     MenuEnableCmd(hBar, ID_VIEW_TAIL, bFile);
-    MenuEnableCmd(hBar, ID_VIEW_FONTPLUS, g_iFontIndex < (int)_countof(g_iFontSizes) - 1);
-    MenuEnableCmd(hBar, ID_VIEW_FONTMINUS, g_iFontIndex > 0);
+    MenuEnableCmd(hBar, ID_VIEW_FONTPLUS, g_uScale < 200);
+    MenuEnableCmd(hBar, ID_VIEW_FONTMINUS, g_uScale > 50);
 
     // Options
     MenuEnableCmd(hBar, ID_VIEW_WRAP, !bHex);
@@ -26405,19 +24910,38 @@ void HideLoadProgress(void)
 // height is scaled by the system DPI (metrics, gutter and ruler follow the font).
 static int ScaleFontPx(int iPx)
 {
-    int iDpi = 96;
-    HDC hdcScr = GetDC(nullptr);
-    if (hdcScr != nullptr)
-    {
-        iDpi = GetDeviceCaps(hdcScr, LOGPIXELSY);
-        ReleaseDC(nullptr, hdcScr);
-    }
-    return MulDiv(iPx, (iDpi > 0) ? iDpi : 96, 96);
+    // 16.00 cleanup: reuse the process-lifetime DPI cache (DlgFontDpi) —
+    // the old body did GetDC+GetDeviceCaps+ReleaseDC on every font rebuild.
+    return MulDiv(iPx, DlgFontDpi(), 96);
+}
+
+// 16.00: ONE re-font of the CSV native header. ApplyScaleAll and
+// ChangeEditorFont both need this; the two used to spell out the same
+// 14-line block (WM_SETFONT + Header_Layout + g_csvHdrH measure +
+// LayoutEdit if shown) and the two copies had already drifted once.
+static void CsvHdrSyncFont(void)
+{
+    if (g_hCsvHdr == nullptr)
+        return;
+    SendMessageW(g_hCsvHdr, WM_SETFONT, (WPARAM)hFont, TRUE);
+    HDLAYOUT hdl = {};
+    RECT rc = { 0, 0, 100, 100 };
+    WINDOWPOS wp = {};
+    hdl.prc = &rc;
+    hdl.pwpos = &wp;
+    if (Header_Layout(g_hCsvHdr, &hdl) && wp.cy > 0)
+        g_csvHdrH = wp.cy;
+    else if (iHexLineH > 0)
+        g_csvHdrH = iHexLineH + 6;
+    if (g_bCsvMode && g_csvValid)
+        LayoutEdit();
 }
 
 void ApplyEditorFont(void)
 {
-    int iHeight = ScaleFontPx(g_iFontSizes[g_iFontIndex]);
+    // 16.00: the viewer font carries BOTH the size preference and the global
+    // scale factor (MulDiv chain: px * DPI% * scale% — one rounding each).
+    int iHeight = ScalePx(ScaleFontPx(g_iFontSizes[g_iFontIndex]));
     HFONT hNew = CreateFontW(iHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
         CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
@@ -26477,12 +25001,106 @@ void ApplyEditorFont(void)
     {
         DeleteObject(hOldBold);
     }
+    // 16.00 fix H1/H2: re-font the CSV native header HERE, inside
+    // ApplyEditorFont, so EVERY caller gets it automatically. The previous
+    // code only called CsvHdrSyncFont from ApplyScaleAll and ChangeEditorFont;
+    // PrefViewProc (font-size combo) and ApplyLoadResult (position restore)
+    // called ApplyEditorFont directly, leaving g_hCsvHdr on the DELETED
+    // hOld — a GDI use-after-free when the header next painted.
+    CsvHdrSyncFont();
 }
 
+
+// ============================================================================================
+// 16.00: the global zoom. One step is 10%; the range is 50..200%. This is
+// what Ctrl+plus / Ctrl+minus / Ctrl+wheel / View > Zoom change now. The
+// base font size (the table below) is a separate Preferences item; the two
+// compose multiplicatively through ApplyEditorFont.
+// NOTE: the menu bar and title bar use the SYSTEM fonts and cannot be
+// scaled per-app without owner-draw (which looks non-native and was
+// removed in the 8th sweep). The zoom scales the edit control, status bar,
+// Lister/CSV and every dialog — same as Notepad, Wordpad and every native
+// Windows app.
+static void ApplyScaleAll(void)
+{
+    ApplyEditorFont();                     // viewer font + gutter + ruler + tab strip (all derive from iHexLineH)
+
+    // 16.00: the status bar — font + HEIGHT. The old code only set the font
+    // (WM_SETFONT) but never told the bar to grow; the font was clipped.
+    // SB_SETMINHEIGHT + a WM_SIZE trigger makes the bar taller to fit the
+    // scaled font.
+    if (hStatusBar != nullptr)
+    {
+        HFONT hfNew = StatusFontCreateScaled();
+        if (hfNew != nullptr)
+        {
+            HFONT hfOld = hFontStatus;
+            hFontStatus = hfNew;
+            SendMessageW(hStatusBar, WM_SETFONT, (WPARAM)hfNew, MAKELPARAM(TRUE, 0));
+            if (hfOld != nullptr) DeleteObject(hfOld);
+        }
+        // Grow the bar to fit the scaled font. Measure the font we just set.
+        if (hFontStatus != nullptr)
+        {
+            HDC hdc = GetDC(hStatusBar);
+            if (hdc != nullptr)
+            {
+                HFONT hfOld = (HFONT)SelectObject(hdc, hFontStatus);
+                TEXTMETRICW tm = {};
+                GetTextMetricsW(hdc, &tm);
+                SelectObject(hdc, hfOld);
+                ReleaseDC(hStatusBar, hdc);
+                const int cyMin = tm.tmHeight + ScalePx(6);
+                SendMessageW(hStatusBar, SB_SETMINHEIGHT, (WPARAM)cyMin, 0);
+                // WM_SIZE makes the bar pick up the new min height
+                RECT rcClient;
+                GetClientRect(hWndMain, &rcClient);
+                SendMessageW(hStatusBar, WM_SIZE, 0, MAKELPARAM(rcClient.right, rcClient.bottom));
+            }
+        }
+    }
+
+    UpdateStatusBar();
+    LvApplyColWidths(true);                // Lister/CSV column re-measure (only when not user-set)
+
+    // 16.00: force the edit control and status bar to repaint with the new
+    // font. The menu bar uses the system font (no owner-draw) so it is
+    // unaffected; SWP_FRAMECHANGED recalcs the non-client area.
+    if (hWndMain != nullptr && IsWindow(hWndMain))
+    {
+        SetWindowPos(hWndMain, nullptr, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        InvalidateRect(hWndMain, nullptr, FALSE);
+        UpdateWindow(hWndMain);
+        if (hEdit != nullptr) { InvalidateRect(hEdit, nullptr, FALSE); UpdateWindow(hEdit); }
+    }
+    // CsvHdrSyncFont is now called INSIDE ApplyEditorFont (above), so every
+    // caller of ApplyEditorFont — including PrefViewProc and ApplyLoadResult —
+    // gets the CSV header re-font for free. No separate call needed here.
+}
+
+void ChangeWindowScale(int iStep)
+{
+    int uNew = (int)g_uScale + iStep * 10;
+    if (uNew < 50) uNew = 50;
+    if (uNew > 200) uNew = 200;
+    if ((UINT)uNew == g_uScale)
+    {
+        return;                             // already at the end of the range
+    }
+    g_uScale = (UINT)uNew;
+    ApplyScaleAll();
+    if (g_szIniPath[0] != 0)
+    {
+        Stage4MoreNow();                    // survives a crash
+    }
+}
 
 /* -------------------------------------------------------------------------------------------- */
 // View > Font Size + / Font Size - : one step up or down the size table,
 // clamped at both ends (a click beyond the last step changes nothing).
+// 16.00: the FONT SIZE itself is a Preferences-only item now; Ctrl+/- moved
+// to the scale factor (see ChangeWindowScale above).
 void ChangeEditorFont(int iStep)
 {
     int iNew = g_iFontIndex + iStep;
@@ -26500,32 +25118,16 @@ void ChangeEditorFont(int iStep)
     }
     g_iFontIndex = iNew;
     ApplyEditorFont();
-    // 11.07: keep Preferences / INI in sync (Ctrl+/- from Lister or viewer)
+    // 11.07→16.00: Preferences / position-restore changes persist at once
+    // (same restage the exit commit does; keeps the value across a crash).
     if (g_szIniPath[0] != 0)
     {
-        WCHAR sz[16];
-        wsprintfW(sz, L"%d", 0 - g_iFontSizes[g_iFontIndex]);
-        WritePrivateProfileStringW(L"4More", L"FontSize", sz, g_szIniPath);
+        Stage4MoreNow();
     }
     // Re-measure list columns if the user has not customised them
     if (g_hLv != nullptr && IsWindowVisible(g_hLv) && !g_lvColUser)
         LvApplyColWidths(true);
-    // 12.05: CSV native header follows the editor font
-    if (g_hCsvHdr != nullptr)
-    {
-        SendMessageW(g_hCsvHdr, WM_SETFONT, (WPARAM)hFont, TRUE);
-        HDLAYOUT hdl = {};
-        RECT rc = { 0, 0, 100, 100 };
-        WINDOWPOS wp = {};
-        hdl.prc = &rc;
-        hdl.pwpos = &wp;
-        if (Header_Layout(g_hCsvHdr, &hdl) && wp.cy > 0)
-            g_csvHdrH = wp.cy;
-        else if (iHexLineH > 0)
-            g_csvHdrH = iHexLineH + 6;
-        if (g_bCsvMode && g_csvValid)
-            LayoutEdit();
-    }
+    // CsvHdrSyncFont is now called INSIDE ApplyEditorFont (above).
 }
 
 
@@ -26772,7 +25374,7 @@ void UpdateStatusBar(bool bForce)
         WCHAR szSelN[32], szTot[32], szBytes[40], szFree[40], szDrvTot[40], szSize[140];
         FormatU64Locale(szSelN, (int)_countof(szSelN), (ULONGLONG)((g_cLister > 0 && g_iListerSel >= 0) ? g_iListerSel + 1 : 0));
         FormatU64Locale(szTot, (int)_countof(szTot), (ULONGLONG)g_cLister);
-        wsprintfW(szPos, L"%s of %s selected  |  %d tagged", szSelN, szTot, g_cListerTagged);
+        wnsprintfW(szPos, (int)_countof(szPos), L"%s of %s selected  |  %d tagged", szSelN, szTot, g_cListerTagged);
         SendMessage(hStatusBar, SB_SETTEXT, 0, (LPARAM)szPos);
         FmtBytesHuman(szBytes, (int)_countof(szBytes), g_qwListerBytes);
         ListerDriveSizes();
@@ -26799,7 +25401,7 @@ void UpdateStatusBar(bool bForce)
         WCHAR szSelN[32], szTot[32];
         FormatU64Locale(szSelN, (int)_countof(szSelN), (ULONGLONG)(g_iZipSel + 1));
         FormatU64Locale(szTot, (int)_countof(szTot), (ULONGLONG)nVis);
-        wsprintfW(szPos, L"%s of %s selected", szSelN, szTot);
+        wnsprintfW(szPos, (int)_countof(szPos), L"%s of %s selected", szSelN, szTot);
         SendMessage(hStatusBar, SB_SETTEXT, 0, (LPARAM)szPos);
         WCHAR szNum[32], szSize[80];
         FormatU64Locale(szNum, (int)_countof(szNum), (ULONGLONG)nAll);
@@ -26813,18 +25415,18 @@ void UpdateStatusBar(bool bForce)
     {
         WCHAR szPos[200], szZoom[24], szDur[24];
         const WCHAR* pszFmt = (g_img.szFmt[0] != 0) ? g_img.szFmt : L"Image";
-        wsprintfW(szZoom, L"%d%%", (int)(g_img.zoom * 100.0 + 0.5));
+        wnsprintfW(szZoom, (int)_countof(szZoom), L"%d%%", (int)(g_img.zoom * 100.0 + 0.5));
         // Part 0: MP4 | 1920 × 1080 | 32 bpp | 1:23 | 75% — the video duration
         // sits before the zoom level when the DIB is a video thumbnail (13.46).
         if (g_img.bVideo && g_img.qwDurHns != 0)
         {
             FmtVideoDuration(szDur, g_img.qwDurHns);
-            wsprintfW(szPos, L"%s  |  %d × %d  |  %d bpp  |  %s  |  %s",
+            wnsprintfW(szPos, (int)_countof(szPos), L"%s  |  %d × %d  |  %d bpp  |  %s  |  %s",
                 pszFmt, g_img.cx, g_img.cy, g_img.bppSrc, szDur, szZoom);
         }
         else
         {
-            wsprintfW(szPos, L"%s  |  %d × %d  |  %d bpp  |  %s",
+            wnsprintfW(szPos, (int)_countof(szPos), L"%s  |  %d × %d  |  %d bpp  |  %s",
                 pszFmt, g_img.cx, g_img.cy, g_img.bppSrc, szZoom);
         }
         SendMessage(hStatusBar, SB_SETTEXT, 0, (LPARAM)szPos);
@@ -26833,7 +25435,7 @@ void UpdateStatusBar(bool bForce)
         WCHAR szDec[48], szFile[48], szSize[140];
         FmtBytesHuman(szDec, (int)_countof(szDec), cbDecoded);
         FmtBytesHuman(szFile, (int)_countof(szFile), g_cbFileTotal);
-        wsprintfW(szSize, L"Decoded %s  |  File %s", szDec, szFile);
+        wnsprintfW(szSize, (int)_countof(szSize), L"Decoded %s  |  File %s", szDec, szFile);
         SendMessage(hStatusBar, SB_SETTEXT, 1, (LPARAM)szSize);
         return;
     }
@@ -26891,11 +25493,11 @@ void UpdateStatusBar(bool bForce)
         if (dwSelStart != dwSelEnd)
         {
             FormatU64Locale(szSel2, _countof(szSel2), (ULONGLONG)((dwSelStart > dwSelEnd) ? dwSelStart - dwSelEnd : dwSelEnd - dwSelStart));
-            wsprintfW(szPos, L"FILTER %d/%d  |  Line %s, Column %s  |  Sel %s", g_cFilterShown, g_cFilterTotal, szLine, szCol, szSel2);
+            wnsprintfW(szPos, (int)_countof(szPos), L"FILTER %d/%d  |  Line %s, Column %s  |  Sel %s", g_cFilterShown, g_cFilterTotal, szLine, szCol, szSel2);
         }
         else
         {
-            wsprintfW(szPos, L"FILTER %d/%d  |  Line %s, Column %s", g_cFilterShown, g_cFilterTotal, szLine, szCol);
+            wnsprintfW(szPos, (int)_countof(szPos), L"FILTER %d/%d  |  Line %s, Column %s", g_cFilterShown, g_cFilterTotal, szLine, szCol);
         }
     }
     else
@@ -26905,11 +25507,11 @@ void UpdateStatusBar(bool bForce)
         {
             WCHAR szSel[32];
             FormatU64Locale(szSel, _countof(szSel), (ULONGLONG)((dwSelStart > dwSelEnd) ? dwSelStart - dwSelEnd : dwSelEnd - dwSelStart));
-            wsprintfW(szPos, L"Line %s, Column %s  |  Sel %s  |  %d%%", szLine, szCol, szSel, iPct);
+            wnsprintfW(szPos, (int)_countof(szPos), L"Line %s, Column %s  |  Sel %s  |  %d%%", szLine, szCol, szSel, iPct);
         }
         else
         {
-            wsprintfW(szPos, L"Line %s, Column %s  |  %d%%", szLine, szCol, iPct);
+            wnsprintfW(szPos, (int)_countof(szPos), L"Line %s, Column %s  |  %d%%", szLine, szCol, iPct);
         }
     }
     // 11.07: V-style persistent column sum on the status bar (CSV table)
@@ -26926,7 +25528,7 @@ void UpdateStatusBar(bool bForce)
     WCHAR szNum[40], szSize[120];
     FormatU64Locale(szNum, _countof(szNum), g_cbFileTotal); // REAL size on disk (64-bit: any file opens now)
     // Image mode already returned above (13.01/13.03) — text/hex/CSV only here.
-    wsprintfW(szSize, L"%s%s%s  |  %s%s", ViewLabel(iView), g_bCsvMode ? L" (CSV)" : L"", g_bFilter ? L" (filtered)" : L"", szNum, (g_cbFileTotal == 1) ? L" byte" : L" bytes");   // 6.17: the encoding too (6.22: the filter)
+    wnsprintfW(szSize, (int)_countof(szSize), L"%s%s%s  |  %s%s", ViewLabel(iView), g_bCsvMode ? L" (CSV)" : L"", g_bFilter ? L" (filtered)" : L"", szNum, (g_cbFileTotal == 1) ? L" byte" : L" bytes");   // 6.17: the encoding too (6.22: the filter)
     SendMessage(hStatusBar, SB_SETTEXT, 1, (LPARAM)szSize);
 }
 
@@ -27460,6 +26062,19 @@ static void IncrementalFind(void)
 
 static LRESULT CALLBACK FindDlgSubclassProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR uId, DWORD_PTR)
 {
+    // 16.00: the Find dialog is created by FindTextW (no WM_INITDIALOG of our
+    // own); scale it the first time it is about to show.
+    // 16.00 fix: the local #ifndef WM_SHOWWINDOW was dead — WM_SHOWWINDOW is
+    // in winuser.h since Windows 1.0, so the block was always skipped.
+    if (message == WM_SHOWWINDOW && wParam != 0)
+    {
+        static HWND s_hDlgScaled = nullptr;
+        if (s_hDlgScaled != hDlg)
+        {
+            s_hDlgScaled = hDlg;
+            ScaleDialog(hDlg);
+        }
+    }
     if (message == WM_COMMAND && LOWORD(wParam) == FINDDLG_EDIT_ID && HIWORD(wParam) == EN_CHANGE)
     {
         GetDlgItemTextW(hDlg, FINDDLG_EDIT_ID, szFind, _countof(szFind));
@@ -27845,6 +26460,7 @@ INT_PTR CALLBACK FreezeColsProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM l
     {
     case WM_INITDIALOG:
     {
+        ScaleDialog(hDlg);                   // 16.00: scale to the global factor (ONCE, at init)
         WCHAR sz[16];
         wsprintfW(sz, L"%d", g_iFreezeCols);
         SetDlgItemTextW(hDlg, IDC_FREEZE_COLS, sz);
@@ -28351,12 +26967,20 @@ static BYTE* DbfLoadMemo(LPCWSTR pszDbfPath, size_t* pLen, int* pBlockSize, int*
     // CreateFileW is case-insensitive on Windows — one try per extension.
     const WCHAR* tryExt[] = { L".fpt", L".dbt", nullptr };
     HANDLE h = INVALID_HANDLE_VALUE;
-    WCHAR path[MAX_PATH + 8];        // 14.08: a 256-char base (a 259-char .dbf.gz) + ".fpt" + NUL overran by one
+    WCHAR path[MAX_PATH + 8];        // 14.08: room for base + ".fpt"/".dbt" + NUL
     int isFpt = 0;
     for (int e = 0; tryExt[e]; e++)
     {
-        lstrcpynW(path, base, MAX_PATH);
-        lstrcatW(path, tryExt[e]);
+        // 16.00 audit: PathCombineW inserts a '\' before a relative component, so
+        // PathCombineW(base, ".fpt") would yield "file\.fpt". Append the extension
+        // with an explicit remaining-capacity check instead.
+        const int cchBase = lstrlenW(base);
+        const int cchExt = lstrlenW(tryExt[e]);
+        if (cchBase + cchExt + 1 > (int)_countof(path))
+            continue;
+        // copy base then extension (both already NUL-terminated)
+        memcpy(path, base, (size_t)(cchBase + 1) * sizeof(WCHAR));
+        memcpy(path + cchBase, tryExt[e], (size_t)(cchExt + 1) * sizeof(WCHAR));
         h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (h != INVALID_HANDLE_VALUE)
@@ -29081,6 +27705,7 @@ static INT_PTR CALLBACK TextPromptProc(HWND hDlg, UINT message, WPARAM wParam, L
     {
     case WM_INITDIALOG:
     {
+        ScaleDialog(hDlg);                   // 16.00: scale to the global factor (ONCE, at init)
         TextPromptInfo* pi = (TextPromptInfo*)lParam;
         SetWindowLongPtrW(hDlg, DWLP_USER, (LONG_PTR)pi);
         SetWindowTextW(hDlg, pi->pszTitle);
@@ -30332,6 +28957,7 @@ static INT_PTR CALLBACK BookmarksProc(HWND hDlg, UINT message, WPARAM wParam, LP
     {
     case WM_INITDIALOG:
     {
+        ScaleDialog(hDlg);                   // 16.00: scale to the global factor (ONCE, at init)
         HWND hList = GetDlgItem(hDlg, IDC_BM_LIST);
         for (int i = 0; i < g_cBookmarks; i++)
         {
@@ -30355,7 +28981,7 @@ static INT_PTR CALLBACK BookmarksProc(HWND hDlg, UINT message, WPARAM wParam, LP
                 }
                 prev[k] = 0;
             }
-            wsprintfW(line, L"%2d  line %u  off %I64u  %s", i + 1, ln + 1, off, prev);
+            wnsprintfW(line, (int)_countof(line), L"%2d  line %u  off %I64u  %s", i + 1, ln + 1, off, prev);
             SendMessageW(hList, LB_ADDSTRING, 0, (LPARAM)line);
         }
         if (g_cBookmarks > 0)
@@ -30601,6 +29227,7 @@ INT_PTR CALLBACK GoToProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
     switch (message)
     {
     case WM_INITDIALOG:
+        ScaleDialog(hDlg);                   // 16.00: scale to the global factor (ONCE, at init)
         CheckRadioButton(hDlg, IDC_GOTO_LINE, IDC_GOTO_OFFS, IDC_GOTO_LINE);
         // 5.9.2: prefill the CURRENT line (was always "1"): the dialog
         // usually opens to move from where you are, and the caret line is
@@ -30993,6 +29620,7 @@ INT_PTR CALLBACK FindBytesProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
     {
     case WM_INITDIALOG:
         {
+            ScaleDialog(hDlg);               // 16.00: scale to the global factor (ONCE, at init)
             const WCHAR* seed = g_szBytesPattern;
             if ((seed == nullptr || seed[0] == L'\0') && g_cBytesHist > 0)
                 seed = g_szBytesHist[0];
@@ -32524,6 +31152,23 @@ static void ZipTeardownAll(void)
 
 static void ZipFree(void)
 {
+    // 15.12/16.00: the list-snapshot worker reads g_pZip; the same bounded-join
+    // contract as the extract worker before the archive is closed (200 ms;
+    // the build itself is 50-150 ms on a 20k archive).
+    // 16.00 fix: the previous code never assigned g_hZipSnapThread (the
+    // _beginthreadex handle was CloseHandle'd at launch), so this join was
+    // DEAD CODE and the worker could UAF g_pZip. The launch site now stores
+    // the handle; we signal cancel and join for real.
+    if (g_hZipSnapThread != nullptr)
+    {
+        InterlockedExchange(&g_bZipSnapCancel, 1);   // tell the worker to stop touching g_pZip
+        WaitForSingleObject(g_hZipSnapThread, 200);
+        CloseHandle(g_hZipSnapThread);
+        g_hZipSnapThread = nullptr;
+    }
+    // 16.00 fix: free the job unconditionally (was inside the if above, so
+    // a worker that finished between PostMessage and our join leaked pJob).
+    if (g_pZipSnapJob != nullptr) { delete g_pZipSnapJob; g_pZipSnapJob = nullptr; }
     // Worker may be inside mz_zip_reader_extract_to_mem on g_pZip — never
     // close underneath it. Signal cancel and finish the close on ZIPDONE.
     g_bZipOpenAsFile = false;   // 10.16: archive teardown drops F3 intent
@@ -32622,11 +31267,7 @@ static void ZipRefreshView(void)
         TV_SetText(pText, cch);
     }
     if (hWndMain != nullptr)
-    {
-        WCHAR title[MAX_PATH + 48];
-        wnsprintfW(title, (int)_countof(title), L"4More \u2014 Archive: %s", g_szZipPath);
-        SetWindowTextW(hWndMain, title);
-    }
+        UpdateTitleForDoc();   // 15.09: the one composer (this hand-rolled "Archive: %s" twin drifted from it)
     if (g_hLv != nullptr)
     {
         LvFillFromZip();
@@ -32656,6 +31297,14 @@ static int ZipFindMemberEndsWith(ZipArc* z, const char* suffixUtf8)
     if (z == nullptr || suffixUtf8 == nullptr || suffixUtf8[0] == 0) return -1;
     const unsigned n = ZipCount(z);
     const size_t sl = strlen(suffixUtf8);
+    // Fold the suffix once (ASCII); members are almost always ASCII paths.
+    char suf[256];
+    if (sl >= sizeof(suf)) return -1;
+    for (size_t k = 0; k < sl; k++)
+    {
+        unsigned char b = (unsigned char)suffixUtf8[k];
+        suf[k] = (char)((b >= 'A' && b <= 'Z') ? (b + 32) : b);
+    }
     for (unsigned i = 0; i < n && i < 200000u; i++)
     {
         if (ZipEntryIsDir(z, i)) continue;
@@ -32663,16 +31312,15 @@ static int ZipFindMemberEndsWith(ZipArc* z, const char* suffixUtf8)
         ZipEntryStat(z, i, name, (unsigned)sizeof(name), nullptr, nullptr, nullptr);
         const size_t nl = strlen(name);
         if (nl < sl) continue;
-        bool ok = true;
-        for (size_t k = 0; k < sl; k++)
+        const char* tail = name + (nl - sl);
+        size_t k = 0;
+        for (; k < sl; k++)
         {
-            unsigned char a = (unsigned char)name[nl - sl + k];
-            unsigned char b = (unsigned char)suffixUtf8[k];
+            unsigned char a = (unsigned char)tail[k];
             if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + 32);
-            if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + 32);
-            if (a != b) { ok = false; break; }
+            if (a != (unsigned char)suf[k]) break;
         }
-        if (ok) return (int)i;
+        if (k == sl) return (int)i;
     }
     return -1;
 }
@@ -32756,12 +31404,8 @@ static void XlsxSheetText(const char* x, size_t n, const std::wstring& ssPool, c
             p = pEnd + 1;
             continue;
         }
-        if (pEnd[-1] == '/')                       // an empty styled cell: its column is implied by the next cell's reference
-        {
-            p = pEnd + 1;
-            continue;
-        }
-        const char* pCEnd = XlsxFind(pEnd + 1, e, "</c>");
+        const bool bSelf = (pEnd > p && pEnd[-1] == '/');
+        const char* pCEnd = bSelf ? pEnd : XlsxFind(pEnd + 1, e, "</c>");
         if (pCEnd == nullptr) break;
         const char* v = nullptr;
         size_t nv = 0;
@@ -32780,12 +31424,14 @@ static void XlsxSheetText(const char* x, size_t n, const std::wstring& ssPool, c
         iLast = col;
         char t = 'n';
         size_t nT = 0;
-        if (XlsxAttr(p, pEnd, "t", &v, &nT) && nT > 0) t = v[0];
+        const char* tVal = nullptr;
+        if (XlsxAttr(p, pEnd, "t", &v, &nT) && nT > 0) { t = v[0]; tVal = v; }
         if (!bRow) { bRow = true; }
-        while (cTabs < col) { out += L'\t'; cTabs++; }
+        while (cTabs < col && out.size() < cap) { out += L'\t'; cTabs++; }
+        if (bSelf) { p = pEnd + 1; continue; }   // empty cell: column advanced, no value
         const char* pV = XlsxFind(pEnd + 1, pCEnd, "<v>");
         const char* pVEnd = (pV != nullptr) ? XlsxFind(pV + 3, pCEnd, "</v>") : nullptr;
-        if (t == 'i' && nT >= 9)                  // inlineStr: <is><t>..</t></is>
+        if (t == 'i' && nT == 9 && tVal != nullptr && memcmp(tVal, "inlineStr", 9) == 0)  // OOXML inlineStr
         {
             const char* pIs = XlsxFind(pEnd + 1, pCEnd, "<is>");
             const char* pIsEnd = (pIs != nullptr) ? XlsxFind(pIs + 4, pCEnd, "</is>") : nullptr;
@@ -32807,7 +31453,7 @@ static void XlsxSheetText(const char* x, size_t n, const std::wstring& ssPool, c
             }
             else if (nT == 0 || (nT == 1 && (t == 'n' || t == 'e' || t == 'd')))
             {
-                for (size_t k = 0; k < cv; k++) out.push_back((WCHAR)(unsigned char)pv[k]);   // numbers / error codes: ASCII as stored
+                for (size_t k = 0; k < cv && out.size() < cap; k++) out.push_back((WCHAR)(unsigned char)pv[k]);   // numbers / error codes: ASCII as stored (cap-checked)
             }
             else
             {
@@ -32910,6 +31556,7 @@ static BYTE* XlsxBuildBytes(ZipArc* z, size_t* pcb)
     }
 
     std::wstring out;
+    out.reserve((cap < 65536u) ? cap : 65536u);  // grow without thrashing on multi-sheet books
     int cShown = 0;
     for (size_t i = 0; i < members.size() && out.size() < cap; i++)
     {
@@ -33076,10 +31723,12 @@ void EnterZipMode(LPCWSTR pszPath)
         bool bXlsxAuto = false;
         if (ext != nullptr)
         {
-            if (lstrcmpiW(ext, L".docx") == 0 || lstrcmpiW(ext, L".docm") == 0 || lstrcmpiW(ext, L".dotx") == 0 || lstrcmpiW(ext, L".dotm") == 0)
+            static const WCHAR* const kDocxExt[] = { L".docx", L".docm", L".dotx", L".dotm", nullptr };
+            static const WCHAR* const kOdfExt[]  = { L".odt", L".ods", L".odp", L".ott", L".ots", nullptr };
+            static const WCHAR* const kXlsxExt[] = { L".xlsx", L".xlsm", L".xltx", L".xltm", nullptr };
+            if (ExtIsOneOf(ext, kDocxExt))
                 iAuto = ZipFindMemberEndsWith(g_pZip, "word/document.xml");
-            else if (lstrcmpiW(ext, L".odt") == 0 || lstrcmpiW(ext, L".ods") == 0 || lstrcmpiW(ext, L".odp") == 0
-                     || lstrcmpiW(ext, L".ott") == 0 || lstrcmpiW(ext, L".ots") == 0)
+            else if (ExtIsOneOf(ext, kOdfExt))
                 iAuto = ZipFindMemberEndsWith(g_pZip, "content.xml");
             else if (lstrcmpiW(ext, L".epub") == 0)
             {
@@ -33130,7 +31779,7 @@ void EnterZipMode(LPCWSTR pszPath)
                 if (iAuto < 0) iAuto = ZipFindMemberEndsWith(g_pZip, ".xhtml");
                 if (iAuto < 0) iAuto = ZipFindMemberEndsWith(g_pZip, ".html");
             }
-            else if (lstrcmpiW(ext, L".xlsx") == 0 || lstrcmpiW(ext, L".xlsm") == 0 || lstrcmpiW(ext, L".xltx") == 0 || lstrcmpiW(ext, L".xltm") == 0)
+            else if (ExtIsOneOf(ext, kXlsxExt))
             {
                 bXlsxAuto = true;                  // 15.06: every sheet as tab-separated text, shared strings resolved
                 iAuto = ZipFindMemberEndsWith(g_pZip, "xl/workbook.xml");
@@ -33196,7 +31845,69 @@ static unsigned __stdcall ZipExtractThreadProc(void* p)
             // Skip the view detection when a cancel is already in: the UI
             // discards the job either way.
             if (InterlockedCompareExchange(&g_bZipExtractCancel, 0, 0) == 0)
+            {
                 pJob->iDetected = DetectDefaultView(pJob->pBytes, pJob->cb, pJob->szDisplay);
+                // 15.12: build the TEXT PACKAGE here while we still own the
+                // bytes (hex/image members need none). Same recipe as
+                // RunLoadJob: BuildViewText + PlanCRLFPass + normalize +
+                // TV_BuildLineIndex + TV_ScanTabsCore. On any failure the
+                // package simply stays empty and the UI falls back to its
+                // own ApplyView — never worse than before.
+                if (pJob->iDetected != VIEW_IMAGE && pJob->iDetected != VIEW_HEX
+                    && pJob->pBytes != nullptr && pJob->cb > 0)
+                {
+                    WCHAR* pText = nullptr;
+                    DWORD cch = 0;
+                    DWORD dwSrcOff = 0, dwSrcLen = 0;
+                    bool bPreNorm = false;
+                    if (BuildViewText(pJob->iDetected, pJob->pBytes, pJob->cb,
+                                      pJob->cbUncomp, 0, &pText, &cch, &dwSrcOff, &dwSrcLen, &bPreNorm))
+                    {
+                        bool bNeedNorm = false;
+                        int cExpand = -1;
+                        if (pText != nullptr && cch > 0 && !bPreNorm)
+                        {
+                            PlanCRLFPass(pJob->iDetected, pJob->pBytes, dwSrcOff, dwSrcLen, bNeedNorm, cExpand);
+                        }
+                        // NormalizeNewlines: in-place when the block has room
+                        // (BuildViewText leaves slack), a NEW block only on the
+                        // copy path. The original is freed only in that case;
+                        // OOM keeps the original (the package stays empty and
+                        // the UI falls back to its own path).
+                        int cchNorm = (int)cch;
+                        WCHAR* pNorm = pText;
+                        if (pText != nullptr && cch > 0 && !bPreNorm)
+                        {
+                            pNorm = NormalizeNewlines(pText, (int)cch, &cchNorm, cExpand);
+                            if (pNorm == nullptr)
+                            {
+                                cchNorm = (int)cch;      // OOM: keep the raw text, unnormalized
+                                pNorm = pText;
+                            }
+                            else if (pNorm != pText)
+                            {
+                                FreeViewText(pText);    // copy path: the original is replaced
+                            }
+                        }
+                        if (pNorm != nullptr && cchNorm > 0)
+                        {
+                            TV_BuildLineIndex(pNorm, cchNorm,
+                                &pJob->pLineStarts, &pJob->cLines, &pJob->iMaxLineChars);
+                            if (pJob->pLineStarts != nullptr && pJob->cLines > 0)
+                            {
+                                pJob->iTabScan = TV_ScanTabsCore(pNorm, cchNorm,
+                                    pJob->pLineStarts, pJob->cLines, pJob->iMaxLineChars, &pJob->iMaxVisCols);
+                            }
+                            pJob->pText = pNorm;
+                            pJob->cchText = (DWORD)cchNorm;
+                        }
+                        else
+                        {
+                            if (pNorm != nullptr) { FreeViewText(pNorm); }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -33223,9 +31934,18 @@ static unsigned __stdcall ZipExtractThreadProc(void* p)
     if (InterlockedCompareExchange(&g_bZipFreePending, 0, 0) != 0
         || InterlockedCompareExchange(&g_bZipPopPending, 0, 0) != 0)   // 13.41: a deferred pop lands here too when the window is gone
     {
-        InterlockedExchange(&g_bZipFreePending, 0);
+        // 16.00: a deferred Free wins over a deferred Pop (the user wants
+        // OUT, not back one level). When ONLY a Pop was pending, the old
+        // code called ZipTeardownAll — which pops ALL nesting levels —
+        // instead of ZipExitToLister (one level). The user expected to go
+        // back one level in a ZIP-in-ZIP; instead they were kicked out of
+        // all archives. Now: Pop-only → one level; Free-or-both → all.
+        const bool bFree = InterlockedExchange(&g_bZipFreePending, 0) != 0;
         InterlockedExchange(&g_bZipPopPending, 0);
-        ZipTeardownAll();
+        if (bFree)
+            ZipTeardownAll();
+        else
+            ZipExitToLister();
     }
     // 9.18: the handle is released BEFORE the gate opens. Once g_pZipJob is
     // null the UI may start the next job and publish ITS handle in
@@ -33418,9 +32138,7 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
     pJob->pBytes = nullptr;   // ownership transferred
     cbFile = pJob->cb;
     // 14.02 P1.3: document members → readable text (keep raw for toggle)
-    delete[] g_pDocXmlRaw;
-    g_pDocXmlRaw = nullptr;
-    g_cbDocXmlRaw = 0;
+    DocFreeRaw();
     g_bDocMode = false;
     if (pFileBytes != nullptr && cbFile > 0 && pJob->szDisplay[0] != 0)
     {
@@ -33600,7 +32318,33 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
     SynApplyFromPath(g_szCurrentFile);
     EnsureEditControlType();
     UpdateViewMenu();
-    if (!ShowViewSafely())
+    // 15.12: the worker's PRE-COMPUTED package, when it built one — the O(1)
+    // delivery (adopt text + index + tab scan, no UI-side decode). Falls
+    // back to the plain ApplyView path when the package is empty (hex,
+    // image, worker OOM, doc-xml mode rewriting the bytes).
+    if (pJob->pText != nullptr && pJob->cchText > 0 && pJob->pLineStarts != nullptr
+        && !g_bDocMode && iView != VIEW_HEX && iView != VIEW_IMAGE)
+    {
+        WCHAR* pAdopt = pJob->pText;
+        int* pIdxAdopt = pJob->pLineStarts;
+        pJob->pText = nullptr;              // adopted: the dtor must not free
+        pJob->pLineStarts = nullptr;
+        const int iTS = pJob->iTabScan;
+        const int iMVC = pJob->iMaxVisCols;
+        pJob->iTabScan = 0; pJob->iMaxVisCols = 0;
+        if (DeliverTextSafely(pAdopt, (int)pJob->cchText, true, -1,
+                              pIdxAdopt, pJob->cLines, pJob->iMaxLineChars, iTS, iMVC))
+        {
+            LayoutEdit();
+        }
+        else
+        {
+            StatusFlash(L"ZIP: could not render the member.");
+            delete pJob;
+            return;
+        }
+    }
+    else if (!ShowViewSafely())
     {
         StatusFlash(L"ZIP: could not render the member.");
         delete pJob;
@@ -33620,14 +32364,7 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
     // (the parallel load path clears without a re-apply too).
 
     if (hWndMain != nullptr)
-    {
-        WCHAR title[MAX_PATH + 64];
-        if (g_szCurrentFile[0] != L'\0')
-            wnsprintfW(title, (int)_countof(title), L"4More — %s", g_szCurrentFile);
-        else
-            wnsprintfW(title, (int)_countof(title), L"4More — ZIP member");
-        SetWindowTextW(hWndMain, title);
-    }
+        UpdateTitleForDoc();   // 15.09: the composer — this hand-rolled twin DROPPED the "(n / m files)" ordinal the composer adds
     TabStripInvalidate();           // 11.00
     UpdateStatusBar(true);
     StatusFlash(L"ZIP member in memory — ESC returns to the archive list.");
@@ -33995,11 +32732,7 @@ static void ListerRefreshView(void)
         TV_SetText(pText, cch);
     }
     if (hWndMain != nullptr)
-    {
-        WCHAR title[MAX_PATH + 40];
-        wnsprintfW(title, (int)_countof(title), L"4More \u2014 Lister: %s", g_szListerDir);
-        SetWindowTextW(hWndMain, title);
-    }
+        UpdateTitleForDoc();   // 15.09: the one composer (was a hand-rolled "Lister: %s" twin here)
     if (g_hLv != nullptr)
     {
         LvFillFromLister();
@@ -34025,6 +32758,29 @@ static bool ListerPickFolder(WCHAR* pszDir, int cchDir, LPCWSTR pszTitle)
     const BOOL ok = SHGetPathFromIDListW(pidl, pszDir);
     CoTaskMemFree(pidl);
     return ok && pszDir[0] != L'\0';
+}
+
+// 16.00: ONE builder of the SHFileOperationW double-NUL pFrom list. The
+// previous three callers (ListerClipboardPaste, ListerOpCopyMove,
+// ListerOpDelete) each spelled out the same loop with an O(n²) pattern:
+// lstrcpynW(d, srcs[i].c_str(), MAX_PATH); d += lstrlenW(d) + 1;
+// The lstrlenW re-walked what lstrcpynW just wrote — for a 512-file
+// selection that is ~512 redundant wcslen walks. This helper uses
+// srcs[i].size() (already known) for one pass. The output vector is
+// pre-sized by the caller and NUL-terminated here.
+static void BuildPFromList(const std::vector<std::wstring>& srcs, std::vector<WCHAR>& out)
+{
+    WCHAR* d = out.data();
+    for (size_t i = 0; i < srcs.size(); i++)
+    {
+        const size_t len = srcs[i].size();
+        const size_t cap = (len < MAX_PATH - 1) ? len : (size_t)(MAX_PATH - 1);
+        if (cap > 0)
+            memcpy(d, srcs[i].data(), cap * sizeof(WCHAR));
+        d[cap] = L'\0';
+        d += cap + 1;
+    }
+    *d = L'\0';   // the SHFileOperationW double-NUL terminator
 }
 
 // Fills piOut with selected row indices (or focused row if none). Returns count.
@@ -34199,12 +32955,7 @@ static void ListerClipboardPaste(void)
         return;
     cch += 1;
     std::vector<WCHAR> from((size_t)cch + 4, 0);
-    WCHAR* d = from.data();
-    for (size_t i = 0; i < srcs.size(); i++)
-    {
-        lstrcpynW(d, srcs[i].c_str(), MAX_PATH);
-        d += lstrlenW(d) + 1;
-    }
+    BuildPFromList(srcs, from);              // 16.00: one pass, no lstrlenW re-walk
     WCHAR to[MAX_PATH + 2];
     lstrcpynW(to, g_szListerDir, MAX_PATH);
     to[lstrlenW(to) + 1] = L'\0'; // SHFileOperation wants double-NUL dest too when FO_COPY
@@ -34342,12 +33093,7 @@ static void ListerOpCopyMove(bool bMove)
         return;
     cch += 1;
     std::vector<WCHAR> from(cch + 2, 0);
-    WCHAR* d = from.data();
-    for (size_t i = 0; i < srcs.size(); i++)
-    {
-        lstrcpynW(d, srcs[i].c_str(), MAX_PATH);
-        d += lstrlenW(d) + 1;
-    }
+    BuildPFromList(srcs, from);              // 16.00: one pass, no lstrlenW re-walk
     WCHAR to[MAX_PATH + 2];
     lstrcpynW(to, destDir, MAX_PATH);
     to[lstrlenW(to) + 1] = L'\0';
@@ -34425,12 +33171,7 @@ static void ListerOpDelete(void)
         return;
     cch += 1;
     std::vector<WCHAR> from(cch + 2, 0);
-    WCHAR* d = from.data();
-    for (size_t i = 0; i < srcs.size(); i++)
-    {
-        lstrcpynW(d, srcs[i].c_str(), MAX_PATH);
-        d += lstrlenW(d) + 1;
-    }
+    BuildPFromList(srcs, from);              // 16.00: one pass, no lstrlenW re-walk
     SHFILEOPSTRUCTW op = {};
     op.hwnd = hWndMain;
     op.wFunc = FO_DELETE;
@@ -34487,7 +33228,7 @@ static void ZipExtractToFolder(void)
         ULONGLONG cb = 0;
         ZipEntryStat(g_pZip, idx, nameA, (unsigned)sizeof(nameA), nullptr, &cb, nullptr);
         WCHAR nameW[MAX_PATH];
-        MultiByteToWideChar(CP_UTF8, 0, nameA, -1, nameW, MAX_PATH);
+        ZipUtf8ToWide(nameA, nameW, MAX_PATH);   // 16.00 cleanup: strict UTF-8 + ACP fallback (was loose CP_UTF8)
         // Flatten nested paths to leaf name for safety, but keep relative subdirs under dest
         WCHAR dest[MAX_PATH];
         lstrcpynW(dest, destDir, MAX_PATH);
@@ -35144,6 +33885,28 @@ static void ViewSiblingFile(int delta)
 }
 
 
+// 15.08: ONE spelling of the Lister/ZIP date+time cell format ("dd/mm/yyyy" /
+// "hh:mm", local time). The same 14-line block lived hand-maintained in
+// ListerScanThread's add(), LvFillFromZip and both LvGetDispInfo fallbacks —
+// a format change had to be made in four places. Zero FILETIME (the sentinel
+// the callers used to gate the attempt) answers false, exactly like the four
+// open-coded guards did. wsprintfW output is bounded by construction: the
+// date is <= 10+NUL and the time <= 5+NUL; every caller passes 16-cell buffers.
+static bool FmtDateW(const FILETIME& ft, WCHAR* szDate, WCHAR* szTime)
+{
+    szDate[0] = 0;
+    szTime[0] = 0;
+    if (!(ft.dwLowDateTime || ft.dwHighDateTime))
+        return false;                     // the zero sentinel: no date, no attempt
+    FILETIME ftLocal = {};
+    SYSTEMTIME st = {};
+    if (!FileTimeToLocalFileTime(&ft, &ftLocal) || !FileTimeToSystemTime(&ftLocal, &st))
+        return false;
+    wsprintfW(szDate, L"%02u/%02u/%04u", st.wDay, st.wMonth, st.wYear);
+    wsprintfW(szTime, L"%02u:%02u", st.wHour, st.wMinute);
+    return true;
+}
+
 // Read + sort the folder (szDir is already normalized). Leaves the viewer in Lister state; the
 // caller repaints with ListerRefreshView.
 static unsigned __stdcall ListerScanThread(void* pv)
@@ -35187,13 +33950,9 @@ static unsigned __stdcall ListerScanThread(void* pv)
             }
             if (!isUp && (ft.dwLowDateTime || ft.dwHighDateTime))
             {
-                FILETIME ftLocal = {};
-                SYSTEMTIME st = {};
-                if (FileTimeToLocalFileTime(&ft, &ftLocal) && FileTimeToSystemTime(&ftLocal, &st))
+                WCHAR szDate[16], szTime[16];
+                if (FmtDateW(ft, szDate, szTime))   // 15.08: the shared date/time cell format
                 {
-                    WCHAR szDate[16], szTime[16];
-                    wsprintfW(szDate, L"%02u/%02u/%04u", st.wDay, st.wMonth, st.wYear);
-                    wsprintfW(szTime, L"%02u:%02u", st.wHour, st.wMinute);
                     const size_t nd = (size_t)lstrlenW(szDate) + 1;
                     const size_t nt = (size_t)lstrlenW(szTime) + 1;
                     if (job->pool.size() + nd + nt > job->pool.capacity())
@@ -35428,14 +34187,38 @@ static int LvIconIndex(LPCWSTR pszPath, bool bDir)
 // 14.03 P2.11: Lister InfoTip — type, size, image dims, JPEG EXIF (one file open)
 static bool ListerExtLooksImage(LPCWSTR path)
 {
+    // 16.00 perf: packed-int switch on the ASCII-case-folded extension.
+    // The old 11-deep lstrcmpiW chain ran per Lister row tooltip pop
+    // (ListerBuildInfoTip) — 200 visible rows × 11 locale-aware compares.
     const WCHAR* e = PathFindExtensionW(path);
     if (e == nullptr) return false;
-    return lstrcmpiW(e, L".jpg") == 0 || lstrcmpiW(e, L".jpeg") == 0
-        || lstrcmpiW(e, L".png") == 0 || lstrcmpiW(e, L".gif") == 0
-        || lstrcmpiW(e, L".bmp") == 0 || lstrcmpiW(e, L".tif") == 0
-        || lstrcmpiW(e, L".tiff") == 0 || lstrcmpiW(e, L".ico") == 0
-        || lstrcmpiW(e, L".webp") == 0 || lstrcmpiW(e, L".heic") == 0
-        || lstrcmpiW(e, L".jxr") == 0;
+    const ExtPack ep = ExtPackAscii(e);
+    if (ep.n == 3)
+    {
+        switch (ep.pack)
+        {
+        case 0x6a7067: return true;   // jpg
+        case 0x706e67: return true;   // png
+        case 0x676966: return true;   // gif
+        case 0x626d70: return true;   // bmp
+        case 0x746966: return true;   // tif
+        case 0x69636f: return true;   // ico
+        case 0x6a7872: return true;   // jxr
+        default: return false;
+        }
+    }
+    if (ep.n == 4)
+    {
+        switch (ep.pack)
+        {
+        case 0x6a706567: return true; // jpeg
+        case 0x74696666: return true; // tiff
+        case 0x77656270: return true; // webp
+        case 0x68656963: return true; // heic
+        default: return false;
+        }
+    }
+    return false;
 }
 
 static void ListerBuildInfoTip(int iRow, WCHAR* psz, int cch)
@@ -35629,7 +34412,7 @@ static void LvShow(bool bShow, bool bZip)
         SetFocus(hEdit);
 }
 
-static void LvIconPrewarmStart(void); // forward
+ // forward
 
 static void LvFillFromLister(void)
 {
@@ -35654,11 +34437,43 @@ static void LvFillFromZip(void)
         return;
     const unsigned nAll = ZipCount(g_pZip);
     const int n = (int)((nAll > kZipListMax) ? (unsigned)kZipListMax : nAll);
-    // 12.12: build the row snapshot once per fill (see ZipRowSnap) — the
-    // GETDISPINFO handler and the width measure read it instead of walking
-    // the central directory per cell.
-    // 12.20: names go into a compacted pool (real offsets) instead of fixed
-    // 261-WCHAR slots; short paths no longer waste ~520 bytes per row.
+    // 12.12: one row snapshot per fill (see ZipRowSnap). 12.20: names go
+    // into a compacted pool (offsets, not fixed slots).
+    // 15.12: tiny archives build INLINE (the thread hop would cost more
+    // than the build); big ones go to the worker and the UI stays live —
+    // the count is already known so the list shows its rows instantly and
+    // the cells fill as the snapshot lands.
+    if (n > 2000 && g_pZipSnapJob == nullptr)
+    {
+        ZipSnapJob* pJob = new (std::nothrow) ZipSnapJob();
+        if (pJob != nullptr)
+        {
+            pJob->n = n;
+            g_pZipSnapJob = pJob;
+            InterlockedExchange(&g_bZipSnapCancel, 0);   // 16.00 fix: arm a fresh run
+            uintptr_t th = _beginthreadex(nullptr, 0, ZipSnapThreadProc, pJob, 0, nullptr);
+            if (th != 0)
+            {
+                // 16.00 fix: STORE the handle so ZipFree can join it. The
+                // old code CloseHandle'd immediately — the join at ZipFree
+                // was dead and the worker could UAF g_pZip.
+                g_hZipSnapThread = (HANDLE)th;
+                // empty snapshot NOW: the list is already interactive at 0
+                // preformatted cells; WM_APP_ZIPSNAPDONE swaps the pools in.
+                g_zipSnap.clear();
+                g_zipSnapNames.clear();
+                g_zipSnapFmt.clear();
+                SendMessageW(g_hLv, WM_SETREDRAW, FALSE, 0);
+                ListView_SetItemCountEx(g_hLv, n, LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
+                SendMessageW(g_hLv, WM_SETREDRAW, TRUE, 0);
+                InvalidateRect(g_hLv, nullptr, TRUE);
+                LvSyncSel();
+                return;
+            }
+            delete pJob;
+            g_pZipSnapJob = nullptr;
+        }
+    }
     g_zipSnap.clear();
     g_zipSnapNames.clear();
     g_zipSnapFmt.clear();
@@ -35697,13 +34512,9 @@ static void LvFillFromZip(void)
         }
         if (rs.ft.dwLowDateTime || rs.ft.dwHighDateTime)
         {
-            FILETIME ftLocal = {};
-            SYSTEMTIME st = {};
-            if (FileTimeToLocalFileTime(&rs.ft, &ftLocal) && FileTimeToSystemTime(&ftLocal, &st))
+            WCHAR szDate[16], szTime[16];
+            if (FmtDateW(rs.ft, szDate, szTime))   // 15.08: the shared date/time cell format
             {
-                WCHAR szDate[16], szTime[16];
-                wsprintfW(szDate, L"%02u/%02u/%04u", st.wDay, st.wMonth, st.wYear);
-                wsprintfW(szTime, L"%02u:%02u", st.wHour, st.wMinute);
                 const size_t nd = (size_t)lstrlenW(szDate) + 1;
                 const size_t nt = (size_t)lstrlenW(szTime) + 1;
                 rs.dateOff = (unsigned)g_zipSnapFmt.size();
@@ -35783,24 +34594,20 @@ static void LvGetDispInfo(NMLVDISPINFOW* pInfo)
             {
                 if (LIKELY(zipDateOff != 0 && zipDateOff < g_zipSnapFmt.size()))
                     lstrcpynW(buf, g_zipSnapFmt.data() + zipDateOff, 260);
-                else if (ft.dwLowDateTime || ft.dwHighDateTime)
+                else
                 {
-                    FILETIME ftLocal = {};
-                    SYSTEMTIME st = {};
-                    if (FileTimeToLocalFileTime(&ft, &ftLocal) && FileTimeToSystemTime(&ftLocal, &st))
-                        wsprintfW(buf, L"%02u/%02u/%04u", st.wDay, st.wMonth, st.wYear);
+                    WCHAR szD[16], szT[16];
+                    if (FmtDateW(ft, szD, szT)) lstrcpynW(buf, szD, 260);   // 15.08: the shared cell format
                 }
             }
             else if (col == LV_COL_TIME)
             {
                 if (LIKELY(zipTimeOff != 0 && zipTimeOff < g_zipSnapFmt.size()))
                     lstrcpynW(buf, g_zipSnapFmt.data() + zipTimeOff, 260);
-                else if (ft.dwLowDateTime || ft.dwHighDateTime)
+                else
                 {
-                    FILETIME ftLocal = {};
-                    SYSTEMTIME st = {};
-                    if (FileTimeToLocalFileTime(&ft, &ftLocal) && FileTimeToSystemTime(&ftLocal, &st))
-                        wsprintfW(buf, L"%02u:%02u", st.wHour, st.wMinute);
+                    WCHAR szD[16], szT[16];
+                    if (FmtDateW(ft, szD, szT)) lstrcpynW(buf, szT, 260);   // 15.08: the shared cell format
                 }
             }
             else if (col == LV_COL_ATTR && isDir)
@@ -35848,23 +34655,29 @@ static void LvGetDispInfo(NMLVDISPINFOW* pInfo)
         }
         else if (col == LV_COL_SIZE)
         {
-            // 12.19: preformatted on the scan worker
-            if (LIKELY(e.sizeOff != 0))
+            // 12.19: preformatted on the scan worker. 16.00 fix: bounds-check
+            // the pool offset like the ZIP branch does — a stale offset after
+            // a g_listerPool.swap would have read past the pool's end.
+            const size_t poolSz = g_listerPool.size();
+            if (LIKELY(e.sizeOff != 0 && e.sizeOff < poolSz))
                 lstrcpynW(buf, g_listerPool.data() + e.sizeOff, (int)_countof(buf));
         }
         else if (col == LV_COL_DATE)
         {
-            if (LIKELY(e.dateOff != 0))
+            const size_t poolSz = g_listerPool.size();
+            if (LIKELY(e.dateOff != 0 && e.dateOff < poolSz))
                 lstrcpynW(buf, g_listerPool.data() + e.dateOff, (int)_countof(buf));
         }
         else if (col == LV_COL_TIME)
         {
-            if (LIKELY(e.timeOff != 0))
+            const size_t poolSz = g_listerPool.size();
+            if (LIKELY(e.timeOff != 0 && e.timeOff < poolSz))
                 lstrcpynW(buf, g_listerPool.data() + e.timeOff, (int)_countof(buf));
         }
         else if (col == LV_COL_ATTR)
         {
-            if (LIKELY(e.attrOff != 0))
+            const size_t poolSz = g_listerPool.size();
+            if (LIKELY(e.attrOff != 0 && e.attrOff < poolSz))
                 lstrcpynW(buf, g_listerPool.data() + e.attrOff, (int)_countof(buf));
         }
         if (pInfo->item.pszText && pInfo->item.cchTextMax > 0)
@@ -36569,6 +35382,7 @@ INT_PTR CALLBACK WrapWidthProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
     {
     case WM_INITDIALOG:
     {
+        ScaleDialog(hDlg);                   // 16.00: scale to the global factor (ONCE, at init)
         // Preload the CURRENT width (V4 preloaded a hard-coded 80, so just
         // opening the dialog and pressing OK silently reset the user's
         // fixed width). 0 = wrap to window (the help text documents it).
@@ -36890,17 +35704,24 @@ void LoadSettings(void)
     // 10.36: a missing INI answers the defaults in ONE GetFileAttributesW —
     // a first run / a portable copy pays no section reads before the window
     // opens. An empty path (no GetModuleFileNameW) disables persistence too.
-    if (g_szIniPath[0] == L'\0' || GetFileAttributesW(g_szIniPath) == INVALID_FILE_ATTRIBUTES)
+    if (g_szIniPath[0] == L'\0')
     {
         return;
+    }
+    IniDocLoad();                                // 15.12: the ONE disk read; a missing file is an empty doc
+    if (s_pIniDoc == nullptr)
+    {
+        return;                                  // out of memory: run with the defaults
     }
 
     // [4More]: ONE section read (9.03), every key out of the split. The
     // Profile* helpers see the snapshot until it is retired again — nothing
     // else may run in between.
-    WCHAR secMain[1600];
-    secMain[0] = L'\0';
-    GetPrivateProfileSectionW(L"4More", secMain, (int)_countof(secMain), g_szIniPath);
+    WCHAR* secMain = IniDocGetSection(L"4More");    // 15.12: from the document, no disk
+    if (secMain == nullptr)
+    {
+        return;
+    }
     IniLine aMain[64];
     s_cIniLines = IniSplitSection(secMain, aMain, (int)_countof(aMain));
     s_pIniLines = aMain;
@@ -36945,6 +35766,19 @@ void LoadSettings(void)
         }
     }
     g_iFontIndex = iBest;
+
+    // 16.00: global window scale (50..200, steps of 10; garbage degrades to 100)
+    {
+        long lScale = ProfileLong(L"Scale", 100);
+        if (lScale < 50 || lScale > 200) lScale = 100;
+        // 16.00 fix: snap to the nearest 10 — a hand-edited Scale=73 was
+        // accepted as 73%, which the combo box (50..200 in 10% steps) cannot
+        // represent and would silently round at the next Preferences visit.
+        lScale = ((lScale + 5) / 10) * 10;
+        if (lScale < 50) lScale = 50;
+        if (lScale > 200) lScale = 200;
+        g_uScale = (UINT)lScale;
+    }
 
     g_iTheme = (int)ProfileLong(L"Theme", 0);
     if (g_iTheme < 0 || g_iTheme > 3)
@@ -37005,6 +35839,8 @@ void LoadSettings(void)
         g_iGuideCol = 0;
     }
     g_bEscExit          = (ProfileLong(L"EscExit", 1) != 0);
+    g_bAutoUpdate       = (ProfileLong(L"UpdateCheck", 0) != 0);              // 15.11: opt-in, default OFF
+    UpdSetLastCheck(ProfileLong(L"UpdateLast", 0));                          // 15.11: the 7-day throttle stamp
     g_bIFilterDisable   = (ProfileLong(L"IFilterDisable", 1) != 0);
     g_bMinToTray        = (ProfileLong(L"MinToTray", 1) != 0);
     g_bLoadSession      = (ProfileLong(L"LoadSession", 1) != 0);
@@ -37034,11 +35870,10 @@ void LoadSettings(void)
 
     // [Recent]: ONE section read; keys 1..10, contiguous, the first missing
     // key ends the list (the same rule the histories and [Positions] keep).
-    WCHAR secRecent[RECENT_MAX * (MAX_PATH + 2) + 32];
-    secRecent[0] = L'\0';
-    GetPrivateProfileSectionW(L"Recent", secRecent, (int)_countof(secRecent), g_szIniPath);
+    WCHAR* secRecent = IniDocGetSection(L"Recent");  // 15.12: from the document
     IniLine aRecent[RECENT_MAX + 2];
-    const int cRecent = IniSplitSection(secRecent, aRecent, (int)_countof(aRecent));
+    const int cRecent = (secRecent != nullptr) ?
+        IniSplitSection(secRecent, aRecent, (int)_countof(aRecent)) : 0;
     for (int i = 0; i < RECENT_MAX; i++)
     {
         WCHAR szKey[8];
@@ -37054,11 +35889,10 @@ void LoadSettings(void)
 
     // [Session]: ONE section read (12.16) for Doc1..N / Line1..N / Active;
     // LastFile stays a single string read (13.41: it was never read back).
-    WCHAR secSess[(SESSION_MAX * (MAX_PATH + 32)) + 128];
-    secSess[0] = L'\0';
-    GetPrivateProfileSectionW(L"Session", secSess, (int)_countof(secSess), g_szIniPath);
+    WCHAR* secSess = IniDocGetSection(L"Session");   // 15.12: from the document
     IniLine aSess[(SESSION_MAX * 2) + 4];
-    const int cSess = IniSplitSection(secSess, aSess, (int)_countof(aSess));
+    const int cSess = (secSess != nullptr) ?
+        IniSplitSection(secSess, aSess, (int)_countof(aSess)) : 0;
     s_cIniLines = cSess;                        // the same snapshot serves LineN / Active
     s_pIniLines = aSess;
     for (int i = 0; i < SESSION_MAX; i++)
@@ -37083,12 +35917,20 @@ void LoadSettings(void)
     {
         g_iSessionActive = 0;
     }
-    GetPrivateProfileStringW(L"Session", L"LastFile", L"", g_szLastSession, MAX_PATH, g_szIniPath);
+    {
+        // 15.12: from the document; no disk. The value stays valid until the
+        // next commit — copied out here as the old API did.
+        const WCHAR* v = IniDocPeekKey(L"Session", L"LastFile");
+        lstrcpynW(g_szLastSession, (v != nullptr) ? v : L"", MAX_PATH);
+    }
 
     // 14.02 P1.1: the three pattern histories.
     HistLoadSection(L"FindHistory", &g_szFindHist[0][0], 128, &g_cFindHist, 128);
     HistLoadSection(L"BytesHistory", &g_szBytesHist[0][0], 128, &g_cBytesHist, 128);
     HistLoadSection(L"GotoHistory", &g_szGotoHist[0][0], 80, &g_cGotoHist, 80);
+    if (secMain != nullptr) free(secMain);       // 15.12: the document copies
+    if (secRecent != nullptr) free(secRecent);
+    if (secSess != nullptr) free(secSess);
 }
 
 
@@ -37103,98 +35945,22 @@ void SaveSettings(void)
     {
         return;
     }
-    EnsureUnicodeIni();                         // 13.42: non-ANSI paths must survive the round trip
+    // 15.12: EnsureUnicodeIni is gone — IniDocCommit writes the UTF-16 BOM
+    // the original file had (13.42's guarantee, now structural).
 
     // [4More]: plain "key = value" lines, hand editable. The 8.11 buffer
     // (1600) holds colors + placement with room to spare.
+    // 15.12: ONE composer for [4More] — SaveSettings AND Stage4MoreNow (a
+    // mid-run Ctrl+/- must never write a PARTIAL key set over the section:
+    // the first restage would have silently dropped the keys it did not
+    // know, degrading the INI to the defaults on the next start).
     WCHAR sec[1600];
-    WCHAR* p = sec;
-    WINDOWPLACEMENT wp = {};
-    wp.length = sizeof(wp);
-    if (hWndMain != nullptr && GetWindowPlacement(hWndMain, &wp))
-    {
-        // rcNormalPosition arrives in WORK-AREA coordinates; the INI holds
-        // real screen coordinates (they can be negative — 6.21), so the
-        // work-area origin of the monitor the window sits on is added back.
-        RECT rc = wp.rcNormalPosition;
-        HMONITOR hMon = MonitorFromWindow(hWndMain, MONITOR_DEFAULTTONEAREST);
-        MONITORINFO mi = {};
-        mi.cbSize = sizeof(mi);
-        if (hMon != nullptr && GetMonitorInfoW(hMon, &mi))
-        {
-            OffsetRect(&rc, mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
-        }
-        p += wsprintfW(p, L"WinLeft=%d", (int)rc.left) + 1;
-        p += wsprintfW(p, L"WinTop=%d", (int)rc.top) + 1;
-        p += wsprintfW(p, L"WinRight=%d", (int)rc.right) + 1;
-        p += wsprintfW(p, L"WinBottom=%d", (int)rc.bottom) + 1;
-        p += wsprintfW(p, L"Maximized=%d",
-            (IsZoomed(hWndMain) || (wp.flags & WPF_RESTORETOMAXIMIZED)) ? 1 : 0) + 1;
-    }
-    p += wsprintfW(p, L"FontSize=%d", 0 - g_iFontSizes[g_iFontIndex]) + 1;
-    p += wsprintfW(p, L"Theme=%d", g_iTheme) + 1;
-    p += wsprintfW(p, L"TopMost=%d", g_bTopMost ? 1 : 0) + 1;
-    p += wsprintfW(p, L"LineNumbers=%d", g_bLineNums ? 1 : 0) + 1;
-    p += wsprintfW(p, L"Ruler=%d", g_bRuler ? 1 : 0) + 1;
-    p += wsprintfW(p, L"Greenbar=%d", g_bGreenbar ? 1 : 0) + 1;
-    p += wsprintfW(p, L"HighlightLine=%d", g_bHiliteLine ? 1 : 0) + 1;
-    p += wsprintfW(p, L"HighlightAll=%d", g_bHiliteAll ? 1 : 0) + 1;
-    p += wsprintfW(p, L"ShowWhitespace=%d", g_bShowWS ? 1 : 0) + 1;
-    p += wsprintfW(p, L"Wrap=%d", g_bWrap ? 1 : 0) + 1;
-    p += wsprintfW(p, L"WrapWidth=%d", g_iWrapWidth) + 1;
-    p += wsprintfW(p, L"TabWidth=%d", g_iTabWidth) + 1;
-    p += wsprintfW(p, L"FreezeCols=%d", g_iFreezeCols) + 1;
-    p += wsprintfW(p, L"HexCols=%d", g_iHexBpl) + 1;
-    p += wsprintfW(p, L"HexGroup=%d", g_iHexGroup) + 1;
-    p += wsprintfW(p, L"GuideCol=%d", g_iGuideCol) + 1;
-    p += wsprintfW(p, L"EscExit=%d", g_bEscExit ? 1 : 0) + 1;
-    p += wsprintfW(p, L"IFilterDisable=%d", g_bIFilterDisable ? 1 : 0) + 1;
-    p += wsprintfW(p, L"MinToTray=%d", g_bMinToTray ? 1 : 0) + 1;
-    p += wsprintfW(p, L"LoadSession=%d", g_bLoadSession ? 1 : 0) + 1;
-    p += wsprintfW(p, L"ReopenLastFile=%d", g_bReopenLast ? 1 : 0) + 1;
-    p += wsprintfW(p, L"RememberPosition=%d", g_bRememberPos ? 1 : 0) + 1;
-    p += wsprintfW(p, L"Prefetch=%d", g_bPrefetch ? 1 : 0) + 1;
-    p += wsprintfW(p, L"WatchChanges=%d", g_bWatch ? 1 : 0) + 1;
-    p += wsprintfW(p, L"TailJumpFirst=%d", g_bTailJumpFirst ? 1 : 0) + 1;
-    p += wsprintfW(p, L"CsvHeader=%d", g_bCsvHeader ? 1 : 0) + 1;
-    p += wsprintfW(p, L"FindWholeWord=%d", (fr.Flags & FR_WHOLEWORD) ? 1 : 0) + 1;
-    p += wsprintfW(p, L"FindRegex=%d", g_bRegexFind ? 1 : 0) + 1;
-    // An unset custom color is written EMPTY: the read side answers the
-    // sentinel (the theme default) for an empty key, never a black window.
-    if (g_clrWindow != 0xFFFFFFFF)
-    {
-        p += wsprintfW(p, L"ColorWindow=%u", (unsigned)g_clrWindow) + 1;
-    }
-    else
-    {
-        p += wsprintfW(p, L"ColorWindow=") + 1;
-    }
-    if (g_clrText != 0xFFFFFFFF)
-    {
-        p += wsprintfW(p, L"ColorText=%u", (unsigned)g_clrText) + 1;
-    }
-    else
-    {
-        p += wsprintfW(p, L"ColorText=") + 1;
-    }
-    if (g_clrGreenbar != 0xFFFFFFFF)
-    {
-        p += wsprintfW(p, L"ColorGreenbar=%u", (unsigned)g_clrGreenbar) + 1;
-    }
-    else
-    {
-        p += wsprintfW(p, L"ColorGreenbar=") + 1;
-    }
-    if (g_clrGutter != 0xFFFFFFFF)
-    {
-        p += wsprintfW(p, L"ColorGutter=%u", (unsigned)g_clrGutter) + 1;
-    }
-    else
-    {
-        p += wsprintfW(p, L"ColorGutter=") + 1;
-    }
-    *p = L'\0';                                 // 10.28: the required double-NUL terminator
-    WritePrivateProfileSectionW(L"4More", sec, g_szIniPath);
+    WCHAR* p = Build4MoreSection(sec);   // cursor just past the last key's NUL
+    *p = L'\0';                          // the blob's double-NUL terminator — without
+                                         // it the staged parse ran on (garbage keys
+                                         // past the buffer's end); this was the
+                                         // unused-'p' warning, a real tail bug.
+    IniDocStageSection(L"4More", sec);            // 15.12: staged; one commit at the end
 
     // [Recent]: 1..N, most recent first; an empty list wipes the section.
     if (g_cRecent > 0)
@@ -37206,18 +35972,23 @@ void SaveSettings(void)
             r += wsprintfW(r, L"%d=%s", i + 1, g_szRecent[i]) + 1;
         }
         *r = L'\0';
-        WritePrivateProfileSectionW(L"Recent", secR, g_szIniPath);
+        IniDocStageSection(L"Recent", secR);       // 15.12
     }
     else
     {
-        WritePrivateProfileStringW(L"Recent", nullptr, nullptr, g_szIniPath);
+        IniDocStageSection(L"Recent", nullptr);    // empty list: the section is removed at commit
     }
 
     // [Session]: the tab set of real files — path + first visible line +
     // the tab it was closed on. Lister folders, archives, STDIN and the
     // clipboard are session-transient by design (11.01); 13.42/13.43: no
     // zip member/list synthetic paths, FROZEN tabs included.
-    WCHAR secS[(SESSION_MAX * (MAX_PATH + 32)) + 128];
+    // 16.00 fix: bumped from (MAX_PATH + 32) + 128 to (MAX_PATH + 40) + 256.
+    // The old size (4800 WCHARs) could overflow on the worst case: 16 tabs ×
+    // (Doc%d=%s + Line%d=%d) = 16 × 284 = 4544, plus Active= + LastFile= + NUL
+    // = 280, total 4824 > 4800 (24 WCHARs / 48 bytes over). The new size
+    // (5184 WCHARs) leaves a 360-WCHAR margin.
+    WCHAR secS[(SESSION_MAX * (MAX_PATH + 40)) + 256];
     WCHAR* s = secS;
     int cWritten = 0;
     int iActive = 0;                            // the live tab's index INSIDE the saved list
@@ -37262,28 +36033,31 @@ void SaveSettings(void)
     if (cWritten > 0)
     {
         s += wsprintfW(s, L"Active=%d", iActive) + 1;
-        *s = L'\0';                             // 10.28: the required double-NUL terminator
-        WritePrivateProfileSectionW(L"Session", secS, g_szIniPath);
-        // ReopenLastFile points at the file the run was closed on; a
-        // transient active tab leaves no last file (a stale key is removed).
+        // LastFile rides INSIDE the [Session] blob (a plain key now; the old
+        // per-key write would have been a second disk cycle).
         if (szLastFile[0] != L'\0')
         {
-            WritePrivateProfileStringW(L"Session", L"LastFile", szLastFile, g_szIniPath);
+            s += wsprintfW(s, L"LastFile=%s", szLastFile) + 1;
         }
-        else
-        {
-            WritePrivateProfileStringW(L"Session", L"LastFile", nullptr, g_szIniPath);
-        }
+        *s = L'\0';                             // 10.28/16.00-fix: the double-NUL terminator MUST be
+                                                 // placed AFTER every key write. The old code wrote it
+                                                 // between Active= and LastFile=, so IniDocCommit's
+                                                 // sizing pass ran into uninitialized stack memory
+                                                 // past LastFile= and wrote garbage lines to the INI.
+        IniDocStageSection(L"Session", secS);    // 15.12
     }
     else
     {
-        WritePrivateProfileStringW(L"Session", nullptr, nullptr, g_szIniPath);
+        IniDocStageSection(L"Session", nullptr); // no real files: remove the section
     }
 
     // 14.02 P1.1: the three pattern histories.
     HistSaveSection(L"FindHistory", &g_szFindHist[0][0], 128, g_cFindHist, 128);
     HistSaveSection(L"BytesHistory", &g_szBytesHist[0][0], 128, g_cBytesHist, 128);
     HistSaveSection(L"GotoHistory", &g_szGotoHist[0][0], 80, g_cGotoHist, 80);
+    IniDocCommit();                              // 15.12: THE write of the exit ([4More] + [Recent]
+                                                 // + [Session]/LastFile + the histories, one tmp+rename;
+                                                 // [Positions] was already staged by SaveFilePosition)
 }
 
 
@@ -37527,9 +36301,11 @@ static void HistLoadSection(LPCWSTR sec, WCHAR* histBase, int stride, int* pc, i
 {
     *pc = 0;
     if (g_szIniPath[0] == L'\0') return;
-    WCHAR buf[kHistMax * 140 + 32];
-    buf[0] = L'\0';
-    GetPrivateProfileSectionW(sec, buf, (int)_countof(buf), g_szIniPath);
+    WCHAR* buf = IniDocGetSection(sec);              // 15.12: from the document; freed below
+    if (buf == nullptr)
+    {
+        return;
+    }
     IniLine a[kHistMax + 2];
     const int c = IniSplitSection(buf, a, (int)_countof(a));
     for (int i = 0; i < kHistMax; i++)
@@ -37542,23 +36318,28 @@ static void HistLoadSection(LPCWSTR sec, WCHAR* histBase, int stride, int* pc, i
         lstrcpynW(histBase + (*pc) * stride, v, maxCch);
         (*pc)++;
     }
+    free(buf);                                   // 15.12: the document copy
 }
 
+// 16.00: maxCch is UNREFERENCED here — kept solely to mirror HistLoadSection's
+// signature (which DOES use it). The 3 callers pass the same value to both.
 static void HistSaveSection(LPCWSTR sec, const WCHAR* histBase, int stride, int c, int maxCch)
 {
-    UNREFERENCED_PARAMETER(maxCch);
+    (void)maxCch;   // symmetry with HistLoadSection; not consumed on the write path
     if (g_szIniPath[0] == L'\0') return;
     if (c <= 0)
     {
-        WritePrivateProfileStringW(sec, nullptr, nullptr, g_szIniPath);
+        IniDocStageSection(sec, nullptr);        // 15.12: removed at commit
         return;
     }
-    WCHAR buf[kHistMax * 140 + 8];
+    WCHAR* buf = (WCHAR*)malloc(((size_t)c * 144 + 8) * sizeof(WCHAR));   // 15.12: heap (kHistMax=16 entries x 140 chars + "=NN")
+    if (buf == nullptr) return;
     WCHAR* p = buf;
     for (int i = 0; i < c; i++)
         p += wsprintfW(p, L"%d=%s", i + 1, histBase + i * stride) + 1;
     *p = L'\0';
-    WritePrivateProfileSectionW(sec, buf, g_szIniPath);
+    IniDocStageSection(sec, buf);                // 16.00: IniDocStageSection COPIES; caller frees
+    free(buf);
 }
 
 // 14.02 P1.5
@@ -37689,7 +36470,9 @@ static WCHAR* DocXmlHarvestText(const BYTE* pUtf8, size_t cb, size_t* pCch)
     if (cch <= 0) { delete[] src; return nullptr; }
     src[cch] = 0;
 
-    WCHAR* out = new (std::nothrow) WCHAR[(size_t)cch + 4];
+    // +64 headroom: block-break CRLFs and table tabs can briefly outpace 1:1 mapping
+    const int cchOutMax = cch + 64;
+    WCHAR* out = new (std::nothrow) WCHAR[(size_t)cchOutMax + 1];
     if (out == nullptr) { delete[] src; return nullptr; }
 
     int o = 0;
@@ -37739,18 +36522,18 @@ static WCHAR* DocXmlHarvestText(const BYTE* pUtf8, size_t cb, size_t* pCch)
                     }
                     else if (!bClose && !bTabDefs && lstrcmpiW(tn, L"tab") == 0)
                     {
-                        out[o++] = L'\t';                                          // 15.06: a real tab (docx w:tab, odf text:tab)
+                        if (o < cchOutMax) out[o++] = L'\t';                                          // 15.06: a real tab (docx w:tab, odf text:tab)
                     }
                     else if (bClose && (lstrcmpiW(tn, L"tc") == 0 || lstrcmpiW(tn, L"table-cell") == 0))
                     {
                         if (o >= 2 && out[o - 2] == L'\r' && out[o - 1] == L'\n') o -= 2;   // the cell's last paragraph break is the cell separator
-                        out[o++] = L'\t';
+                        if (o < cchOutMax) out[o++] = L'\t';
                     }
                     else if ((bClose && DocXmlIsBlockTag(tn))
                              || (!bClose && (lstrcmpiW(tn, L"br") == 0 || lstrcmpiW(tn, L"empty-line") == 0)))
                     {
                         while (o > 0 && out[o - 1] == L'\t') o--;                  // no dangling cell separator at the end of a row
-                        if (o > 0 && out[o - 1] != L'\n') { out[o++] = L'\r'; out[o++] = L'\n'; }
+                        if (o > 0 && out[o - 1] != L'\n' && o + 2 <= cchOutMax) { out[o++] = L'\r'; out[o++] = L'\n'; }
                     }
                 }
                 inDecl = false;
@@ -37770,11 +36553,11 @@ static WCHAR* DocXmlHarvestText(const BYTE* pUtf8, size_t cb, size_t* pCch)
         if (skipNest > 0) continue;
         if (c == L'&')
         {
-            if (i + 3 < cch && src[i+1]==L'l' && src[i+2]==L't' && src[i+3]==L';') { out[o++] = L'<'; i += 3; continue; }
-            if (i + 3 < cch && src[i+1]==L'g' && src[i+2]==L't' && src[i+3]==L';') { out[o++] = L'>'; i += 3; continue; }
-            if (i + 4 < cch && src[i+1]==L'a' && src[i+2]==L'm' && src[i+3]==L'p' && src[i+4]==L';') { out[o++] = L'&'; i += 4; continue; }
-            if (i + 5 < cch && src[i+1]==L'q' && src[i+2]==L'u' && src[i+3]==L'o' && src[i+4]==L't' && src[i+5]==L';') { out[o++] = L'"'; i += 5; continue; }
-            if (i + 5 < cch && src[i+1]==L'a' && src[i+2]==L'p' && src[i+3]==L'o' && src[i+4]==L's' && src[i+5]==L';') { out[o++] = L'\''; i += 5; continue; }
+            if (i + 3 < cch && src[i+1]==L'l' && src[i+2]==L't' && src[i+3]==L';') { if (o < cchOutMax) out[o++] = L'<'; i += 3; continue; }
+            if (i + 3 < cch && src[i+1]==L'g' && src[i+2]==L't' && src[i+3]==L';') { if (o < cchOutMax) out[o++] = L'>'; i += 3; continue; }
+            if (i + 4 < cch && src[i+1]==L'a' && src[i+2]==L'm' && src[i+3]==L'p' && src[i+4]==L';') { if (o < cchOutMax) out[o++] = L'&'; i += 4; continue; }
+            if (i + 5 < cch && src[i+1]==L'q' && src[i+2]==L'u' && src[i+3]==L'o' && src[i+4]==L't' && src[i+5]==L';') { if (o < cchOutMax) out[o++] = L'"'; i += 5; continue; }
+            if (i + 5 < cch && src[i+1]==L'a' && src[i+2]==L'p' && src[i+3]==L'o' && src[i+4]==L's' && src[i+5]==L';') { if (o < cchOutMax) out[o++] = L'\''; i += 5; continue; }
             if (i + 2 < cch && src[i+1]==L'#')
             {
                 int j = i + 2; unsigned v = 0;
@@ -37808,11 +36591,10 @@ static WCHAR* DocXmlHarvestText(const BYTE* pUtf8, size_t cb, size_t* pCch)
                     if (v >= 0x10000u)
                     {
                         v -= 0x10000u;
-                        out[o++] = (WCHAR)(0xD800 + (v >> 10));
-                        out[o++] = (WCHAR)(0xDC00 + (v & 0x3FFu));
+                        if (o + 1 < cchOutMax) { out[o++] = (WCHAR)(0xD800 + (v >> 10)); out[o++] = (WCHAR)(0xDC00 + (v & 0x3FFu)); }
                     }
                     else
-                        out[o++] = (WCHAR)v;
+                        if (o < cchOutMax) out[o++] = (WCHAR)v;
                     i = j;
                     continue;
                 }
@@ -37821,11 +36603,11 @@ static WCHAR* DocXmlHarvestText(const BYTE* pUtf8, size_t cb, size_t* pCch)
         if (c == L'\r') continue;
         if (c == L'\n' || c == L'\t')
         {
-            if (o > 0 && out[o - 1] != L' ' && out[o - 1] != L'\n')
+            if (o > 0 && o < cchOutMax && out[o - 1] != L' ' && out[o - 1] != L'\n')
                 out[o++] = L' ';
             continue;
         }
-        out[o++] = c;
+        if (o < cchOutMax) out[o++] = c;
     }
     delete[] src;
     while (o > 0 && (out[o - 1] == L' ' || out[o - 1] == L'\n' || out[o - 1] == L'\r'))

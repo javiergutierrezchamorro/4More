@@ -368,8 +368,8 @@
 // the About box shows: name, purpose, version. Synced with APP_VERSION
 // (4More.cpp) and the manifest at each release.
 1 VERSIONINFO
- FILEVERSION 15,6,0,0
- PRODUCTVERSION 15,6,0,0
+ FILEVERSION 16,0,0,0
+ PRODUCTVERSION 16,0,0,0
  FILEFLAGSMASK  0x3fL
  FILEFLAGS      0x0L
  FILEOS         0x40004L
@@ -380,11 +380,11 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription",  "4More - read-only file viewer: pages, encodings, hex."
-            VALUE "FileVersion", "15.06"
+            VALUE "FileVersion", "16.00"
             VALUE "InternalName",     "4More"
             VALUE "OriginalFilename", "4More.exe"
             VALUE "ProductName",      "4More"
-            VALUE "ProductVersion", "15.06"
+            VALUE "ProductVersion", "16.00"
         END
     END
     BLOCK "VarFileInfo"
@@ -571,8 +571,8 @@ BEGIN
             MENUITEM "S&wift",                          ID_SYN_SWIFT
         END
         MENUITEM SEPARATOR
-        MENUITEM "Font &+\tCtrl++",                     ID_VIEW_FONTPLUS
-        MENUITEM "Font &-\tCtrl+-",                      ID_VIEW_FONTMINUS
+        MENUITEM "Zoom &In\tCtrl++",                     ID_VIEW_FONTPLUS
+        MENUITEM "Zoom &Out\tCtrl+-",                    ID_VIEW_FONTMINUS
         MENUITEM SEPARATOR
         MENUITEM "Document &Text (vs XML)",              ID_VIEW_DOCXML
     END
@@ -608,6 +608,8 @@ BEGIN
     BEGIN
         MENUITEM "&Command Line...",                     ID_HELP_CMDLINE
         MENUITEM "&Shortcuts...",                        ID_HELP_SHORTCUTS
+        MENUITEM SEPARATOR
+        MENUITEM "Check for &New Version...",            ID_HELP_CHECKUPD
         MENUITEM SEPARATOR
         MENUITEM "&About 4More...",                      ID_ABOUT
     END
@@ -853,15 +855,18 @@ BEGIN
     COMBOBOX        IDC_PREF_HEXGROUP, 212, 85, 86, 100, CBS_DROPDOWNLIST | WS_TABSTOP
     LTEXT           "Syntax &highlighting:", IDC_STATIC, 10, 110, 80, 8
     COMBOBOX        IDC_PREF_SYNTAX, 90, 108, 208, 160, CBS_DROPDOWNLIST | WS_TABSTOP
+    LTEXT           "&Window scale (all windows):", IDC_STATIC, 10, 130, 110, 8
+    COMBOBOX        IDC_PREF_SCALE, 124, 128, 72, 120, CBS_DROPDOWNLIST | WS_TABSTOP
 END
 
-IDD_PREFPAGE_BEHAVIOR DIALOGEX 0, 0, 280, 168
+IDD_PREFPAGE_BEHAVIOR DIALOGEX 0, 0, 280, 182
 STYLE WS_CHILD | DS_CONTROL | DS_SETFONT
 FONT 8, "MS Shell Dlg 2", 400, 0, 0x1
 BEGIN
     AUTOCHECKBOX    "ESC e&xits 4More when idle", ID_VIEW_ESCEXIT, 10, 6, 200, 10
     AUTOCHECKBOX    "Always on &top", ID_VIEW_TOPMOST, 214, 6, 66, 10
     AUTOCHECKBOX    "&Disable IFilter (recommended; avoids Shell launch)", ID_OPTIONS_NOIFILTER, 10, 160, 260, 10
+    AUTOCHECKBOX    "Automatically &check for updates (every 7 days)", ID_PREF_UPDCHK, 10, 174, 260, 10
     AUTOCHECKBOX    "&Minimize to system tray", ID_PREF_MINTOTRAY, 10, 20, 200, 10
     AUTOCHECKBOX    "&Load session on start (tabs and positions)", ID_OPTIONS_LOADSESSION, 10, 34, 200, 10
     AUTOCHECKBOX    "Reopen &last file (single)", ID_PREF_REOPENLAST, 10, 48, 200, 10

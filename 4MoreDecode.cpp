@@ -211,6 +211,7 @@ const unsigned short* EncTableOf(unsigned cp)
 // "no default" mode. Linear over 256 — pattern length is small, called per character.
 bool EncEncodeChar(unsigned cp, unsigned short wch, unsigned char* pb)
 {
+    if (pb == nullptr) return false;
     const unsigned short* t = EncTableOf(cp);
     if (t == nullptr) return false;
     for (int k = 0; k < 256; k++)
@@ -227,13 +228,12 @@ static bool IsWs(unsigned char c) { return c == ' ' || c == '\t' || c == '\r' ||
 
 static bool IsB64Char(unsigned char c)      // standard alphabet (detection only)
 {
-    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
-        || c == '+' || c == '/';
+    // kDecB64 maps both alphabets; exclude the URL-only symbols.
+    return kDecB64[c] >= 0 && c != '-' && c != '_';
 }
 static bool IsB64UrlChar(unsigned char c)   // JWT / URL-safe alphabet (detection only)
 {
-    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
-        || c == '-' || c == '_';
+    return kDecB64[c] >= 0 && c != '+' && c != '/';
 }
 
 static bool StartsWith(const unsigned char* p, size_t n, const char* psz)
@@ -492,9 +492,19 @@ static int DetectPercent(const unsigned char* p, size_t n)
         if (k + 2 < cap && kDecHex[p[k + 1]] >= 0 && kDecHex[p[k + 2]] >= 0) { good++; q += 2; }
     }
     if (good < 2 || good * 2 < total) return DECFMT_NONE;
-    size_t ws = 0;                             // percent-encoded data has no raw blanks: prose that merely mentions "%20" does
-    for (size_t k = 0; k < cap; k++) ws += (p[k] == ' ' || p[k] == '\t' || p[k] == '\r' || p[k] == '\n');
-    return (ws * 16 > cap) ? DECFMT_NONE : DECFMT_PERCENT;
+    // percent-encoded data has almost no raw blanks; prose that merely mentions "%20" does.
+    // Cap blanks at 1/16 of the sample — stop as soon as the budget is exceeded.
+    const size_t wsMax = cap / 16;
+    size_t ws = 0;
+    for (size_t k = 0; k < cap; k++)
+    {
+        const unsigned char c = p[k];
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n')
+        {
+            if (++ws > wsMax) return DECFMT_NONE;
+        }
+    }
+    return DECFMT_PERCENT;
 }
 
 int DecDetect(const unsigned char* p, size_t n, int* pScore)
@@ -529,6 +539,7 @@ static bool DecB64(const unsigned char* p, size_t n, std::vector<unsigned char>&
     unsigned val = 0;
     int bits = 0;
     size_t eq = 0;
+    out.reserve(n - (n / 4));                           // ~3/4 of input for pure Base64
     for (size_t k = 0; k < n; k++)
     {
         const unsigned char c = p[k];
@@ -574,6 +585,7 @@ static bool DecQuotedPrintable(const unsigned char* p, size_t n, std::vector<uns
 static bool DecHex(const unsigned char* p, size_t n, std::vector<unsigned char>& out)
 {
     int hi = -1;
+    out.reserve(n / 2 + 1);
     for (size_t k = 0; k < n; k++)
     {
         const int v = kDecHex[p[k]];
@@ -590,6 +602,7 @@ static bool DecHex(const unsigned char* p, size_t n, std::vector<unsigned char>&
 
 static bool DecPercent(const unsigned char* p, size_t n, std::vector<unsigned char>& out)
 {
+    out.reserve(n);                             // percent expands at most 1:1 for non-escapes
     for (size_t k = 0; k < n; k++)
     {
         if (p[k] == '%' && k + 2 < n && kDecHex[p[k + 1]] >= 0 && kDecHex[p[k + 2]] >= 0)

@@ -1,6 +1,462 @@
 # 4More
 
-## 14.03a — audit 14.00–14.03
+## 16.00 — stable close-out (one global window scale + the 13.x→16.00 audit)
+
+This revision declares 16.00 stable. It carries the global window scale
+feature AND the close-out audit that swept the codebase from 13.x to 16.00
+for bugs, dead code, simplification opportunities and performance wins on
+x86 / x64 / ARM64.
+
+## 16.00 — final consistency pass (this delivery)
+
+Independent re-audit of the 13.x→16.00 close-out:
+
+- **Verified fixed:** MapWindowRect → MapWindowPoints; IniDocParse `]` strip +
+  line-walk (no more single-section undercount); IniDocStageSection always
+  copies (no stack-UAF); IniDocCommit re-emits clean headers (no NULs on disk);
+  ZipSnapThread handle assignment + cancel flag (no UAF on large ZIPs);
+  CsvHdrSyncFont inside ApplyEditorFont (no GDI UAF on CSV header);
+  ScaleDialog only on WM_INITDIALOG / TDN_CREATED (no per-message resize);
+  Preferences scale path matches keyboard (ApplyScaleAll + Stage4MoreNow);
+  Ctrl+wheel accumulates one step (not one rebuild per notch).
+- **Dead code / debug:** no OutputDebugString, no #if 0 application code,
+  no write-only globals found in the census; prior sweeps held.
+- **SIMD:** SSE2 (x86/x64) and NEON (ARM64) twins + ACLE CRC32 intact;
+  project files keep MaxSpeed + WholeProgramOptimization for all three
+  platforms; x86 has `/arch:SSE2`.
+- **Version identity:** APP_VERSION / 4More.rc FILEVERSION / manifest /
+  every module banner → **16.00**.
+
+No functional regressions introduced by this pass; only banner consistency
+and the confirmation above.
+
+## 16.00 — full-project re-audit (function-level pass)
+
+Independent sweep of the whole tree (not just the 16.00 scale work):
+
+**Bug fixed**
+- `FxFileTimeText` (File > Properties): called `FileTimeToSystemTime` on a
+  raw UTC `FILETIME`, so Created/Modified/Accessed showed wall-clock times
+  shifted by the local timezone offset. Now does `FileTimeToLocalFileTime`
+  first (same contract as `FmtDateW` used by the Lister/ZIP columns) and
+  guards a zero `FILETIME`.
+
+**Hardening**
+- Status bar, Statistics, Bookmarks list, column-guide flash, image status
+  and the Preferences scale combo now use `wnsprintfW` with the real buffer
+  capacity instead of unbounded `wsprintfW`.
+- `DbfLoadMemo` memo-sidecar path (`.fpt` / `.dbt`): capacity-checked append
+  of the extension (no silent truncation near `MAX_PATH`).
+
+**Dead code / variables**
+- Secondary modules (`4MoreDecode`, `4MoreZip`, `4MoreUpdate`): no uncalled
+  statics, no write-only globals. Main TU: prior censuses held; cancel flags
+  are `volatile LONG` + `Interlocked*`; SIMD twins and ACLE CRC32 untouched.
+
+**Performance**
+- No new hot-loop regressions. Architecture gates (SSE2 / NEON / ACLE) and
+  the MaxSpeed + WPO project settings for x86 / x64 / ARM64 are unchanged.
+
+## 16.00 — cleanup pass (dead weight / unify / hot-path inline)
+
+- **Source weight:** the multi-thousand-line version-history comment block at
+  the top of `4More.cpp` was collapsed to a short 16.00 summary (full history
+  remains in this README). ~3.4k comment lines removed from the translation unit.
+- **Unify:** ZIP extract member names use `ZipUtf8ToWide` (strict UTF-8 + ACP
+  fallback) instead of a one-off loose `MultiByteToWideChar(CP_UTF8)`.
+- **Decl noise:** exact-duplicate forward declarations removed
+  (`FormatU64Locale`, `TV_SyncState`, `FreeViewText`, `LvIconPrewarmStart`,
+  `TV_DispEnd`).
+- **Hot-path inline:** `LoadCancelled`, `ViewIsByte1to1`, `ViewIsEncoding(int)`,
+  `Crc32Of` marked `FORCEINLINE` (x86 / x64 / ARM64).
+- Prior close-out fixes (Properties local time, `wnsprintfW` capacities,
+  IniDoc / ZipSnap / CsvHdr) retained.
+
+## 16.00 — code cleanup pass
+
+- **Unify:** `ScaleFontPx` → `DlgFontDpi` cache (DPI queried once per process).
+- **Unify:** `StatusFontCreateScaled` shared by InitInstance and ApplyScaleAll.
+- **Unify:** `RdU16` / `RdU32` endian readers; EXIF and UTF-32 walks share one
+  implementation (`ExifGet*` / `U32At` are FORCEINLINE aliases).
+- **Census:** no uncalled functions or write-only globals in any TU.
+
+### The global window scale
+
+- **One factor, every window.** `INI Scale` (50..200%, steps of 10) replaces
+  Ctrl+/- as a font-size walk: those keys (and Ctrl+wheel, and View > Zoom
+  In/Out) now change the FACTOR, and the factor scales the main view font
+  (gutter, ruler, tab strip, Lister/CSV headers), the status bar font,
+  Preferences and its pages, About, Find, Find-in-Files, Compare, Bookmarks,
+  GoTo, Export, Freeze/Wrap/FindBytes prompts and every AppMsgBox (a
+  TDN_CREATED callback runs the same child walk on the TaskDialog). The base
+  font SIZE stays a separate preference; the two compose multiplicatively
+  through `ApplyEditorFont`. Image mode keeps its picture zoom on the same
+  keys.
+- **Persistence.** The factor rides inside `[4More]` like every other
+  preference: `Stage4MoreNow` on each change, `Scale=` written and read back
+  with the usual garbage-degrades-to-100 guard AND a snap-to-10.
+
+### 16.00 first-revision fixes (compile errors + dead code + perf)
+
+1. `MapWindowRect` was a forward declaration with NO body — unresolved
+   external at link time. Replaced with `MapWindowPoints` (standard
+   RECT-as-POINT[2] cast).
+2. The Ctrl+wheel handler called `ChangeWindowScale` ONCE PER NOTCH of the
+   accumulated scroll delta. Each call recreates the viewer font, recreates
+   the status bar font, AND writes the INI to disk — a 5-notch wheel spin
+   was 5 font rebuilds + 5 disk writes. Now ONE call with the accumulated
+   (clamped to ±3) step.
+3. Preferences' scale combo only called `ApplyEditorFont + UpdateStatusBar`,
+   missing the status bar font AND the INI restage. Now matches the
+   keyboard path: `ApplyScaleAll + Stage4MoreNow`.
+4. `ApplyScaleAll` did not update the CSV native header font. Now it does
+   (via the new `CsvHdrSyncFont` helper).
+5. `#ifndef WM_SHOWWINDOW` inside `FindDlgSubclassProc` was dead code.
+   Removed.
+6. `LoadSettings`' `Scale` read only clamped to 50..200; now snaps to the
+   nearest 10 inside the range.
+
+### 16.00 stabilization audit (this revision)
+
+**Bugs fixed:**
+- `SaveSettings` `[Session]` blob: the double-NUL terminator was placed
+  BEFORE the `LastFile=` write, so `IniDocCommit`'s sizing pass walked past
+  `LastFile=` into uninitialized stack memory and wrote garbage lines to the
+  INI on every normal exit. The terminator now goes AFTER every write.
+- `LvGetDispInfo` Lister path: missing pool-offset bounds check (the ZIP
+  path had one, the Lister path did not). All four `*Off` reads now check
+  `!= 0 && < g_listerPool.size()`.
+- `ZipExtractThreadProc` post-failure path: a deferred Pop (one-level back)
+  was escalated to `ZipTeardownAll` (all-levels back) when only a Pop was
+  pending. Now Pop-only calls `ZipExitToLister`; Free-or-both calls
+  `ZipTeardownAll`. Documented the benign `g_pZipJob` pointer race and the
+  ARM64 memory-ordering contract (`PostMessageW` is the barrier).
+
+**Dead code removed:**
+- `EnsureUnicodeIni` (79 lines + local static + 14 locals) had no callers —
+  the changelog said it was removed in 15.12 but the body survived.
+- `HistSaveSection`'s `maxCch` parameter was `UNREFERENCED_PARAMETER`'d;
+  kept (with a documenting comment) for symmetry with `HistLoadSection`.
+
+**Simplification & unification:**
+- `BuildPFromList`: the `SHFileOperationW` double-NUL `pFrom` builder was
+  spelled out three times. One helper now serves all three.
+- `CsvHdrSyncFont`: the 14-line CSV native header re-font block was
+  duplicated in `ApplyScaleAll` and `ChangeEditorFont` and had already
+  drifted once. One helper now serves both.
+- `ExtPackAscii` + packed-int switch: `CsvExtKindOne` and
+  `ListerExtLooksImage` each had a chain of `lstrcmpiW` calls on ASCII-only
+  extensions. Both now use the same packer + switch pattern as
+  `IFilterExtNativeSkip`.
+
+**Performance (x86 / x64 / ARM64):**
+- `BuildPFromList` uses `srcs[i].size()` (already known) instead of
+  `lstrlenW` after `lstrcpynW` — the old triple was O(n²) on multi-select
+  file ops (a 512-file paste did ~512 redundant wcslen walks).
+- `DlgFontDpi` cached in a magic-static; DPI never changes during a process.
+- `DlgScaleFont` caches the scaled font keyed by `g_uScale`; the old code
+  called `CreateFontW` on every `ScaleDialog` and NEVER `DeleteObject`'d
+  the result — a long session leaked one GDI handle per dialog / AppMsgBox.
+- `ListerExtLooksImage`: 11-deep `lstrcmpiW` chain → packed switch. Called
+  per Lister row tooltip pop.
+- `CsvExtKindOne`: 6-deep `lstrcmpiW` chain → packed switch. Called on every
+  load and from the status bar / title path.
+
+### 16.00 stabilization re-audit (second sweep, this revision)
+
+A fresh re-audit of the file after the first stabilization round found one
+regression introduced by the previous fixes, one pre-existing HIGH bug
+missed by the first audit, one MEDIUM stack overrun, and several LOW items.
+
+**Bugs fixed:**
+- `pCallback` → `pfCallback`: the `AppMsgBox` code wrote `cfg.pCallback`,
+  but the SDK member of `TASKDIALOGCONFIG` is `pfCallback`
+  (`PFTASKDIALOGCALLBACK`). The typo failed to compile (C2039). Fixed.
+- `CsvExtKindOne` `.jso` false-positive (**regression** from the first
+  round's packed-switch refactor): the `n==3` branch had
+  `case 0x6a736f: return 5;` commented "json 3 of 4 chars" — `0x6a736f` is
+  `"jso"`, a different 3-char extension the original `lstrcmpiW` code never
+  matched. A file `data.jso` would have been mis-routed to the JSON/CSV
+  view. The case is gone; `.json` is handled only by the `n==4` branch.
+- `ZipSnapThreadProc` use-after-free (pre-existing, missed by first audit):
+  `g_hZipSnapThread` was NEVER assigned — the `_beginthreadex` handle was
+  `CloseHandle`'d immediately, so `ZipFree`'s join was DEAD CODE. The snap
+  worker kept reading `g_pZip` (`ZipEntryStat` walks the central directory)
+  after the UI had closed the archive — a UAF on >2000-entry archives closed
+  within ~150 ms. Fixed: the launch site stores the handle; `ZipFree`
+  signals a new `g_bZipSnapCancel` flag and joins for real; the worker
+  checks the flag inside its loop and exits without posting when cancelled
+  (`ZipFree` owns the cleanup).
+- `SaveSettings` `[Session]` blob stack overrun: the buffer was sized
+  `(SESSION_MAX * (MAX_PATH + 32)) + 128 = 4800` WCHARs, but the worst case
+  (16 tabs × 259-char paths × 10-digit line numbers + `Active=` +
+  `LastFile=` + NUL) is 4824 WCHARs — 48 bytes over. Bumped to
+  `(SESSION_MAX * (MAX_PATH + 40)) + 256 = 5184` WCHARs (360 margin).
+
+**Stale comments corrected:**
+- `g_hZipSnapThread` declaration comment claimed "kept so ZipFree can join
+  it" but the join was dead; the comment is now accurate (and the join
+  works).
+- `ZipFree` snap-worker join comment claimed "the same bounded-join
+  contract as the extract worker" but it wasn't; now it is.
+- `ZipSnapThreadProc` contract comment downplayed the UAF; now documents
+  the cancel-check contract.
+- `CsvExtKindOne` `.jso` case comment was wrong ("3 of 4 chars"); the case
+  is gone.
+
+**Atomicity:**
+- `MfReady`: the `s_bMfTried` flag was a plain `bool` — two threads racing
+  on the first call could both load the DLLs and both call `MFStartup`.
+  Now uses an `InterlockedCompareExchange` spin (same pattern as
+  `IFilterEnsureApi`). The leak was harmless (`MFShutdown` is never called)
+  but the race is now closed.
+- `DlgScaleFont`: documented the UI-thread-only invariant (the static cache
+  is plain non-atomic; a future `AppMsgBox` call from a worker would need a
+  guard).
+
+### 16.00 crash fix + third sweep (this revision)
+
+The user reported a crash on Ctrl+wheel and on changing the scale in
+Preferences. A deep audit found one CRITICAL crash, two CRITICAL correctness
+bugs (masked by the crash), and two HIGH GDI UAFs.
+
+**CRASH (the user's bug):**
+- `IniDocStageSection` took ownership of its `pSec` parameter, but
+  `Stage4MoreNow` and `SaveSettings` passed **stack buffers**.
+  `IniDocCommit` then `free()`'d the stack pointer — UB, crash on every
+  Ctrl+wheel / Preferences scale change (and on exit, masked by process
+  teardown). Fixed: `IniDocStageSection` now ALWAYS copies
+  (`malloc` + `memcpy`); the caller retains ownership. `HistSaveSection`
+  and `SaveFilePosition` (which passed heap pointers under the old
+  "takes ownership" contract) now free their own buffers after staging.
+
+**CORRECTNESS (masked by the crash):**
+- `IniDocParse` left the `]` in the section name, so `IniDocIndex` and
+  `IniDocIsStaged` never matched any section. **Every INI read returned
+  empty** (no settings persisted across restarts — window position, font,
+  scale, theme, recents, session, histories all defaults). Every INI
+  commit wrote **duplicate sections** (the verbatim pass never skipped
+  staged ones), growing the file until the 8 MB cap tripped. Fixed:
+  NUL-terminate at the `]` in `IniDocParse` so `pszHdr+1` yields the bare
+  name (`"4More\0"`), not `"4More]\0"`.
+
+**GDI UAF (lying in wait):**
+- `PrefViewProc` (font-size combo) and `ApplyLoadResult` (position
+  restore) called `ApplyEditorFont` directly, WITHOUT `CsvHdrSyncFont`.
+  `g_hCsvHdr` was left on the DELETED `hOld` font — a GDI use-after-free
+  when the header next painted (visible when changing font size while
+  viewing a CSV file). Fixed: `CsvHdrSyncFont` is now called INSIDE
+  `ApplyEditorFont`, so every caller gets it automatically. The redundant
+  calls in `ApplyScaleAll` and `ChangeEditorFont` are removed.
+
+**OOM hardening:**
+- `IniDocStageSection`: on `malloc` failure for the copy, the old code
+  freed the previous copy first, then left `s->pSec = nullptr` — which
+  the commit loop interpreted as "remove this section". Now the new copy
+  is `malloc`'d first; only on success is the old freed. On OOM, the
+  previous data is kept (stale data > silent removal).
+
+### 16.00 fourth sweep (this revision)
+
+Compile error C3892 + two CRITICAL IniDoc bugs unmasked by the round-3 `]`
+fix. Both blocked settings persistence.
+
+**Compile error:**
+- C3892: `IniDocParse` declared `const WCHAR* pClose` then wrote through it
+  (`*pClose = L'\0'` to strip the `]`). Fixed: `WCHAR* pClose`.
+
+**CRITICAL — IniDocParse Pass 1 undercounted sections:**
+- Pass 1 walked the doc via `lstrlenW(q)+1`, which advances to the next
+  NUL. But INI files on disk use `\r\n` / `\n` line terminators, not NULs.
+  `lstrlenW` returned the length of the ENTIRE remaining buffer, `q`
+  jumped past `qEnd`, the loop ran exactly once, `cMax = 1`. Pass 2 then
+  only carved the FIRST section — most settings never loaded on restart.
+  Fixed: walk via line terminators (NUL/LF/CR) like Pass 2 does.
+
+**CRITICAL — IniDocCommit verbatim pass wrote NUL bytes to disk:**
+- `IniDocParse` normalises `]` and line terminators to NUL in place. The
+  verbatim pass `memmove`'d those NULs to disk, so the on-disk section
+  header became `[Name\0\0...` — on reload `IniDocParse` saw no `]` and
+  dropped the section. `[Positions]` (and any other non-staged section)
+  was silently lost on every exit. Fixed: the verbatim pass now re-emits
+  the header cleanly (`[name]\n`) and walks the body line-by-line,
+  converting NULs to `\n` (mirroring the staged pass). The sizing pass is
+  updated to match.
+
+**Simplification:**
+- `IniDocIndex`: the `]` scan + length + `lstrcmpiW` triplet is now a
+  single `lstrcmpiW` (`pszHdr+1` is already the bare name since the
+  round-3 fix).
+
+### 16.00 fifth sweep (this revision)
+
+Three user-reported issues: half-hang on Help > About, scale only
+affecting the edit/lister (not title bar / menus), and the Ctrl+ / Ctrl-
+menu items still labelled "Font +/" (implying font, not scale).
+
+**CRASH — `ScaleDialog` called on EVERY message (9 dialogs):**
+- `About`, `CompareDlgProc`, `ExportDlgProc`, `FreezeColsProc`,
+  `TextPromptProc`, `BookmarksProc`, `GoToProc`, `FindBytesProc`,
+  `WrapWidthProc`: `ScaleDialog(hDlg)` was OUTSIDE the `switch`,
+  executing on every `WM_PAINT` / `WM_MOUSEMOVE` / `WM_TIMER` /
+  `WM_NCHITTEST`. Each call re-scaled the dialog (`SetWindowPos` +
+  `WM_SETFONT` on every child) hundreds of times per second — the
+  "half-hang" on Help > About and every other scaled dialog. Fixed:
+  moved `ScaleDialog` inside `WM_INITDIALOG` (runs once) in all 9
+  affected procs.
+
+**SCALE — title bar / menu bar / borders now follow the factor:**
+- `ApplyScaleAll` now scales the MENU font (`lfMenuFont`) in addition
+  to the status bar font, sends `WM_SETFONT` to `hWndMain` so the menu
+  bar picks it up, and forces `SWP_FRAMECHANGED` + `DrawMenuBar` +
+  `InvalidateRect(TRUE)` so the non-client area (title bar, menu bar,
+  borders) recalcs and repaints with the new metrics. Previously only
+  the edit control, status bar, Lister/CSV and dialogs scaled — the
+  title bar and menu bar stayed at the system size.
+
+**MENU LABELS — "Font +/" → "Zoom In/Out":**
+- The View menu items `ID_VIEW_FONTPLUS` / `ID_VIEW_FONTMINUS` were
+  labelled `"Font +\tCtrl++"` and `"Font -\tCtrl+-"`, implying they
+  change the font size. They actually change the window scale (since
+  16.00). Renamed to `"Zoom In\tCtrl++"` / `"Zoom Out\tCtrl+-"` in
+  `4More.rc` to match what they do. The font size is changed only from
+  Preferences > View or the View menu's font-size items.
+
+### 16.00 sixth sweep — full scaling (this revision)
+
+The previous `ApplyScaleAll` only changed **fonts** (`WM_SETFONT`) — it did
+NOT change the **height** of the menu bar or the status bar, so the bars
+stayed at the system size and the scaled font was clipped. The menu bar in
+particular cannot be scaled via `WM_SETFONT` (the system draws it with the
+system menu font — `WM_SETFONT` on `hWndMain` is a no-op for the bar).
+
+**MENU BAR — owner-draw (the only per-app way):**
+- `MenuMakeOwnerDraw` converts each top-level item to `MFT_OWNERDRAW` at
+  `WM_CREATE`. The item's text is heap-allocated and stored in
+  `dwItemData`.
+- `WM_MEASUREITEM` measures each item with `g_hfMenuScaled` (the scaled
+  `lfMenuFont`) and sets `itemHeight = font height + ScalePx(8)`. The
+  system uses the max `itemHeight` as the bar height, so the bar **grows**
+  with the factor.
+- `WM_DRAWITEM` draws each item with `g_hfMenuScaled`. The system handles
+  hit-testing, keyboard nav and popup menus — only the bar items'
+  appearance is ours.
+- `ScaleCreateMenuFonts` recreates `g_hfMenuScaled` on each scale change;
+  `DrawMenuBar` + `SWP_FRAMECHANGED` trigger `WM_MEASUREITEM` so the bar
+  re-measures.
+
+**STATUS BAR — `SB_SETMINHEIGHT`:**
+- After `WM_SETFONT` with the scaled `lfStatusFont`, `ApplyScaleAll` now
+  measures the font (`GetTextMetrics`), calls `SB_SETMINHEIGHT` with
+  `tmHeight + ScalePx(6)`, and sends `WM_SIZE` so the bar picks up the
+  new min height. The bar **grows** to fit the scaled font.
+
+**TITLE BAR — DWM limitation (documented):**
+- On Windows Vista+ with DWM (always on since Win 8), the title bar is
+  drawn by the DWM. There is **no per-app API** to set its height or
+  font. This is a Windows limitation, not a bug. The title bar text
+  follows the system caption font. (Apps that need a custom title bar
+  must go borderless and draw everything themselves — a major rewrite
+  not appropriate for a stable close-out.)
+
+**APPMSGBOX POSITION — work-area clamp:**
+- `ScaleDialog` kept the center of the dialog fixed when growing, which
+  could push the top off-screen (AppMsgBox appeared "too high"). Now
+  clamps `x`/`y` to the monitor's work area (`MonitorFromRect` +
+  `GetMonitorInfo` + `rcWork`).
+
+**Cleanup:**
+- Removed the dead `WM_SETFONT` on `hWndMain` (didn't affect the menu bar).
+- Removed the duplicate `s_hfMenu` static (replaced by `g_hfMenuScaled`).
+
+### 16.00 seventh sweep — compile errors + dead code (this revision)
+
+**Compile errors (C2039 + C3078):**
+- `MenuMakeOwnerDraw` used `mii.cchTypeData` (3 sites) — the `MENUITEMINFOW`
+  member is `cch`, not `cchTypeData`. The first call (length query) was
+  also wrong: it set `cch=0` but left `dwTypeData` pointing at garbage, so
+  `GetMenuItemInfoW` wrote to a random address. Fixed: use `mii.cch`, set
+  `dwTypeData=nullptr` for the length query, then allocate
+  `new WCHAR[cch+1]` and pass `dwTypeData`+`cch` for the text fetch.
+- Also fixed the `WCHARii.cchTypeData]` typo (missing `[`) that was a
+  C3078 (`new[]` without a size).
+
+**Dead code:**
+- `WM_DRAWITEM` had an `if`/`else` with two **identical** branches (both
+  filled `COLOR_MENUBAR` + `COLOR_MENUTEXT`), then immediately overwrote
+  `clrText` for the selected case. Collapsed to one `FillRect` + a
+  conditional `clrText`. Removed the dead `fmt` local (inlined into
+  `DrawTextW`).
+
+### 16.00 eighth sweep — menu bar owner-draw REMOVED (this revision)
+
+The owner-draw menu bar (added in the sixth sweep) produced a non-native,
+ugly appearance: stray tick marks above the bar, uneven spacing, and
+inconsistent accelerator underlines. Owner-draw is the only per-app way
+to scale the menu bar, but it fights the system's menu rendering and
+looks wrong. **Removed entirely:**
+- `MenuMakeOwnerDraw`, `MenuFreeOwnerDraw`, `ScaleCreateMenuFonts`: deleted.
+- `g_hfMenuScaled`, `g_hfCaptionScaled`, `g_pszMenuOD`, `g_cMenuOD`: deleted.
+- `WM_MEASUREITEM` / `WM_DRAWITEM` handlers: deleted.
+- `WM_CREATE` no longer converts items to `MFT_OWNERDRAW`.
+
+The menu bar and title bar now use the **system fonts** (`lfMenuFont` /
+`lfCaptionFont`) — same as Notepad, Wordpad and every native Windows app.
+The zoom still scales: the edit control, the status bar (font + height
+via `SB_SETMINHEIGHT`), the Lister/CSV, and every dialog (`ScaleDialog`).
+This is the correct, stable, native-looking behavior.
+
+### Version identity
+
+`APP_VERSION`, the embedded manifest and `4More.rc` all report `16.00`.
+
+## 15.12 — speed: startup, exit, load, Lister/ZIP, scroll
+
+- **INI in ONE disk read / ONE write** (IniDoc): LoadSettings paid 8 profile passes before the first window; exit paid 8 read-modify-write cycles (up to ~1 s on HDD+AV). Unknown sections and hand edits survive verbatim; the write is tmp+rename. `LastFile` lives inside `[Session]` now.
+- **Updater audit**: probe = last 4 KB (16x less traffic; ONE exact refetch if a CD does not fit), UA = constant "4More" (no version/arch/OS), atomic `.tmp`→`.new` staging with FlushFileBuffers, PE re-validated from disk at swap time, winhttp delayloaded, auto check starts past the first paint, swap applied says so in the status bar.
+- **Startup ladder**: no `GetFileAttributesW` probe on the UI thread (dead UNC/USB froze the visible window); the worker reports its own failure.
+- **ZIP member open**: decode + CRLF + line index + tab scan now run on the extract worker; the UI delivery is O(1). Was: hundreds of ms with an hourglass cursor.
+- **ZIP list**: the 20k-row snapshot is built on a worker and adopted by message; tiny archives build inline. `ZipFree` joins the worker (200 ms bound).
+- **DecDetect** (decode hint) moved to the load worker — it walked the whole page on the UI between load-done and the first pixel.
+- **Scroll feel**: wrap mode blits like no-wrap (visual-row delta); the gutter blits its settled labels (was a full repaint per tick); the ruler repaints only on horizontal movement; double-buffer bitmaps grow in 64-px blocks (was: recreated every resize tick, ~180 MB/s churn); image pan is ScrollWindowEx + exposed strips (was a full-client StretchBlt per mousemove).
+
+## 15.11 — check for new version / self-update from GitHub
+
+- **NEW:** `Help > Check for New Version...` — one ranged GET fetches the last 64 KB of the repo's `4More.zip`, parses the ZIP central directory there, and compares the declared CRC32 + size of this architecture's EXE member against the running EXE's own CRC32 + size. Better than a size-only compare; cheaper than a PE-header compare.
+- **NEW:** on "yes", the repo ZIP is downloaded and the new EXE is extracted with 4More's **own** engine (the 15.10-audited decompressor), then validated: MZ + PE machine matching the running build — read back from the staged file.
+- **NEW:** `Preferences > Behavior > Automatically check for updates` — opt-in (OFF), once every 7 days at startup; it never downloads, never prompts; it only reports in the status bar. `UpdateCheck` / `UpdateLast` in the INI.
+- **NEW:** staging — the download lands in `4More.exe.new` and is applied on the next start (rename dance `.old`, restore on failure). No file is replaced while running; no scripts; no elevation.
+- Privacy: the check is one GET to `raw.githubusercontent.com` with a `4More/<version>` User-Agent; GitHub's logs see the IP. Off unless the user opts in (manual checks are user-initiated by definition).
+- `APP_VERSION` (4More.cpp) is the single version constant now; the UA derives from it.
+- Verified by simulation (CD walk vs a real ZIP: position/size/count + member CRC32/size all exact; swap in its three paths) and by syntax compilation with `-Wall -Wextra` (clean) under a Win32 shim; the MSVC build remains the final gate.
+
+## 15.10 — content pipeline audit (decompression / encodings / views / text harvest)
+
+- **AUDIT, no fixes needed:** the whole content pipeline was re-read end to end; every path already carries its bounds and race fixes from the 12.x–15.08 close-outs (gzip-bomb cap, numeric entities bounded before the multiply, 256-barren-GetText spin stop, CSV row/col caps, mid-cell quotes).
+- **VERIFIED by code, not by eye:** the hex geometry — `HexByteOfCol`'s walk against the `HexColOfByte` formula — equal for every byte and both group sizes (a suspected discrepancy turned out to be mental arithmetic; the machine says equal).
+- **Dead code:** 0 write-only candidates across the three modules; every static function in `4MoreZip.cpp` / `4MoreDecode.cpp` is called; no debug leftovers.
+- **Perf:** unchanged by design — no new loops, no per-pixel/per-row path touched; SIMD twins and ACLE CRC32 intact.
+
+## 15.09 — high-level UI pass (title bar / keyboard / focus / Lister)
+
+- **FIX:** Title bar — the four hand-rolled `SetWindowTextW` twins (ZIP refresh, ZIP member extract, Lister refresh) converged on the one composer `UpdateTitleForDoc`. The extract twin dropped the `(n / m files)` ordinal, so the same ZIP member showed its position or not depending on the entry path.
+- **FIX:** Type-ahead — `Help > Shortcuts` promised it since 13.19; nothing ever answered `LVN_ODFINDITEM` on the owner-data lists, so the key was dead. One handler now covers Lister and ZIP (case-blind prefix, forward scan).
+- **FIX:** ESC with the focus on the Lister/ZIP list closed the program while a search/export/hash/FIF/compare was in flight (the `LVN_KEYDOWN` copy had drifted). It now forwards to the frame's single chain.
+- **FIX:** `WM_SETFOCUS` used to force focus into the hidden viewer while the ListView was the visible view — letters then landed nowhere. The frame now hands focus to whichever child is visible.
+- **DEAD CODE:** the 9.00 Lister letter block in `TextViewProc`'s `WM_CHAR` (unreachable since 11.07; the keys live in `LVN_KEYDOWN`) is gone.
+- **Perf:** no new hot loop in the UI layer; SIMD twins and CRC32 ACLE untouched.
+
+## 15.08 — stable close-out, second pass
+
+- **FIX (hardening):** `DocXmlHarvestText` — the named-entity branches, the numeric surrogate pair, the plain BMP entity and the `\n`/`\t`→blank collapse wrote through `out[o++]` with no bound (15.07 guarded only tabs/CRLF/chars). Every write in the function is capped now; pathological markup cannot walk past `out[]`.
+- **FIX (hardening):** `XlsxSheetText` — the ASCII number/error copy loop is capped by the sheet text cap.
+- **SIMP:** ONE spelling of the Lister/ZIP date+time cell — `FmtDateW` replaces the four hand-maintained copies (scan worker, ZIP snapshot fill, both display fallbacks).
+- **Dead-code census re-run** (write-only sweep over the three .cpp): clean.
+- **Perf re-audit:** every measured path keeps its SSE2 (x86/x64) / NEON (ARM64) twin; CRC32 keeps ACLE on ARM64. No new hot loop found.
+- Strict-compile check: `4MoreDecode.cpp` passes `g++ -Wall -Wextra -Wshadow -Wlogical-op -Wduplicated-cond -Wnull-dereference -Wduplicated-branches` with zero diagnostics.
+- Version identity: APP_VERSION / rc / manifest → **15.08**.
+
+## 15.07 — stable close-out
 
 - **FIX:** `g_bDocText` only preference (toggle to XML no longer disables harvest on next doc).
 - **PERF:** IFilter runs *before* the binary page read (PDF/DOC/MSG skip multi-MB load when a filter works).

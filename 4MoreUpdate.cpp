@@ -17,11 +17,12 @@
 //     CD of this repo's ZIP is ~100 bytes; 4 KB fits it with 40x headroom.
 //   - If the probe misses (206 with a CD larger than the window — a foreign
 //     repack), ONE exact second request is issued for cdSize+22+4096 bytes —
-//     still the size of the CD, not a fixed 64 KB. Two requests, total, max.
-//   - If the server ignores Range (200 with a small ZIP), the body already in
-//     hand is parsed — no third request. A 200 on a large ZIP is capped at
-//     4 MB and the check honestly answers "could not read" rather than
-//     downloading more.
+//     still the size of the CD, not a fixed 64 KB.
+//   - raw.githubusercontent.com may refuse Range (HTTP 501): the probe then
+//     falls back to one plain GET capped at 4 MB (this repo's ZIP is ~1 MB),
+//     whose body already holds the CD. A server that ignores Range (200) is
+//     parsed the same way. A 200 on a large ZIP is capped at 4 MB and the
+//     check honestly answers "could not read" rather than downloading more.
 //   - The User-Agent is the constant "4More": no version, no architecture,
 //     no Windows release — less fingerprinting than a browser's empty tab.
 //     TLS 1.2+ via the default settings; certificate validation is never
@@ -61,11 +62,10 @@
 #include <winhttp.h>
 
 #pragma comment(lib, "winhttp.lib")
-// The binary's only network dependency. Delayloaded: a start without a check
-// (the default) never maps it; the first check pays a one-time DLL load.
-// delayimp.lib and the /delayload switch live in the .vcxproj (DelayLoadDLLs
-// per configuration); a linker directive from #pragma is rejected by the
-// modern MSVC linker (LNK4229) — this pragma only produced the warning.
+// The binary's only network dependency. This pragma supplies the import
+// library (it is not in the .vcxproj's AdditionalDependencies); the DLL is
+// delayloaded via DelayLoadDLLs + delayimp.lib there, so a start without a
+// check (the default) never maps it and the first check pays a one-time load.
 
 // mz_crc32 is already linked (4MoreZip). Declared here so this translation
 // unit does not pull the whole miniz surface.
@@ -175,11 +175,10 @@ struct UpdSession
 };
 
 static DWORD UpdFetch(HINTERNET hSess, const WCHAR* pszRange, DWORD dwMaxBytes,
-                      BYTE** ppBody, DWORD* pcbBody, unsigned long long* pqTotal)
+                      BYTE** ppBody, DWORD* pcbBody)
 {
     *ppBody = nullptr;
     *pcbBody = 0;
-    if (pqTotal != nullptr) *pqTotal = 0;
     if (hSess == nullptr) return 0;
     DWORD dwStatus = 0;
     HINTERNET hConnect = nullptr, hRequest = nullptr;
@@ -204,25 +203,6 @@ static DWORD UpdFetch(HINTERNET hSess, const WCHAR* pszRange, DWORD dwMaxBytes,
                                  nullptr, &dwStatus, &dwLen, nullptr) ||
             (dwStatus != 200 && dwStatus != 206))
             goto fail;                          // 404 / 5xx: one number, no body read
-    }
-
-    if (pqTotal != nullptr && dwStatus == 206)
-    {
-        // "Content-Range: bytes 1234-5678/99999" — the total after the slash.
-        // A missing/malformed header leaves 0; the caller treats the answer
-        // as a plain suffix, which is always a safe reading. The length is in
-        // BYTES including the terminator (per WinHttpQueryHeaders docs).
-        WCHAR szCR[80];
-        DWORD dwCR = sizeof(szCR);             // bytes, in and out
-        if (WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_CONTENT_RANGE, nullptr, szCR, &dwCR, nullptr) &&
-            dwCR >= sizeof(WCHAR))
-        {
-            const DWORD cch = (dwCR / sizeof(WCHAR)) - 1;   // the terminator the API wrote
-            szCR[(cch < _countof(szCR)) ? cch : (_countof(szCR) - 1)] = L'\0';
-            const WCHAR* pSlash = wcsrchr(szCR, L'/');
-            if (pSlash != nullptr)
-                *pqTotal = (unsigned long long)_wtoi(pSlash + 1);
-        }
     }
 
     {
@@ -425,7 +405,7 @@ static bool UpdDownloadAndStage(WCHAR* pszMsg, int cchMsg)
     BYTE* pZip = nullptr;
     DWORD cbZip = 0;
     if (sess.h == nullptr ||
-        UpdFetch(sess.h, nullptr, kUpdDownloadCap, &pZip, &cbZip, nullptr) == 0 ||
+        UpdFetch(sess.h, nullptr, kUpdDownloadCap, &pZip, &cbZip) == 0 ||
         pZip == nullptr)
         return false;                          // the message above stands
 
@@ -530,7 +510,6 @@ static DWORD WINAPI UpdThreadProc(LPVOID pv)
 
     BYTE* pTail = nullptr;
     DWORD cbTail = 0;
-    unsigned long long qwTotal = 0;
     DWORD dwSt = 0;
 
     // 16.00 FIX: raw.githubusercontent.com (Fastly) returns HTTP 501 for
@@ -541,11 +520,11 @@ static DWORD WINAPI UpdThreadProc(LPVOID pv)
     // (the repo ZIP is ~1 MB — well under the 4 MB cap).
     if (sess.h != nullptr)
     {
-        dwSt = UpdFetch(sess.h, L"Range: bytes=-4096", kUpdFullBodyCap, &pTail, &cbTail, &qwTotal);
+        dwSt = UpdFetch(sess.h, L"Range: bytes=-4096", kUpdFullBodyCap, &pTail, &cbTail);
         if (dwSt == 0 || pTail == nullptr)
         {
             if (pTail) { free(pTail); pTail = nullptr; cbTail = 0; }
-            dwSt = UpdFetch(sess.h, nullptr, kUpdFullBodyCap, &pTail, &cbTail, &qwTotal);
+            dwSt = UpdFetch(sess.h, nullptr, kUpdFullBodyCap, &pTail, &cbTail);
         }
     }
 
@@ -576,7 +555,7 @@ static DWORD WINAPI UpdThreadProc(LPVOID pv)
             pTail = nullptr;
             cbTail = 0;
             const DWORD dwSt2 = UpdFetch(sess.h, szRange, kUpdFullBodyCap,
-                                         &pTail, &cbTail, &qwTotal);
+                                         &pTail, &cbTail);
             if ((dwSt2 == 206 || dwSt2 == 200) && pTail != nullptr)
                 pCd = UpdFindCentral(pTail, cbTail, &cdSize, &cdCount);
             // If the second Range also 501s, fall back to full GET once more.
@@ -584,7 +563,7 @@ static DWORD WINAPI UpdThreadProc(LPVOID pv)
             {
                 if (pTail) { free(pTail); pTail = nullptr; cbTail = 0; }
                 const DWORD dwSt3 = UpdFetch(sess.h, nullptr, kUpdFullBodyCap,
-                                             &pTail, &cbTail, &qwTotal);
+                                             &pTail, &cbTail);
                 if (dwSt3 != 0 && pTail != nullptr)
                     pCd = UpdFindCentral(pTail, cbTail, &cdSize, &cdCount);
             }
@@ -709,15 +688,15 @@ long UpdGetLastCheck(void)
 // D1: promote a staged .new. Called BEFORE any window exists. The staged file
 // is re-validated from disk (PE machine) — the file could have sat on disk for
 // days since it was written; a corrupted .new is dropped, not applied.
-bool UpdApplyStaged(void)
+void UpdApplyStaged(void)
 {
-    if (!UpdInitPaths()) return false;
+    if (!UpdInitPaths()) return;
     if (GetFileAttributesW(s_upd.szNew) == INVALID_FILE_ATTRIBUTES)
-        return false;                          // nothing staged — the normal case
+        return;                                // nothing staged — the normal case
     if (!UpdPeMachineOk(s_upd.szNew))
     {
         DeleteFileW(s_upd.szNew);              // corrupt while parked: drop it
-        return false;
+        return;
     }
 
     DeleteFileW(s_upd.szOld);                  // retire the previous update's leftover
@@ -727,14 +706,13 @@ bool UpdApplyStaged(void)
     // holding the fresh file), the original goes back and this start keeps
     // the old version.
     if (!MoveFileExW(s_upd.szExe, s_upd.szOld, 0))
-        return false;
+        return;
     if (!MoveFileExW(s_upd.szNew, s_upd.szExe, 0))
     {
         MoveFileExW(s_upd.szOld, s_upd.szExe, 0);               // restore
-        return false;
+        return;
     }
     s_upd.bSwapped = true;
-    return true;
 }
 
 bool UpdSwappedThisStart(void)

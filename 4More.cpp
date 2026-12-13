@@ -297,40 +297,26 @@ static HFONT StatusFontCreateScaled(void)
 
 // MS Shell Dlg 2 at the factor: 9pt is the .rc authoring size; the height
 // follows the screen DPI like every dialog font.
-// 16.00 fix: cache the scaled font in a static keyed by g_uScale. The old
-// code called CreateFontW on every ScaleDialog invocation and never
-// DeleteObject'd the result — a long session leaked one GDI handle per
-// dialog/AppMsgBox (hundreds of handles per session). The cached font is
-// recreated only when the scale factor changes; the previous handle is
-// freed at that point. The OS reclaims the final handle at process exit.
-// 16.00 invariant: the static cache is plain (non-atomic) — DlgScaleFont
-// is ONLY called from ScaleDialog, which is ONLY called from WM_INITDIALOG
-// and TDN_CREATED handlers on the UI thread. AppMsgBox (the only other
-// entry) is also UI-thread-only. A future AppMsgBox call from a worker
-// thread would need an InterlockedCompareExchangePointer guard here.
+// One font per scale step (50..200 in steps of 10 = 16 slots), created on first
+// use and NEVER deleted: a dialog still open when the factor changes (the
+// Preferences window changes it) keeps a valid font, and the process holds at
+// most 16 handles however often the factor moves. UI-thread only (ScaleDialog
+// runs from WM_INITDIALOG / TDN_CREATED); a worker caller would need a guard.
 static HFONT DlgScaleFont(void)
 {
-    static HFONT s_hf = nullptr;
-    static UINT  s_uScaleCached = 0;
-    if (s_hf != nullptr && s_uScaleCached == g_uScale)
+    static HFONT s_hf[16];
+    int iSlot = ((int)g_uScale - 50) / 10;
+    if (iSlot < 0) iSlot = 0;
+    if (iSlot > 15) iSlot = 15;
+    if (s_hf[iSlot] == nullptr)
     {
-        return s_hf;                          // cache hit
+        s_hf[iSlot] = CreateFontW(-MulDiv(ScalePx(9), DlgFontDpi(), 72), 0, 0, 0, FW_NORMAL,
+            FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0x02, L"MS Shell Dlg 2");   // FF_SWISS (2); not in the Vista-level shim
+        if (s_hf[iSlot] == nullptr)
+            return (HFONT)GetStockObject(DEFAULT_GUI_FONT);   // never null for the WM_SETFONT below
     }
-    if (s_hf != nullptr)
-    {
-        DeleteObject(s_hf);                   // scale changed: free the previous
-        s_hf = nullptr;
-    }
-    HFONT hf = CreateFontW(-MulDiv(ScalePx(9), DlgFontDpi(), 72), 0, 0, 0, FW_NORMAL,
-        FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-        CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, 0x02, L"MS Shell Dlg 2");   // FF_SWISS (2); not in the Vista-level shim
-    if (hf == nullptr)
-    {
-        return (HFONT)GetStockObject(DEFAULT_GUI_FONT);   // never null for the WM_SETFONT below
-    }
-    s_hf = hf;
-    s_uScaleCached = g_uScale;
-    return hf;
+    return s_hf[iSlot];
 }
 
 static void ScaleDialog(HWND hDlg)
@@ -351,8 +337,19 @@ static void ScaleDialog(HWND hDlg)
         RECT rc;
         if (GetWindowRect(hCtl, &rc) && MapWindowPoints(nullptr, hDlg, (LPPOINT)&rc, 2) != 0)
         {
+            // A combo's window height IS its drop-down extent: scaling the CLOSED
+            // height (~21 px) left the list with room for no items. Scale the
+            // authored dropped height instead.
+            int cyCtl = rc.bottom - rc.top;
+            WCHAR szCls[16];
+            if (GetClassNameW(hCtl, szCls, _countof(szCls)) != 0 && lstrcmpiW(szCls, L"ComboBox") == 0)
+            {
+                RECT rcDrop;
+                if (SendMessageW(hCtl, CB_GETDROPPEDCONTROLRECT, 0, (LPARAM)&rcDrop) != 0 && rcDrop.bottom - rcDrop.top > cyCtl)
+                    cyCtl = rcDrop.bottom - rcDrop.top;
+            }
             SetWindowPos(hCtl, nullptr, ScalePx(rc.left), ScalePx(rc.top),
-                ScalePx(rc.right - rc.left), ScalePx(rc.bottom - rc.top),
+                ScalePx(rc.right - rc.left), ScalePx(cyCtl),
                 SWP_NOZORDER | SWP_NOACTIVATE);
         }
         hCtl = GetWindow(hCtl, GW_HWNDNEXT);
@@ -5252,7 +5249,7 @@ void IniDocCommit(void);
 static void Stage4MoreNow(void);
 static WCHAR* Build4MoreSection(WCHAR* p);
 static void IniDocStageSection(LPCWSTR pszName, WCHAR* pSec);
-static void HistSaveSection(LPCWSTR sec, const WCHAR* histBase, int stride, int c, int maxCch);
+static void HistSaveSection(LPCWSTR sec, const WCHAR* histBase, int stride, int c);
 static void ApplyTopMost(void);
 static void SetNumMark(int i);
 static void GotoNumMark(int i);
@@ -5434,11 +5431,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
     // being replaced is not running by then (D1 staging). A swap that fails
     // (AV holding the file) just falls through: this start keeps the old
     // version and says nothing (UpdApplyStaged restores the original).
-    if (UpdApplyStaged())
-    {
-        // The staged file became the binary; nothing else to do — the very
-        // code now executing is already the new version's disk image.
-    }
+    UpdApplyStaged();                           // the result is read back by UpdSwappedThisStart() below
 
     // Perform application initialization:
     if (!InitInstance(hInstance, nCmdShow))
@@ -7046,7 +7039,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         UpdNoteCheckDone((lParam != 0));
         if (wParam == 2)
         {
-            const int iBtn = MessageBoxW(hWnd,
+            const int iBtn = AppMsgBox(hWnd,
                 L"A new version was found on GitHub.\n"
                 L"Download it now? (It is applied the next time 4More starts.)",
                 L"4More update", MB_YESNO | MB_ICONINFORMATION);
@@ -13176,7 +13169,7 @@ static const PrefPage g_kPrefPages[] = {
 };
 static HWND g_hPrefPages[_countof(g_kPrefPages)];
 
-static void PrefShowPage(HWND hDlg, int i)
+static void PrefShowPage(int i)
 {
     for (int k = 0; k < (int)_countof(g_kPrefPages); k++)
     {
@@ -13185,7 +13178,6 @@ static void PrefShowPage(HWND hDlg, int i)
             ShowWindow(g_hPrefPages[k], (k == i) ? SW_SHOW : SW_HIDE);
         }
     }
-    (void)hDlg;
 }
 
 static void PrefApplyEffects(void)
@@ -13252,14 +13244,14 @@ static INT_PTR CALLBACK PrefShellProc(HWND hDlg, UINT message, WPARAM wParam, LP
             }
         }
         SendDlgItemMessageW(hDlg, IDC_PREF_TAB, LB_SETCURSEL, 0, 0);
-        PrefShowPage(hDlg, 0);
+        PrefShowPage(0);
         return TRUE;
     }
     case WM_COMMAND:
         if (LOWORD(wParam) == IDC_PREF_TAB && HIWORD(wParam) == LBN_SELCHANGE)
         {
             const int i = (int)SendDlgItemMessageW(hDlg, IDC_PREF_TAB, LB_GETCURSEL, 0, 0);
-            if (i >= 0 && i < (int)_countof(g_kPrefPages)) PrefShowPage(hDlg, i);
+            if (i >= 0 && i < (int)_countof(g_kPrefPages)) PrefShowPage(i);
             return TRUE;
         }
         if (LOWORD(wParam) == IDOK)
@@ -21702,7 +21694,6 @@ static bool IniFind(const IniLine* aLn, int n, LPCWSTR pszKey, const WCHAR** ppV
 // thread ever touches this (Load/Save/Positions are UI-thread).
 static WCHAR* s_pIniDoc = nullptr;                 // the file's WCHARs; owned
 static DWORD  s_cbIniDoc = 0;                      // WCHAR count (excludes the BOM)
-static bool   s_fIniUnicode = false;               // it began with a UTF-16 BOM
 
 struct IniDocSec { const WCHAR* pBody; const WCHAR* pEnd; };   // body range in the doc
 struct IniDocNamed
@@ -21726,7 +21717,6 @@ void IniDocLoad(void)
 {
     if (s_pIniDoc != nullptr || g_szIniPath[0] == L'\0')
         return;
-    s_fIniUnicode = false;
     WCHAR* p = nullptr;
     DWORD cch = 0;
     HANDLE h = CreateFileW(g_szIniPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -21743,13 +21733,31 @@ void IniDocLoad(void)
                 DWORD cbRead = 0;
                 if (ReadFile(h, p, cb, &cbRead, nullptr) && cbRead >= 2)
                 {
+                    BYTE* const pb = (BYTE*)p;
                     if (p[0] == 0xFEFF)            // UTF-16 BOM: not part of any line
                     {
-                        s_fIniUnicode = true;
-                        memmove(p, (BYTE*)p + 2, cbRead - 2);
-                        cbRead -= 2;
+                        memmove(p, pb + 2, cbRead - 2);
+                        cch = (cbRead - 2) / 2;   // whole WCHARs; an odd trailing byte drops
                     }
-                    cch = cbRead / 2;             // whole WCHARs; an odd trailing byte drops
+                    else if (pb[1] == 0 && pb[0] != 0)
+                    {
+                        cch = cbRead / 2;         // UTF-16 LE without BOM (written by 16.00 on a first run)
+                    }
+                    else
+                    {
+                        // A legacy ANSI / UTF-8 INI (WritePrivateProfileString era):
+                        // convert it, so no setting is lost on the first start.
+                        const bool bU8 = (cbRead >= 3 && pb[0] == 0xEF && pb[1] == 0xBB && pb[2] == 0xBF);
+                        const UINT cp = bU8 ? CP_UTF8 : CP_ACP;
+                        const int cbSkip = bU8 ? 3 : 0;
+                        const int n = MultiByteToWideChar(cp, 0, (LPCSTR)pb + cbSkip, (int)cbRead - cbSkip, nullptr, 0);
+                        WCHAR* q = (n > 0) ? (WCHAR*)malloc(((size_t)n + 8) * sizeof(WCHAR)) : nullptr;
+                        if (q != nullptr)
+                            MultiByteToWideChar(cp, 0, (LPCSTR)pb + cbSkip, (int)cbRead - cbSkip, q, n);
+                        free(p);
+                        p = q;
+                        cch = (q != nullptr) ? (DWORD)n : 0;
+                    }
                 }
                 else
                 {
@@ -22063,6 +22071,18 @@ static bool IniDocIsStaged(const WCHAR* pszName)
     return false;
 }
 
+// "[name]\n" at w; returns the new write cursor (the staged and the verbatim pass share it).
+static WCHAR* IniEmitHdr(WCHAR* w, const WCHAR* pszName)
+{
+    const size_t n = (size_t)lstrlenW(pszName);
+    *w++ = L'[';
+    memmove(w, pszName, n * sizeof(WCHAR));
+    w += n;
+    *w++ = L']';
+    *w++ = L'\n';
+    return w;
+}
+
 // Compose the whole INI — staged sections first (header + body), every
 // UNSTAGED section verbatim from the document (unknown sections survive) —
 // and replace the file with ONE write: <ini>.tmp + MoveFileEx(REPLACE).
@@ -22124,11 +22144,7 @@ void IniDocCommit(void)
     {
         if (s->pSec == nullptr)
             continue;
-        *w++ = L'[';
-        lstrcpynW(w, s->szName, lstrlenW(s->szName) + 1);
-        w += lstrlenW(s->szName);
-        *w++ = L']';
-        *w++ = L'\n';
+        w = IniEmitHdr(w, s->szName);
         const WCHAR* q = s->pSec;
         while (*q != L'\0')
         {
@@ -22148,12 +22164,7 @@ void IniDocCommit(void)
         // pszHdr has a NUL where ']' was). Then walk the body line-by-line,
         // converting NULs to \n. The old code memmove'd the raw bytes
         // (including the NULs), corrupting the on-disk section.
-        *w++ = L'[';
-        const size_t nlen = lstrlenW(s_aIniSecs[i].pszHdr + 1);
-        memmove(w, s_aIniSecs[i].pszHdr + 1, nlen * sizeof(WCHAR));
-        w += nlen;
-        *w++ = L']';
-        *w++ = L'\n';
+        w = IniEmitHdr(w, s_aIniSecs[i].pszHdr + 1);
         const WCHAR* b = s_aIniSecs[i].sec.pBody;
         const WCHAR* bEnd = s_aIniSecs[i].sec.pEnd;
         while (b < bEnd)
@@ -22169,8 +22180,8 @@ void IniDocCommit(void)
         *w++ = L'\n';                             // sections are separated by a blank line
     }
 
-    // ONE write: <ini>.tmp, then the atomic rename. Unicode paths survive
-    // (13.42): the tmp carries the same UTF-16 BOM the original had.
+    // ONE write: <ini>.tmp, then the atomic rename. Always UTF-16 LE WITH a
+    // BOM (Unicode paths survive; editors and a legacy reader detect it).
     WCHAR szTmp[MAX_PATH + 8];
     wnsprintfW(szTmp, _countof(szTmp), L"%s.tmp", g_szIniPath);
     HANDLE h = CreateFileW(szTmp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
@@ -22178,9 +22189,7 @@ void IniDocCommit(void)
     if (h != INVALID_HANDLE_VALUE)
     {
         DWORD cbW = 0;
-        BOOL bW = TRUE;
-        if (s_fIniUnicode)
-            bW = WriteFile(h, "\xFF\xFE", 2, &cbW, nullptr);
+        BOOL bW = WriteFile(h, "\xFF\xFE", 2, &cbW, nullptr);
         const DWORD cbBody = (DWORD)((w - pOut) * sizeof(WCHAR));
         if (bW)
             bW = WriteFile(h, pOut, cbBody, &cbW, nullptr) && (cbW == cbBody);
@@ -34707,7 +34716,7 @@ static unsigned __stdcall IconPrewarmThread(void* pv)
         SHFILEINFOW sfi = {};
         SHGetFileInfoW(probe, FILE_ATTRIBUTE_NORMAL, &sfi, sizeof(sfi),
             SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
-        (void)sfi; // warms the shell icon cache; UI fills s_iconCache in GETDISPINFO
+        // warms the shell icon cache; UI fills s_iconCache in GETDISPINFO
     }
     if (hWndMain != nullptr
         && InterlockedCompareExchange(&g_iconPrewarmSeq, 0, 0) == job->seq)
@@ -36052,9 +36061,9 @@ void SaveSettings(void)
     }
 
     // 14.02 P1.1: the three pattern histories.
-    HistSaveSection(L"FindHistory", &g_szFindHist[0][0], 128, g_cFindHist, 128);
-    HistSaveSection(L"BytesHistory", &g_szBytesHist[0][0], 128, g_cBytesHist, 128);
-    HistSaveSection(L"GotoHistory", &g_szGotoHist[0][0], 80, g_cGotoHist, 80);
+    HistSaveSection(L"FindHistory", &g_szFindHist[0][0], 128, g_cFindHist);
+    HistSaveSection(L"BytesHistory", &g_szBytesHist[0][0], 128, g_cBytesHist);
+    HistSaveSection(L"GotoHistory", &g_szGotoHist[0][0], 80, g_cGotoHist);
     IniDocCommit();                              // 15.12: THE write of the exit ([4More] + [Recent]
                                                  // + [Session]/LastFile + the histories, one tmp+rename;
                                                  // [Positions] was already staged by SaveFilePosition)
@@ -36321,11 +36330,8 @@ static void HistLoadSection(LPCWSTR sec, WCHAR* histBase, int stride, int* pc, i
     free(buf);                                   // 15.12: the document copy
 }
 
-// 16.00: maxCch is UNREFERENCED here — kept solely to mirror HistLoadSection's
-// signature (which DOES use it). The 3 callers pass the same value to both.
-static void HistSaveSection(LPCWSTR sec, const WCHAR* histBase, int stride, int c, int maxCch)
+static void HistSaveSection(LPCWSTR sec, const WCHAR* histBase, int stride, int c)
 {
-    (void)maxCch;   // symmetry with HistLoadSection; not consumed on the write path
     if (g_szIniPath[0] == L'\0') return;
     if (c <= 0)
     {

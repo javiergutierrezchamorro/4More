@@ -1,5 +1,49 @@
 # 4More
 
+## 16.00 — final stable audit (13.x → 16.00, last pass)
+
+Independent end-to-end pass over the tree (compiled clean with `-Wall -Wextra`
+on the x64 toolchain; no uncalled functions, no write-only globals, no debug
+output, no unbounded formatter that can overflow found by the census).
+
+**Bugs fixed**
+- **Scaled dialogs: combo boxes had a collapsed drop-down.** `ScaleDialog`
+  scaled the *closed* height of every child, but for a combo the window height
+  IS the drop-down extent, so at any factor other than 100 % the lists of
+  Preferences (font size, hex bytes/group, syntax, scale, theme) had room for
+  almost no items. The authored dropped height (`CB_GETDROPPEDCONTROLRECT`)
+  is scaled instead.
+- **Scaled-dialog font could be deleted under an open dialog.** `DlgScaleFont`
+  freed its cached font when the factor changed, while a dialog still open at
+  that moment (Preferences itself changes the factor) kept using it. One font
+  per scale step (16 slots) is created on first use and never deleted: no
+  dangling font, at most 16 GDI handles per process.
+- **INI encoding.** `IniDocLoad` only understood UTF-16 with a BOM, and the
+  first write of a new INI had no BOM at all. A legacy ANSI / UTF-8 INI
+  (WritePrivateProfileString era) was read as garbage and its settings were
+  lost on the first start. Now: UTF-16 with BOM, UTF-16 without BOM (files
+  written by earlier 16.00 builds) and ANSI / UTF-8 (converted) are all read;
+  every commit writes UTF-16 LE **with** a BOM. `s_fIniUnicode` is gone.
+- **Update prompt bypassed TaskDialog.** The "new version found — download?"
+  box used `MessageBoxW` directly; it now goes through `AppMsgBox` (TaskDialog,
+  scaled, ESC closes) like every other dialog.
+
+**Dead code / unification**
+- `4MoreUpdate.cpp`: `qwTotal` was written but never read, and the whole
+  `Content-Range` parse in `UpdFetch` existed only to fill it — both removed
+  (`UpdFetch` lost its `pqTotal` parameter).
+- `UpdApplyStaged` returned a bool nobody used (the outcome is read through
+  `UpdSwappedThisStart`); it is `void` now and the empty `if` at the call site
+  is gone.
+- `HistSaveSection`: unused `maxCch` parameter removed (declaration, definition
+  and the three callers). `PrefShowPage`: unused `hDlg` parameter removed.
+- `IniEmitHdr`: the staged and the verbatim pass of `IniDocCommit` emitted the
+  `[name]` header with two different hand-rolled sequences; one helper now.
+- Stale comments corrected: the `winhttp.lib` pragma (it IS the import
+  library — the `.vcxproj` does not list it), the Range / request-count notes
+  of the update module (raw.githubusercontent.com answers 501 to Range, so the
+  probe falls back to a plain capped GET).
+
 ## 16.00 — stable close-out (one global window scale + the 13.x→16.00 audit)
 
 This revision declares 16.00 stable. It carries the global window scale

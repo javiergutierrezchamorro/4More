@@ -21,7 +21,7 @@ bool UpdStart(bool bManual);              // spawn the check worker (true = Help
 bool UpdStartDownload(void);              // UI thread after Yes: download + stage on a worker
 bool UpdAutoDue(void);                    // opt-in + the 7-day throttle
 void UpdNoteCheckDone(bool bServerAnswered); // UI thread: burn a throttle day only on a real answer
-bool UpdApplyStaged(void);                // D1 swap at the next start (before any window exists)
+void UpdApplyStaged(void);                // D1 swap at the next start (before any window exists); read the outcome with UpdSwappedThisStart()
 bool UpdSwappedThisStart(void);           // UI thread after InitInstance: was the swap done?
 void UpdSetLastCheck(long lEpochSeconds); // INI round trip
 long  UpdGetLastCheck(void);

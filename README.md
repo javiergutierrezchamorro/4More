@@ -1,6 +1,29 @@
 # 4More
 
+## 16.04 — stable close-out (second full pass)
+
+Second independent hardening pass over the whole tree after 16.03:
+
+- **More hot-path FORCEINLINE**: `TV_LineIndex`, `TV_GetSel`, `EditGetSel` (selection / line-index paths used by paint, status bar, Go To, bookmarks, find).
+- **Bounded formatters (continued)**: Preferences hex-group combo, Freeze Columns / Wrap Width dialogs, `FmtDateW` (Lister/ZIP date cells), Recent/Session INI keys (`1`…`N`, `DocN`, `LineN`), `CompilerInfo` / About box, Pos `P#` keys. `CompilerInfo` now takes an explicit capacity.
+- **Census reconfirmed**: no write-only globals, no uncalled functions, no debug output, no residual dead symbols from earlier audits across `4More.cpp` / Decode / Zip / Update.
+- **Version identity**: `APP_VERSION` / `.rc` / manifest / module banners → **16.04**.
+
+No functional behaviour change relative to 16.02/16.03. The tree is declared stable.
+
+## 16.03 — stable close-out
+
+Final hardening pass before declaring the tree stable:
+
+- **Hot-path FORCEINLINE** applied to helpers the prior audits documented as inlined but that remained plain `static`: `LoadCancelled`, `ViewIsEncoding` (both overloads), `ViewIsAny`, `ViewIsByte1to1`, `Crc32Of`. These sit on paint, find, cancel and CRC paths and now compile to straight-line code on MSVC / MinGW for x86, x64 and ARM64.
+- **Bounded formatters**: a few remaining fixed-buffer `wsprintfW` (Preferences font/hex combo population, video duration status) converted to `wnsprintfW` with capacity. The large Properties dialog still uses pointer-advancing `wsprintfW` into a single large buffer (safe by construction; a full capacity-tracking rewrite is left for a later pass).
+- **Census**: no write-only globals, no uncalled functions, no debug output, no `#if 0` blocks, no residual `g_bCtxMenuPref` / `s_fIniUnicode` / Content-Range dead code. Secondary modules (Decode / Zip / Update) confirmed clean against their headers.
+- **Version identity**: `APP_VERSION` / `.rc` FILEVERSION / manifest / module banners → **16.03**.
+
+No functional behaviour change relative to 16.02. The 16.02 functional fixes (global font, top-row restore, Go To focus, folder → Lister, live Context Menu, Preferences always staged) remain.
+
 ## 16.02 — functional audit
+
 
 Found by running the build (mingw + Wine + Xvfb, scripted keyboard / mouse,
 screenshots) and by reading the paths behind each symptom.

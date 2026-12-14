@@ -1,7 +1,7 @@
 //{{NO_DEPENDENCIES}}
 // Microsoft Visual C++ generated include file.
 // Used by 4More.rc
-// 4More Build 16.02
+// 4More Build 16.04
 //
 #define IDS_APP_TITLE                   103
 

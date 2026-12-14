@@ -1,6 +1,6 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
-   Build 16.02 — stable
+   Build 16.04 — stable close-out
 
    THE GLOBAL WINDOW SCALE
    - One factor (INI Scale, 50..200%, steps of 10) scales every window: main view
@@ -24,7 +24,17 @@
      InitInstance + ApplyScaleAll; RdU16/RdU32 shared by EXIF and UTF-32 (ExifGet*
      / U32At are FORCEINLINE aliases).
    - SIMD: SSE2 (x86/x64) / NEON (ARM64) twins + ACLE CRC32 intact.
-   - Version identity: APP_VERSION / rc / manifest → 16.02.
+   - Version identity: APP_VERSION / rc / manifest → 16.04.
+
+   16.04 — stable close-out (second full pass)
+   - Additional FORCEINLINE on TV_LineIndex, TV_GetSel, EditGetSel (selection /
+     line-index hot paths used by paint, status, Go To, bookmarks).
+   - More fixed-buffer formatters converted to wnsprintfW with capacity
+     (Preferences hex-group combo, freeze/wrap dialogs, FmtDateW, Recent/Session
+     keys, CompilerInfo / About, Pos P# keys).
+   - CompilerInfo now takes an explicit capacity argument.
+   - Dead-code / write-only census reconfirmed clean across all four TUs.
+   - Version identity: APP_VERSION / rc / manifest → 16.04.
 
    16.02 (functional audit; details in README.md)
    - The font size is ONE global setting: a file's remembered position no longer carries its own
@@ -68,7 +78,7 @@
 #undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
 #endif
-#define APP_VERSION L"16.02"                // the single version constant (the update UA reads it)
+#define APP_VERSION L"16.04"                // the single version constant (the update UA reads it)
 #include "4More.h"
 #include "4MoreZip.h"
 #include "4MoreUpdate.h"                    // 15.11: check for new version / self-update
@@ -1272,11 +1282,11 @@ int g_iLastTextView = VIEW_ANSI;                // 6.16: the TEXT encoding of th
 // to be remembered by FOUR independent checks and one of them (the position
 // parser) was missed. A view enum value now only has to keep these answers
 // true.
-static bool ViewIsEncoding(ULONGLONG v)
+static FORCEINLINE bool ViewIsEncoding(ULONGLONG v)
 {
     return v >= (ULONGLONG)VIEW_ANSI && (v <= (ULONGLONG)VIEW_UTF32BE || v == (ULONGLONG)VIEW_WS7);
 }
-static bool ViewIsEncoding(int v)               // the common int spelling
+static FORCEINLINE bool ViewIsEncoding(int v)               // the common int spelling
 {
     return ViewIsEncoding((ULONGLONG)v);
 }
@@ -1285,14 +1295,14 @@ static bool ViewIsEncoding(int v)               // the common int spelling
 // every value the enum above defines. The forced-view gate (/hex /utf8 /ws7
 // ...) and SetView's out-of-range guard both ask this, so a FUTURE view
 // cannot be added to the enum and forgotten by one of the gates.
-static bool ViewIsAny(int v)
+static FORCEINLINE bool ViewIsAny(int v)
 {
     return ViewIsEncoding(v) || v == VIEW_IMAGE;
 }
 
 // EBCDIC and WS/VDE both decode one byte to one WCHAR (WS7 strips bit 8 only).
 // Used by the whole-file walk char<->offset map and chunk cuts.
-static bool ViewIsByte1to1(int v)
+static FORCEINLINE bool ViewIsByte1to1(int v)
 {
     return v == VIEW_EBCDIC || v == VIEW_WS7;
 }
@@ -2119,13 +2129,13 @@ static bool ImageFmtIsVideo(const WCHAR* pszFmt)
 // Bounded: UINT hours clamp the span at ~497,000 years, so the worst output
 // is 16 chars + NUL — the status-bar caller's buffer is 24. (14.08: the old
 // "~12 chars" claim was false; any future caller trusting it overflows.)
-static void FmtVideoDuration(WCHAR* d, ULONGLONG qwDurHns)
+static void FmtVideoDuration(WCHAR* d, int cch, ULONGLONG qwDurHns)
 {
     const ULONGLONG t = qwDurHns / 10000000ull;      // whole seconds
     if (t >= 3600ull)
-        wsprintfW(d, L"%u:%02u:%02u", (UINT)(t / 3600ull), (UINT)((t / 60ull) % 60ull), (UINT)(t % 60ull));
+        wnsprintfW(d, cch, L"%u:%02u:%02u", (UINT)(t / 3600ull), (UINT)((t / 60ull) % 60ull), (UINT)(t % 60ull));
     else
-        wsprintfW(d, L"%u:%02u", (UINT)(t / 60ull), (UINT)(t % 60ull));
+        wnsprintfW(d, cch, L"%u:%02u", (UINT)(t / 60ull), (UINT)(t % 60ull));
 }
 
 // 13.46: PKEY_Media_Duration, copied from propkey.h — mingw's libpropsys does
@@ -3736,7 +3746,7 @@ static bool LooksLikeUTF8Text(const BYTE* pBytes, DWORD cb);   // 2.99: UTF-8 si
 static WCHAR* U64ToWide(WCHAR* RESTRICT pwDst, ULONGLONG ull);  // 64-bit decimal, no CRT/wsprintf dependency
 LONG WINAPI UnexpectedFilter(EXCEPTION_POINTERS* pPointers);
 static void AsciiToWide(WCHAR* RESTRICT pwDst, const char* RESTRICT pszSrc);
-static void CompilerInfo(WCHAR* pszDst);
+static void CompilerInfo(WCHAR* pszDst, int cchDst);
 void LaunchLoadJob(LoadJob* pJob);              // g_pJob + worker thread, shared by file loads and pages
 void OpenFileDlg(void);                         // File > Open... (common dialog)
 bool LoadPage(ULONGLONG qwBase, bool bTailJump); // 3.02: read [qwBase, +cap); FALSE = rejected (busy or searching)
@@ -3773,7 +3783,7 @@ void StatusFlash(LPCWSTR pszText);              // 6.24: must be visible to Find
 void CompareWithFile(HWND hWnd);                // 6.25: File > Compare with...
 void CompareGotoHit(int iDir);                  // 6.25: Next/Prev difference (iDir +1/-1)
 static DWORD Crc32Update(DWORD crc, const BYTE* RESTRICT p, DWORD cb);  // 6.24/6.25
-static DWORD Crc32Of(const BYTE* RESTRICT p, DWORD cb);
+static FORCEINLINE DWORD Crc32Of(const BYTE* RESTRICT p, DWORD cb);
 static void U64ToHex(WCHAR* d, ULONGLONG v);
 void GoToOffset(ULONGLONG qwOff);
 
@@ -5693,7 +5703,7 @@ bool InitInstance(HINSTANCE hInstance, int nCmdShow)
 // is written through the Interlocked* family must itself be interlocked
 // (/analyze rule: a plain read is never guaranteed coherent with the
 // interlocked stores). The writes stay InterlockedExchange.
-static bool LoadCancelled(void)
+static FORCEINLINE bool LoadCancelled(void)
 {
     return (InterlockedCompareExchange(&g_bLoadCancel, 0, 0) != 0);
 }
@@ -8067,7 +8077,7 @@ static void AsciiToWide(WCHAR* pwDst, const char* pszSrc)
 // Names the compiler that produced this binary. _MSC_VER is the documented
 // version macro: 1900 = VS2015, 1910-1919 = VS2017, 1920-1929 = VS2019,
 // 1930-1949 = VS2022; anything newer is reported factually by its number.
-static void CompilerInfo(WCHAR* pszDst)
+static void CompilerInfo(WCHAR* pszDst, int cchDst)
 {
 #if defined(_MSC_VER)
     LPCWSTR pszProduct;
@@ -8097,22 +8107,22 @@ static void CompilerInfo(WCHAR* pszDst)
     }
     if (pszProduct[0] != L'\0')
     {
-        wsprintfW(pszDst, L"Microsoft Visual C++ %s (compiler %d.%02d)", pszProduct, _MSC_VER / 100, _MSC_VER % 100);
+        wnsprintfW(pszDst, cchDst, L"Microsoft Visual C++ %s (compiler %d.%02d)", pszProduct, _MSC_VER / 100, _MSC_VER % 100);
     }
     else
     {
-        wsprintfW(pszDst, L"Microsoft Visual C++ (compiler %d.%02d)", _MSC_VER / 100, _MSC_VER % 100);
+        wnsprintfW(pszDst, cchDst, L"Microsoft Visual C++ (compiler %d.%02d)", _MSC_VER / 100, _MSC_VER % 100);
     }
 #elif defined(__MINGW32__)
     WCHAR szGcc[80];
     AsciiToWide(szGcc, __VERSION__);
-    wsprintfW(pszDst, L"MinGW GCC %s", szGcc);
+    wnsprintfW(pszDst, cchDst, L"MinGW GCC %s", szGcc);
 #elif defined(__GNUC__)
     WCHAR szGcc[80];
     AsciiToWide(szGcc, __VERSION__);
-    wsprintfW(pszDst, L"GCC %s", szGcc);
+    wnsprintfW(pszDst, cchDst, L"GCC %s", szGcc);
 #else
-    wsprintfW(pszDst, L"Unknown compiler");
+    wnsprintfW(pszDst, cchDst, L"Unknown compiler");
 #endif
 }
 
@@ -8250,7 +8260,7 @@ INT_PTR CALLBACK About(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
         AsciiToWide(szTime, __TIME__);
         wnsprintfW(szInfo, (int)_countof(szInfo), L"Compiled on %s at %s", szDate, szTime);
         SetDlgItemTextW(hDlg, IDC_ABOUT_BUILD, szInfo);
-        CompilerInfo(szInfo);
+        CompilerInfo(szInfo, (int)_countof(szInfo));
         SetDlgItemTextW(hDlg, IDC_ABOUT_COMPILER, szInfo);
         return (INT_PTR)TRUE;
     }
@@ -10482,7 +10492,7 @@ static TV_CRC32_TARGET DWORD Crc32Update(DWORD crc, const BYTE* RESTRICT p, DWOR
 #endif
 }
 
-static DWORD Crc32Of(const BYTE* p, DWORD cb)
+static FORCEINLINE DWORD Crc32Of(const BYTE* p, DWORD cb)
 {
     return Crc32Update(0xFFFFFFFFu, p, cb) ^ 0xFFFFFFFFu;
 }
@@ -12932,19 +12942,19 @@ static INT_PTR CALLBACK PrefViewProc(HWND hDlg, UINT message, WPARAM wParam, LPA
         WCHAR sz[24];
         for (int i = 0; i < (int)_countof(g_iFontSizes); i++)
         {
-            wsprintfW(sz, L"%d px", 0 - g_iFontSizes[i]);
+            wnsprintfW(sz, (int)_countof(sz), L"%d px", 0 - g_iFontSizes[i]);
             SendDlgItemMessageW(hDlg, IDC_PREF_FONTSIZE, CB_ADDSTRING, 0, (LPARAM)sz);
         }
         SendDlgItemMessageW(hDlg, IDC_PREF_FONTSIZE, CB_SETCURSEL, g_iFontIndex, 0);
-        wsprintfW(sz, L"%d", 8);  SendDlgItemMessageW(hDlg, IDC_PREF_HEXBPL, CB_ADDSTRING, 0, (LPARAM)sz);
-        wsprintfW(sz, L"%d", 16); SendDlgItemMessageW(hDlg, IDC_PREF_HEXBPL, CB_ADDSTRING, 0, (LPARAM)sz);
-        wsprintfW(sz, L"%d", 32); SendDlgItemMessageW(hDlg, IDC_PREF_HEXBPL, CB_ADDSTRING, 0, (LPARAM)sz);
+        wnsprintfW(sz, (int)_countof(sz), L"%d", 8);  SendDlgItemMessageW(hDlg, IDC_PREF_HEXBPL, CB_ADDSTRING, 0, (LPARAM)sz);
+        wnsprintfW(sz, (int)_countof(sz), L"%d", 16); SendDlgItemMessageW(hDlg, IDC_PREF_HEXBPL, CB_ADDSTRING, 0, (LPARAM)sz);
+        wnsprintfW(sz, (int)_countof(sz), L"%d", 32); SendDlgItemMessageW(hDlg, IDC_PREF_HEXBPL, CB_ADDSTRING, 0, (LPARAM)sz);
         SendDlgItemMessageW(hDlg, IDC_PREF_HEXBPL, CB_SETCURSEL,
             (g_iHexBpl == 8) ? 0 : (g_iHexBpl == 32) ? 2 : 1, 0);
-        wsprintfW(sz, L"%d", 1);  SendDlgItemMessageW(hDlg, IDC_PREF_HEXGROUP, CB_ADDSTRING, 0, (LPARAM)sz);
-        wsprintfW(sz, L"%d", 2);  SendDlgItemMessageW(hDlg, IDC_PREF_HEXGROUP, CB_ADDSTRING, 0, (LPARAM)sz);
-        wsprintfW(sz, L"%d", 4);  SendDlgItemMessageW(hDlg, IDC_PREF_HEXGROUP, CB_ADDSTRING, 0, (LPARAM)sz);
-        wsprintfW(sz, L"%d", 8);  SendDlgItemMessageW(hDlg, IDC_PREF_HEXGROUP, CB_ADDSTRING, 0, (LPARAM)sz);
+        wnsprintfW(sz, (int)_countof(sz), L"%d", 1);  SendDlgItemMessageW(hDlg, IDC_PREF_HEXGROUP, CB_ADDSTRING, 0, (LPARAM)sz);
+        wnsprintfW(sz, (int)_countof(sz), L"%d", 2);  SendDlgItemMessageW(hDlg, IDC_PREF_HEXGROUP, CB_ADDSTRING, 0, (LPARAM)sz);
+        wnsprintfW(sz, (int)_countof(sz), L"%d", 4);  SendDlgItemMessageW(hDlg, IDC_PREF_HEXGROUP, CB_ADDSTRING, 0, (LPARAM)sz);
+        wnsprintfW(sz, (int)_countof(sz), L"%d", 8);  SendDlgItemMessageW(hDlg, IDC_PREF_HEXGROUP, CB_ADDSTRING, 0, (LPARAM)sz);
         SendDlgItemMessageW(hDlg, IDC_PREF_HEXGROUP, CB_SETCURSEL,
             (g_iHexGroup == 1) ? 0 : (g_iHexGroup == 2) ? 1 : (g_iHexGroup == 4) ? 2 : 3, 0);
         {
@@ -18125,7 +18135,7 @@ static void TV_SyncState(void)
 static FORCEINLINE int TV_LineCount(void) { return g_tv.cLines; }
 static FORCEINLINE int TV_FirstVisibleLine(void) { return g_tv.iFirstVisible; }
 static FORCEINLINE int TV_GetTextLength(void) { return g_tv.cch; }
-static inline void TV_GetSel(int& riStart, int& riEnd) { riStart = g_tv.iSelStart; riEnd = g_tv.iSelEnd; }
+static FORCEINLINE void TV_GetSel(int& riStart, int& riEnd) { riStart = g_tv.iSelStart; riEnd = g_tv.iSelEnd; }
 
 // 5.5: forward declaration (defined after TV_Copy, next to the scroll
 // helpers it shares the invalidation logic with).
@@ -18166,7 +18176,7 @@ static int TV_LineFromChar(int iChar)
     return lo;
 }
 
-static int TV_LineIndex(int iLine)
+static FORCEINLINE int TV_LineIndex(int iLine)
 {
     if (iLine < 0 || iLine >= g_tv.cLines || g_tv.pLineStarts == nullptr) return -1;
     return g_tv.pLineStarts[iLine];
@@ -22373,7 +22383,7 @@ static bool PosLookup(const WCHAR* pszPath, PosEntry* pE)
     for (int i = 1; i <= POS_MAX; i++)
     {
         WCHAR szKey[8];
-        wsprintfW(szKey, L"P%d", i);
+        wnsprintfW(szKey, (int)_countof(szKey), L"P%d", i);
         const WCHAR* pszRaw = nullptr;
         if (!IniFind(aLn, cLn, szKey, &pszRaw))
         {
@@ -22463,7 +22473,7 @@ static void PosStore(const WCHAR* pszPath, const PosEntry* pE)
         for (int i = 1; i <= POS_MAX; i++)
         {
             WCHAR szKey[8];
-            wsprintfW(szKey, L"P%d", i);
+            wnsprintfW(szKey, (int)_countof(szKey), L"P%d", i);
             const WCHAR* pszRaw = nullptr;
             if (!IniFind(aLn, cLn, szKey, &pszRaw))
             {
@@ -22517,7 +22527,7 @@ static void PosStore(const WCHAR* pszPath, const PosEntry* pE)
         for (size_t i = 0; i < v.size(); i++)
         {
             WCHAR szKey[8];
-            wsprintfW(szKey, L"P%d=", (int)i + 1);
+            wnsprintfW(szKey, (int)_countof(szKey), L"P%d=", (int)i + 1);
             sec += szKey;
             sec += v[i];
             sec.push_back(L'\0');
@@ -25295,7 +25305,7 @@ static bool s_bFlash = false;                           // StatusFlash owns part
 // 5.4: the Edit* helpers are THIN ALIASES of the TV_* API now (the standard
 // EDIT and its EM_* branches are gone). Kept under the old names so the
 // ~40 call sites (status bar, Go To, bookmarks, search) stay untouched.
-static void EditGetSel(DWORD& rdwStart, DWORD& rdwEnd) { int iS, iE; TV_GetSel(iS, iE); rdwStart = (DWORD)iS; rdwEnd = (DWORD)iE; }
+static FORCEINLINE void EditGetSel(DWORD& rdwStart, DWORD& rdwEnd) { int iS, iE; TV_GetSel(iS, iE); rdwStart = (DWORD)iS; rdwEnd = (DWORD)iE; }
 
 /* -------------------------------------------------------------------------------------------- */
 // 12.11: the Lister footer. The text Lister fed the status bar from its
@@ -25449,7 +25459,7 @@ void UpdateStatusBar(bool bForce)
         // sits before the zoom level when the DIB is a video thumbnail (13.46).
         if (g_img.bVideo && g_img.qwDurHns != 0)
         {
-            FmtVideoDuration(szDur, g_img.qwDurHns);
+            FmtVideoDuration(szDur, (int)_countof(szDur), g_img.qwDurHns);
             wnsprintfW(szPos, (int)_countof(szPos), L"%s  |  %d × %d  |  %d bpp  |  %s  |  %s",
                 pszFmt, g_img.cx, g_img.cy, g_img.bppSrc, szDur, szZoom);
         }
@@ -26490,7 +26500,7 @@ INT_PTR CALLBACK FreezeColsProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM l
     {
         ScaleDialog(hDlg);                   // 16.00: scale to the global factor (ONCE, at init)
         WCHAR sz[16];
-        wsprintfW(sz, L"%d", g_iFreezeCols);
+        wnsprintfW(sz, (int)_countof(sz), L"%d", g_iFreezeCols);
         SetDlgItemTextW(hDlg, IDC_FREEZE_COLS, sz);
         SetWindowTextW(hDlg, L"Freeze Columns (text / logs / hex)");
         return (INT_PTR)TRUE;
@@ -33944,8 +33954,8 @@ static bool FmtDateW(const FILETIME& ft, WCHAR* szDate, WCHAR* szTime)
     SYSTEMTIME st = {};
     if (!FileTimeToLocalFileTime(&ft, &ftLocal) || !FileTimeToSystemTime(&ftLocal, &st))
         return false;
-    wsprintfW(szDate, L"%02u/%02u/%04u", st.wDay, st.wMonth, st.wYear);
-    wsprintfW(szTime, L"%02u:%02u", st.wHour, st.wMinute);
+    wnsprintfW(szDate, 16, L"%02u/%02u/%04u", st.wDay, st.wMonth, st.wYear);
+    wnsprintfW(szTime, 16, L"%02u:%02u", st.wHour, st.wMinute);
     return true;
 }
 
@@ -35429,7 +35439,7 @@ INT_PTR CALLBACK WrapWidthProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
         // opening the dialog and pressing OK silently reset the user's
         // fixed width). 0 = wrap to window (the help text documents it).
         WCHAR szVal[32];
-        wsprintfW(szVal, L"%d", g_iWrapWidth);
+        wnsprintfW(szVal, (int)_countof(szVal), L"%d", g_iWrapWidth);
         SetDlgItemTextW(hDlg, IDC_WRAP_COLS, szVal);
         SendDlgItemMessageW(hDlg, IDC_WRAP_COLS, EM_SETSEL, 0, -1);
         return (INT_PTR)TRUE;
@@ -35919,7 +35929,7 @@ void LoadSettings(void)
     for (int i = 0; i < RECENT_MAX; i++)
     {
         WCHAR szKey[8];
-        wsprintfW(szKey, L"%d", i + 1);
+        wnsprintfW(szKey, (int)_countof(szKey), L"%d", i + 1);
         const WCHAR* v = nullptr;
         if (!IniFind(aRecent, cRecent, szKey, &v) || v == nullptr || v[0] == L'\0')
         {
@@ -35940,14 +35950,14 @@ void LoadSettings(void)
     for (int i = 0; i < SESSION_MAX; i++)
     {
         WCHAR szKey[8];
-        wsprintfW(szKey, L"Doc%d", i + 1);
+        wnsprintfW(szKey, (int)_countof(szKey), L"Doc%d", i + 1);
         const WCHAR* v = nullptr;
         if (!IniFind(aSess, cSess, szKey, &v) || v == nullptr || v[0] == L'\0')
         {
             break;                              // the list is contiguous: the first empty key ends it
         }
         lstrcpynW(g_kSession[g_cSession].szPath, v, MAX_PATH);
-        wsprintfW(szKey, L"Line%d", i + 1);
+        wnsprintfW(szKey, (int)_countof(szKey), L"Line%d", i + 1);
         const long lLine = ProfileLong(szKey, 0);
         g_kSession[g_cSession].iLine = (lLine > 0) ? (int)lLine : 0;
         g_cSession++;

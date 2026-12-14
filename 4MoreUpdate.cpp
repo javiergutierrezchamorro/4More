@@ -1,4 +1,4 @@
-// 4MoreUpdate.cpp — check for new version / self-update (Build 16.02)
+// 4MoreUpdate.cpp — check for new version / self-update (Build 16.04)
 // ---------------------------------------------------------------------------------------
 // USER'S CONTRACT (unchanged from 15.11; this is the audited rewrite):
 //   A — CHECK: compare the ZIP's central directory against the running EXE.

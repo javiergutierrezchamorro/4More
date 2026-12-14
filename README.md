@@ -1,18 +1,56 @@
 # 4More
 
-## 16.00 — final stable audit (13.x → 16.00, last pass)
+## 16.02 — functional audit
+
+Found by running the build (mingw + Wine + Xvfb, scripted keyboard / mouse,
+screenshots) and by reading the paths behind each symptom.
+
+- **The font size set in Options was lost when a file was opened.** The
+  remembered position of every file (`[Positions]`, since 6.22) carried a font
+  slot, and opening the file re-imposed it, over Preferences and over what the
+  Lister showed — "back to 18 px or whatever it had". Reproduced with a 40 px
+  slot and `FontSize=12`. The font is one global setting now (Preferences,
+  Ctrl+wheel): `PosEntry` lost the field, the restore is gone, entries are
+  written with an empty slot (the format is unchanged; old entries are read
+  and the slot ignored).
+- **Reopening a file landed half a page away from where it was left.** The
+  restore went through Go To, which centres the target; the saved line is the
+  first VISIBLE one, so the file came back ~18 lines (half a screen) earlier.
+  The restore now puts the line on the top row, with a single scroll (two
+  scrolls in one message left the gutter numbers lagging the text).
+- **Go To: typing did nothing.** The first tab stop of the template is the
+  "Line" radio, `WM_INITDIALOG` returned TRUE and the focus stayed there, so
+  the digits typed over the preselected number went nowhere. The edit gets the
+  focus now (as `TextPromptProc` already did with the same template).
+- **A folder given on the command line or dropped on the window** ran the file
+  loader on a directory and ended in "Could not open the file." It opens the
+  Lister on that folder now.
+- **Preferences > "Context Menu / Send To" did nothing.** It set a flag
+  (`g_bCtxMenuPref`, never loaded, never saved) and installed / removed
+  nothing; its initial state was that flag. It shows the real registry state
+  and toggles on OK; the flag is gone.
+- **Preferences OK did not write the INI** (only a scale change did): a crash
+  or a kill lost the change. `Stage4MoreNow` runs once in the shell's OK.
+- Not changed (verified fine): zoom with Ctrl+wheel and the gutter, Find /
+  Find all highlighting, CSV sort / filter, Lister type-ahead and Enter,
+  Export (UTF-8 BOM + CRLF by design), INI-driven theme / line numbers / ruler /
+  whitespace / hex columns and groups, 154 mutated images, a 7.5 MB log.
+
+## 16.01 — stable (final audit of the whole tree, 13.x → 16.01)
 
 Independent end-to-end pass over the tree (compiled clean with `-Wall -Wextra`
 on the x64 toolchain; no uncalled functions, no write-only globals, no debug
 output, no unbounded formatter that can overflow found by the census).
 
 **Bugs fixed**
-- **Scaled dialogs: combo boxes had a collapsed drop-down.** `ScaleDialog`
-  scaled the *closed* height of every child, but for a combo the window height
-  IS the drop-down extent, so at any factor other than 100 % the lists of
-  Preferences (font size, hex bytes/group, syntax, scale, theme) had room for
-  almost no items. The authored dropped height (`CB_GETDROPPEDCONTROLRECT`)
-  is scaled instead.
+- **Scaled dialogs: combo boxes — defensive fix, NOT reproduced.**
+  `ScaleDialog` scaled the *closed* height of every child. On Windows the
+  window height of a combo is its drop-down extent, so at a factor other than
+  100 % the lists could be left with room for almost no items; the authored
+  dropped height (`CB_GETDROPPEDCONTROLRECT`) is scaled instead. Under Wine the
+  16.00 build showed the full list as well (its combo differs from Windows), so
+  this is based on the documented Windows behaviour and still needs one look on
+  Windows (Preferences at 150 %, open any combo).
 - **Scaled-dialog font could be deleted under an open dialog.** `DlgScaleFont`
   freed its cached font when the factor changed, while a dialog still open at
   that moment (Preferences itself changes the factor) kept using it. One font
@@ -24,6 +62,31 @@ output, no unbounded formatter that can overflow found by the census).
   lost on the first start. Now: UTF-16 with BOM, UTF-16 without BOM (files
   written by earlier 16.00 builds) and ANSI / UTF-8 (converted) are all read;
   every commit writes UTF-16 LE **with** a BOM. `s_fIniUnicode` is gone.
+- **INI: keys after the first line of a section were lost on CRLF files.**
+  `IniDocParse` NUL-ed only the first terminator of a line break and skipped the
+  rest untouched, so a CRLF file (Notepad, the `WritePrivateProfileString` era)
+  and any blank line left a stray `\n` in front of the next entry — its key
+  never matched, and the verbatim re-emit added blank lines on every save. The
+  body of each section is now compacted in place: one NUL after every non-empty
+  line, nothing else. Tested with ASan/UBSan on a native build of the block:
+  ANSI, UTF-8 BOM, UTF-16 with and without BOM, CRLF with blank lines, first
+  run, four save cycles without growth, 30 000 mutated files.
+- **`MfReady` wrote 4 bytes over a 1-byte flag (16.00 regression).** The
+  16.00 "race fix" drove the `bool s_bMfTried` through
+  `InterlockedCompareExchange((volatile LONG*)&…)`: a 4-byte atomic on a 1-byte
+  object clobbers the three neighbouring bytes (GCC `-O2 -Wstringop-overflow`
+  reports it; MSVC does not). One `LONG` state (untried / loading / ready /
+  unusable) now holds the verdict, which also fixes a half-resolved export set
+  reading as "usable" on the fast path.
+- **`FormatU64Locale`: an empty result is a failure too.** `GetNumberFormatW`
+  returning only the terminating NUL (seen under Wine for "0": the viewer
+  printed `[Showing bytes -20 of 107]`) now falls back to the raw digits.
+- **Run-tested** (mingw build under Wine + Xvfb): text/UTF-8/UTF-16/CSV/JSON/
+  hex/PNG/BMP/ZIP/DOCX/TAR.GZ/uu/empty/truncated-PNG files, Find / Goto /
+  Preferences / About / Shortcuts / Properties / Export dialogs, 154 mutated
+  images (PNG, JPG, GIF, BMP, ICO, TIFF, WebP) walked with Space, a 7.5 MB log
+  with Find: no crash. A CRLF INI with `Scale=150` on its second line gives
+  150 % on 16.01 and 100 % on 16.00; an ANSI INI is ignored by 16.00.
 - **Update prompt bypassed TaskDialog.** The "new version found — download?"
   box used `MessageBoxW` directly; it now goes through `AppMsgBox` (TaskDialog,
   scaled, ESC closes) like every other dialog.
@@ -39,6 +102,22 @@ output, no unbounded formatter that can overflow found by the census).
   and the three callers). `PrefShowPage`: unused `hDlg` parameter removed.
 - `IniEmitHdr`: the staged and the verbatim pass of `IniDocCommit` emitted the
   `[name]` header with two different hand-rolled sequences; one helper now.
+- **4MoreDecode.cpp** (read in full; the EBCDIC 037/500/1047 and Mac Roman
+  tables were verified cell by cell against reference codecs, the Base64 / hex
+  / xx alphabets against their definitions):
+  - `DecUu` and `DecXx` were two copies of the same loop with two copies of the
+    group packer; one `DecUx(…, bXx, …)` now (−45 lines). Round-trip tested
+    against reference encoders (uu, xx, yEnc, Base64, ASCII85).
+  - yEnc: a bare `=yend` control line (5 chars) was decoded as payload because
+    the control-line test required ≥ 7 characters.
+  - `EncShortName` cut the label at the first blank, so the status bar named
+    EBCDIC 037, 500 and 1047 all "EBCDIC"; it cuts at the " ·" separator now
+    ("EBCDIC 037", "Mac Roman" without a special case).
+  - `DecLines::Next` was a `while` that always returned on its first pass.
+- **4MoreZip.cpp** (read in full; no functional defect found): the redundant
+  `bTgz ||` in front of `ExtIsGz` (which already covers .tgz), the 8-byte head
+  probe of which only 4 bytes are used, and a 20-line version-history comment
+  that duplicated this README.
 - Stale comments corrected: the `winhttp.lib` pragma (it IS the import
   library — the `.vcxproj` does not list it), the Range / request-count notes
   of the update module (raw.githubusercontent.com answers 501 to Range, so the

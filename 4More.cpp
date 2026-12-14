@@ -1,6 +1,6 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
-   Build 16.00 — stable close-out
+   Build 16.02 — stable
 
    THE GLOBAL WINDOW SCALE
    - One factor (INI Scale, 50..200%, steps of 10) scales every window: main view
@@ -24,7 +24,28 @@
      InitInstance + ApplyScaleAll; RdU16/RdU32 shared by EXIF and UTF-32 (ExifGet*
      / U32At are FORCEINLINE aliases).
    - SIMD: SSE2 (x86/x64) / NEON (ARM64) twins + ACLE CRC32 intact.
-   - Version identity: APP_VERSION / rc / manifest → 16.00.
+   - Version identity: APP_VERSION / rc / manifest → 16.02.
+
+   16.02 (functional audit; details in README.md)
+   - The font size is ONE global setting: a file's remembered position no longer carries its own
+     size (opening a file re-imposed the size it was last seen at, over Preferences / Lister).
+   - Reopening a file puts the saved line on the TOP row (it was centred, ~half a page off).
+   - Go To: the number box has the focus when the dialog opens (typing went to the radio).
+   - A folder (command line / drag and drop) opens the Lister on it, not "Could not open the file.".
+   - Preferences: the "Context Menu / Send To" box really installs / removes it; every Preferences
+     OK is written to the INI at once.
+
+   16.01 (final audit pass; details in README.md)
+   - Scaled dialogs: combo drop-downs keep their authored height; the dialog font is
+     one-per-step and never freed under an open dialog.
+   - INI: ANSI / UTF-8 / BOM-less UTF-16 files are read; every write is UTF-16 + BOM.
+   - Update prompt through AppMsgBox; dead qwTotal / Content-Range code removed.
+   - 4MoreDecode: uu/xx decoders unified, yEnc "=yend" control line, EBCDIC status name.
+   - 4MoreZip: redundant extension test and the version-history comment block removed.
+   - INI reader: a CRLF file or a blank line left a stray '\n' in front of every key after the
+     first (its lookup failed); the section body is compacted in place now (one NUL per line).
+   - MfReady: the 16.00 flag was a 1-byte bool driven through 4-byte Interlocked calls (it
+     clobbered its neighbours); one LONG state replaces it.
 
    Full version-by-version history: README.md
    ============================================================================================ */
@@ -47,7 +68,7 @@
 #undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
 #endif
-#define APP_VERSION L"16.00"                // the single version constant (the update UA reads it)
+#define APP_VERSION L"16.02"                // the single version constant (the update UA reads it)
 #include "4More.h"
 #include "4MoreZip.h"
 #include "4MoreUpdate.h"                    // 15.11: check for new version / self-update
@@ -732,8 +753,6 @@ static int g_iSessionActiveTab = -1;           // 14.08: the tab the ACTIVE entr
 static int g_cSessionQueue = 0;
 static bool g_bSessionRestoring = false;
 bool g_bLoadSession = true;                     // INI 4More\LoadSession: restore the tab set at startup
-// 8.13: Explorer context menu + Send To preference (checkbox uses live registry state)
-bool g_bCtxMenuPref = false;
 // 8.13 Phase 2: LIST.COM-style directory browser
 bool g_bListerMode = false;                    // true while the listing is the active view
 static volatile LONG g_bAppExiting = 0;         // 14.08: set in WM_CLOSE — block ShellExecute
@@ -945,7 +964,6 @@ struct PosEntry
     ULONGLONG qwOff = 0;
     int iView = -1;                             // -1: the entry predates 6.22 (or garbage)
     UINT uCP = CP_ACP;
-    int iFont = -1;
     ULONGLONG qwbm[POS_BM_MAX] = {};
     int cBm = 0;
 };
@@ -1115,6 +1133,7 @@ ULONGLONG* g_pBookmarkOffs = nullptr;           // 5.9.2: absolute file offset o
                                                 // a view switch (parallel to g_pBookmarks)
 int g_cBookmarks = 0, g_cBookmarksMax = 0;
 ULONGLONG g_qwPendingGoto = (ULONGLONG)-1;     // byte offset to position on when its page lands
+static bool s_bPosTopNext = false;             // 16.02: the NEXT PositionAtOffset is a position RESTORE: the line goes to the top row, not the centre
 bool g_bInByteSearch = false;                   // raw-file byte scan in progress: blocks loads and the tail timer
 WCHAR g_szBytesPattern[128] = {};               // last pattern of Find Bytes (dialog default)
 bool g_bBytesHex = false;                       // last mode of Find Bytes: TRUE = hex pairs
@@ -3108,57 +3127,46 @@ typedef HRESULT (WINAPI *PFN_MFCreateSourceReaderFromByteStream)(IUnknown*, IMFA
 typedef HRESULT (WINAPI *PFN_MFCreateMFByteStreamOnStream)(IStream*, IMFByteStream**);
 static HMODULE s_hMfPlat = nullptr;       // mfplat.dll (kept for the process)
 static HMODULE s_hMfRw = nullptr;         // mfreadwrite.dll
-static bool s_bMfTried = false;            // one load attempt, succeeded or not
+static volatile LONG s_lMf = 0;            // 0 untried, 1 loading, 2 ready, 3 unusable (a LONG: it is only ever touched through Interlocked*)
 static PFN_MFStartup s_pMfStart = nullptr;
 static PFN_MFCreateSourceReaderFromURL s_pMfFromUrl = nullptr;
 static PFN_MFCreateSourceReaderFromByteStream s_pMfFromBs = nullptr;
 static PFN_MFCreateMFByteStreamOnStream s_pMfBsOnStream = nullptr;
 
 // First call loads the DLLs and starts Media Foundation; later calls are one
-// pointer test. false = this machine has no usable MF (the caller falls back
+// interlocked read. false = this machine has no usable MF (the caller falls back
 // to the shell thumbnail factory).
-// 16.00 fix: the s_bMfTried flag was a plain bool — two threads racing on
-// the first call could both load the DLLs and both call MFStartup (one
-// MFStartup refcount leaked, harmless because MFShutdown is never called).
-// Now uses an InterlockedCompareExchange spin like IFilterEnsureApi.
+// 16.01 fix: the 16.00 version cast the 1-byte bool s_bMfTried to LONG* for its
+// Interlocked calls — a 4-byte write over a 1-byte object (it clobbered the three
+// neighbouring bytes). One LONG state replaces the flag AND the separate init lock,
+// and the "ready" answer is the state itself, so a half-resolved export set can
+// never read as usable on the later fast path.
 static bool MfReady(void)
 {
-    // Fast path: already initialized.
-    if (InterlockedCompareExchange((volatile LONG*)&s_bMfTried, 0, 0) != 0)
-        return (s_pMfStart != nullptr);
-    // Slow path: claim the init slot. The loser of the CAS spins on the
-    // flag until the winner finishes, then re-reads s_pMfStart.
-    static volatile LONG s_initLock = 0;
-    if (InterlockedCompareExchange(&s_initLock, 1, 0) != 0)
+    LONG st = InterlockedCompareExchange(&s_lMf, 1, 0);        // claim the slot when untried
+    if (st == 0)
     {
-        // Lost the race: spin until the winner finishes, then return.
-        while (InterlockedCompareExchange((volatile LONG*)&s_bMfTried, 0, 0) == 0)
-            Sleep(0);
-        return (s_pMfStart != nullptr);
-    }
-    // Won the race: do the load. (s_bMfTried is still 0 here.)
-    s_hMfPlat = LoadLibraryW(L"mfplat.dll");
-    s_hMfRw = (s_hMfPlat != nullptr) ? LoadLibraryW(L"mfreadwrite.dll") : nullptr;
-    if (s_hMfPlat != nullptr && s_hMfRw != nullptr)
-    {
-        s_pMfStart = (PFN_MFStartup)(void*)GetProcAddress(s_hMfPlat, "MFStartup");
-        s_pMfBsOnStream = (PFN_MFCreateMFByteStreamOnStream)(void*)GetProcAddress(s_hMfPlat, "MFCreateMFByteStreamOnStream");
-        s_pMfFromUrl = (PFN_MFCreateSourceReaderFromURL)(void*)GetProcAddress(s_hMfRw, "MFCreateSourceReaderFromURL");
-        s_pMfFromBs = (PFN_MFCreateSourceReaderFromByteStream)(void*)GetProcAddress(s_hMfRw, "MFCreateSourceReaderFromByteStream");
-        if (s_pMfStart != nullptr && s_pMfBsOnStream != nullptr && s_pMfFromUrl != nullptr && s_pMfFromBs != nullptr)
+        bool bOk = false;
+        s_hMfPlat = LoadLibraryW(L"mfplat.dll");
+        s_hMfRw = (s_hMfPlat != nullptr) ? LoadLibraryW(L"mfreadwrite.dll") : nullptr;
+        if (s_hMfPlat != nullptr && s_hMfRw != nullptr)
         {
-            if (SUCCEEDED(s_pMfStart(MF_VERSION, MFSTARTUP_NOSOCKET)))
-            {
-                InterlockedExchange((volatile LONG*)&s_bMfTried, 1);   // publish
-                InterlockedExchange(&s_initLock, 0);                   // release
-                return true;
-            }
-            s_pMfStart = nullptr;         // started nowhere: the shell layer takes over
+            s_pMfStart = (PFN_MFStartup)(void*)GetProcAddress(s_hMfPlat, "MFStartup");
+            s_pMfBsOnStream = (PFN_MFCreateMFByteStreamOnStream)(void*)GetProcAddress(s_hMfPlat, "MFCreateMFByteStreamOnStream");
+            s_pMfFromUrl = (PFN_MFCreateSourceReaderFromURL)(void*)GetProcAddress(s_hMfRw, "MFCreateSourceReaderFromURL");
+            s_pMfFromBs = (PFN_MFCreateSourceReaderFromByteStream)(void*)GetProcAddress(s_hMfRw, "MFCreateSourceReaderFromByteStream");
+            bOk = s_pMfStart != nullptr && s_pMfBsOnStream != nullptr && s_pMfFromUrl != nullptr && s_pMfFromBs != nullptr
+                && SUCCEEDED(s_pMfStart(MF_VERSION, MFSTARTUP_NOSOCKET));
         }
+        InterlockedExchange(&s_lMf, bOk ? 2 : 3);              // publish (the full barrier orders the pointer stores above)
+        return bOk;
     }
-    InterlockedExchange((volatile LONG*)&s_bMfTried, 1);   // publish (failed)
-    InterlockedExchange(&s_initLock, 0);                   // release
-    return false;
+    while (st == 1)                                            // another thread is loading: wait for its verdict
+    {
+        Sleep(0);
+        st = InterlockedCompareExchange(&s_lMf, 0, 0);
+    }
+    return st == 2;
 }
 
 static HBITMAP VideoThumbMf(const BYTE* p, DWORD cb, LPCWSTR pszPath,
@@ -10925,7 +10933,7 @@ void ShowCharInspector(void)
                     if (n > 0 && n <= cbFile - o0)
                     {
                         const DWORD c = Crc32Of(pFileBytes + o0, n);
-                        p += wsprintfW(p, L"\r\nSelection CRC-32 (%u bytes): %08X", n, c);
+                        wsprintfW(p, L"\r\nSelection CRC-32 (%u bytes): %08X", n, c);
                     }
                 }
             }
@@ -11589,7 +11597,6 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
                                 pDecBufEx = new (std::nothrow) WCHAR[cbDecCapEx];
                                 if (pDecBufEx == nullptr)
                                 {
-                                    cbDecCapEx = 0;
                                     uResult = 0xFFFFFFFF;
                                     break;
                                 }
@@ -13020,12 +13027,8 @@ static INT_PTR CALLBACK PrefViewProc(HWND hDlg, UINT message, WPARAM wParam, LPA
             {
                 g_uScale = uNew;
                 ApplyScaleAll();             // 16.00 fix: was ApplyEditorFont + UpdateStatusBar —
-                                             // that left the status bar font on the old factor and
-                                             // did not restage the INI (a crash lost the change).
-                if (g_szIniPath[0] != 0)
-                {
-                    Stage4MoreNow();         // same contract as the keyboard path
-                }
+                                             // that left the status bar font on the old factor
+                                             // (the INI is restaged once by the shell's OK handler)
             }
         }
         return TRUE;
@@ -13052,7 +13055,7 @@ static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam,
         CheckDlgButton(hDlg, ID_PREF_REMEMBERPOS, g_bRememberPos ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, ID_PREF_PREFETCH, g_bPrefetch ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, ID_PREF_WATCH, g_bWatch ? BST_CHECKED : BST_UNCHECKED);
-        CheckDlgButton(hDlg, ID_OPTIONS_CTXMENU, g_bCtxMenuPref ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, ID_OPTIONS_CTXMENU, CtxMenuIsInstalled() ? BST_CHECKED : BST_UNCHECKED);   // 16.02: the registry, not a flag nobody loaded
         CheckDlgButton(hDlg, ID_PREF_TAILJUMP, g_bTailJumpFirst ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, ID_PREF_WHOLEWORD, (fr.Flags & FR_WHOLEWORD) ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, ID_FIND_REGEX, g_bRegexFind ? BST_CHECKED : BST_UNCHECKED);
@@ -13079,7 +13082,10 @@ static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam,
         g_bRememberPos = (IsDlgButtonChecked(hDlg, ID_PREF_REMEMBERPOS) == BST_CHECKED);
         g_bPrefetch = (IsDlgButtonChecked(hDlg, ID_PREF_PREFETCH) == BST_CHECKED);
         g_bWatch = (IsDlgButtonChecked(hDlg, ID_PREF_WATCH) == BST_CHECKED);
-        g_bCtxMenuPref = (IsDlgButtonChecked(hDlg, ID_OPTIONS_CTXMENU) == BST_CHECKED);
+        if ((IsDlgButtonChecked(hDlg, ID_OPTIONS_CTXMENU) == BST_CHECKED) != CtxMenuIsInstalled())
+        {
+            ToggleContextMenu();            // 16.02: the checkbox used to set a flag and install nothing
+        }
         g_bTailJumpFirst = (IsDlgButtonChecked(hDlg, ID_PREF_TAILJUMP) == BST_CHECKED);
         if (IsDlgButtonChecked(hDlg, ID_PREF_WHOLEWORD) == BST_CHECKED) fr.Flags |= FR_WHOLEWORD;
         else fr.Flags &= ~FR_WHOLEWORD;
@@ -13264,6 +13270,7 @@ static INT_PTR CALLBACK PrefShellProc(HWND hDlg, UINT message, WPARAM wParam, LP
                 }
             }
             PrefApplyEffects();
+            Stage4MoreNow();                    // 16.02: every Preferences change survives a crash (only the scale used to)
             EndDialog(hDlg, 1);
             return TRUE;
         }
@@ -13549,6 +13556,14 @@ void LoadFile(const WCHAR* pacFilename)
     if (pacFilename[0] == L'\0')
     {
         LoadStdin();                    // stdin pipe: async like any load since 3.02
+        return;
+    }
+    if (PathIsDirectoryW(pacFilename))
+    {
+        // 16.02: a FOLDER (command line argument, drag and drop, Open) lists it in the Lister. It used to run
+        // the file loader on a directory and end in "Could not open the file." — while the drop handler
+        // already recorded the folder as the Lister's directory.
+        EnterListerMode(pacFilename);
         return;
     }
     if (lstrlenW(pacFilename) >= MAX_PATH)
@@ -15466,7 +15481,7 @@ void ApplyLoadResult(LoadJob* pJob)
     // when the whole document is a decodable layer — the StatusFlash the export path
     // already uses, nothing modal.
     DecResetDoc();
-    if (pJob->iDecFmt != DECFMT_NONE && pJob->iDecFmt != 0)   // 15.12: worker-computed
+    if (pJob->iDecFmt != DECFMT_NONE)   // 15.12: worker-computed
     {
         const int iDecFmt = pJob->iDecFmt;
         if (iDecFmt != DECFMT_NONE)
@@ -15752,7 +15767,9 @@ void ApplyLoadResult(LoadJob* pJob)
     if (bRestorePos)
     {
         // 6.22: the position AND the way the file was shown come back: the
-        // view, the ANSI code page, the font size and the page's bookmarks.
+        // view, the ANSI code page and the page's bookmarks. 16.02: NOT the font
+        // size — it is one global setting (Preferences / Ctrl+wheel); restoring a
+        // per-file slot overrode it with whatever size the file was last seen at.
         PosEntry pe;
         if (PosLookup(pJob->szPath, &pe))
         {
@@ -15772,11 +15789,6 @@ void ApplyLoadResult(LoadJob* pJob)
                     ShowViewSafely();           // re-decode with the remembered page
                 }
             }
-            if (pe.iFont >= 0 && pe.iFont < (int)_countof(g_iFontSizes) && pe.iFont != g_iFontIndex)
-            {
-                g_iFontIndex = pe.iFont;
-                ApplyEditorFont();
-            }
             if (pe.cBm > 0)
             {
                 // the offsets wait for their page: the GoToOffset below lands a
@@ -15789,7 +15801,12 @@ void ApplyLoadResult(LoadJob* pJob)
             }
             if (pe.qwOff > 0 && pe.qwOff < g_cbFileTotal)
             {
+                s_bPosTopNext = true;           // 16.02: reopen where it was LEFT — the saved line is the first visible one
                 GoToOffset(pe.qwOff);
+                if (g_qwPendingGoto == (ULONGLONG)-1)
+                {
+                    s_bPosTopNext = false;      // consumed on the spot (or the goto was refused)
+                }
                 if (pe.qwOff >= g_qwBase && pe.qwOff < g_qwBase + (ULONGLONG)cbFile)
                 {
                     ApplyPendingBookmarks();    // the goto stayed on THIS page: no landing will come
@@ -16086,7 +16103,7 @@ static void FormatU64Locale(WCHAR* pszDst, int cchDst, ULONGLONG ull)
     fmt.lpDecimalSep = (LPWSTR)s_li.szDecimal;
     fmt.lpThousandSep = (LPWSTR)s_li.szThousand;
     fmt.Grouping = s_li.dwGrouping;
-    if (GetNumberFormatW(LOCALE_USER_DEFAULT, 0, szRaw, &fmt, pszDst, cchDst) == 0)
+    if (GetNumberFormatW(LOCALE_USER_DEFAULT, 0, szRaw, &fmt, pszDst, cchDst) <= 1)   // 0 = failure; 1 = only the NUL (seen on Wine for "0")
     {
         (void)lstrcpynW(pszDst, szRaw, cchDst);
     }
@@ -21876,8 +21893,15 @@ void IniDocParse(void)
         s_aIniSecs[n].pszHdr = line;
         s_aIniSecs[n].sec.pBody = body;
         n++;
-        // Walk the body, normalising terminators, until the next header line.
+        // Walk the body until the next header line, COMPACTING it in place: every
+        // non-empty line is followed by exactly ONE NUL, and CRLF / LF / CR / blank
+        // lines collapse (the write cursor never passes the read cursor). 16.01 fix:
+        // the old walk NUL-ed only the first terminator of a run and skipped the rest
+        // untouched, so with CRLF files (Notepad, the WritePrivateProfileString era)
+        // and with blank lines every entry after the first began with a stray '\n' —
+        // its key never matched, and a doubled NUL would have cut the section short.
         WCHAR* wSecEnd = wEnd;
+        WCHAR* wr = body;
         WCHAR* scan = body;
         while (scan < wEnd)
         {
@@ -21899,13 +21923,19 @@ void IniDocParse(void)
             WCHAR* e3 = scan;
             while (e3 < wEnd && *e3 != L'\0' && *e3 != L'\n' && *e3 != L'\r')
                 e3++;
-            if (e3 < wEnd && (*e3 == L'\n' || *e3 == L'\r'))
-                *e3 = L'\0';
-            scan = (e3 < wEnd) ? (e3 + 1) : wEnd;
+            const size_t cchLine = (size_t)(e3 - scan);
+            if (cchLine > 0)
+            {
+                if (wr != scan)
+                    memmove(wr, scan, cchLine * sizeof(WCHAR));
+                wr += cchLine;
+                *wr++ = L'\0';
+            }
+            scan = e3;
             while (scan < wEnd && (*scan == L'\n' || *scan == L'\r' || *scan == L'\0'))
                 scan++;
         }
-        s_aIniSecs[n - 1].sec.pEnd = wSecEnd;
+        s_aIniSecs[n - 1].sec.pEnd = wr;          // the compacted body
         w = wSecEnd;                              // continue at the next header
     }
     s_cIniSecs = n;
@@ -22395,10 +22425,7 @@ static bool PosLookup(const WCHAR* pszPath, PosEntry* pE)
             {
                 pE->uCP = (UINT)q;                  // the ANSI code page
             }
-            if (nf > 3 && ParseU64(f[3], q) && q < (ULONGLONG)_countof(g_iFontSizes))
-            {
-                pE->iFont = (int)q;                 // the font size slot
-            }
+            // f[3] is the font slot of 6.22..16.01 entries: read past, never applied (16.02)
             if (nf > 4)
             {
                 WCHAR* pCtx2 = nullptr;             // bookmarks, comma-separated absolute offsets
@@ -22470,13 +22497,7 @@ static void PosStore(const WCHAR* pszPath, const PosEntry* pE)
                 U64ToWide(szNum, (ULONGLONG)pE->uCP);
                 entry += szNum;
             }
-            entry += L"|";
-            if (pE->iFont >= 0)
-            {
-                U64ToWide(szNum, (ULONGLONG)pE->iFont);
-                entry += szNum;
-            }
-            entry += L"|";
+            entry += L"||";                         // the (retired) font slot stays an empty field: the entry format is unchanged
             for (int i = 0; i < pE->cBm && i < POS_BM_MAX; i++)
             {
                 if (i > 0)
@@ -22540,7 +22561,6 @@ static void SaveFilePosition(void)
     pe.qwOff = qwOff;
     pe.iView = iView;
     pe.uCP = (iView == VIEW_ANSI) ? g_uAnsiCP : 0;
-    pe.iFont = g_iFontIndex;
     pe.cBm = (g_cBookmarks < POS_BM_MAX) ? g_cBookmarks : POS_BM_MAX;   // the page's bookmark offsets survive the session
     for (int i = 0; i < pe.cBm; i++)
     {
@@ -26350,7 +26370,6 @@ void PrintCurrentView(void)
             if ((iLine & 0x3F) == 0 && (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0)
             {
                 bCancel = true;
-                bStop = true;
                 break;
             }
             const int iLS = g_tv.pLineStarts[iLine];
@@ -29250,7 +29269,11 @@ INT_PTR CALLBACK GoToProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
             SetDlgItemTextW(hDlg, IDC_GOTO_EDIT, szCur);
         }
         SendDlgItemMessageW(hDlg, IDC_GOTO_EDIT, EM_SETSEL, 0, -1);
-        return (INT_PTR)TRUE;
+        // 16.02: the first tab stop of the template is the "Line" radio, so returning TRUE left the focus THERE
+        // and the digits the user typed (over the preselected number) went nowhere. Focus the edit, like
+        // TextPromptProc does with the same template, and say so by returning FALSE.
+        SetFocus(GetDlgItem(hDlg, IDC_GOTO_EDIT));
+        return (INT_PTR)FALSE;
     case WM_COMMAND:
         if (LOWORD(wParam) == IDOK)
         {
@@ -29544,6 +29567,8 @@ bool LineAtOffset(ULONGLONG qwOff, int& riLine)
 // that makes sense there.
 void PositionAtOffset(ULONGLONG qwOff)
 {
+    const bool bTop = s_bPosTopNext;
+    s_bPosTopNext = false;
     if (hEdit == nullptr || pFileBytes == nullptr)
     {
         return;
@@ -29603,7 +29628,18 @@ void PositionAtOffset(ULONGLONG qwOff)
                 lrIdx = 0;      // defensive: the line does not exist
             }
             TV_SetSel((int)lrIdx, (int)lrIdx);   // V5
-            TV_ScrollCaret();   // V5
+            if (bTop && !g_tv.bWrap && !g_bFilter)
+            {
+                // 16.02: a position RESTORE puts the saved line on the TOP row — ONE scroll (centre-then-top
+                // issued two back-to-back scrolls with no paint between, and the gutter labels of the first
+                // were blitted from a never-painted state: the numbers lagged the text). iLine is a LINE
+                // number here; lrIdx is a char index. The caret sits at column 0: no horizontal move.
+                TV_ScrollRows(g_tv.hWnd, &g_tv, iLine);
+            }
+            else
+            {
+                TV_ScrollCaret();   // V5
+            }
         }
     }
     SetFocus(hEdit);
@@ -31107,14 +31143,12 @@ void ToggleContextMenu(void)
     if (CtxMenuIsInstalled())
     {
         CtxMenuUninstall();
-        g_bCtxMenuPref = false;
         StatusFlash(L"Context menu / Send To removed.");
     }
     else
     {
         if (CtxMenuInstall())
         {
-            g_bCtxMenuPref = true;
             StatusFlash(L"Context menu / Send To installed.");
         }
         else
@@ -31745,7 +31779,6 @@ void EnterZipMode(LPCWSTR pszPath)
                 // 15.01: chapters and the fallback must not share one bestSz pool — a
                 // large cover.html (no chapter marker) pinned the pool and a smaller
                 // chapter never replaced it (the viewer opened the cover)
-                iAuto = -1;
                 int iBest = -1;
                 int iOther = -1;
                 unsigned long long bestSz = 0;
@@ -34319,7 +34352,7 @@ static void ListerBuildInfoTip(int iRow, WCHAR* psz, int cch)
         {
             WCHAR ex[256];
             if (JpegReadExifTip(head, rd, ex, 256) && ex[0])
-                n += wnsprintfW(line + n, 512 - n, L"\n%s", ex);
+                wnsprintfW(line + n, 512 - n, L"\n%s", ex);
         }
     }
     lstrcpynW(psz, line, cch);

@@ -253,21 +253,18 @@ public:
     DecLines(const unsigned char* p, size_t n) : m_p(p), m_n(n), m_i(0) {}
     bool Next(const unsigned char** ppLine, size_t* pn)
     {
-        while (m_i < m_n)
+        if (m_i >= m_n) return false;
+        const size_t s = m_i;
+        while (m_i < m_n && m_p[m_i] != '\n' && m_p[m_i] != '\r') m_i++;
+        const size_t len = m_i - s;
+        if (m_i < m_n)
         {
-            size_t s = m_i;
-            while (m_i < m_n && m_p[m_i] != '\n' && m_p[m_i] != '\r') m_i++;
-            size_t len = m_i - s;
-            if (m_i < m_n)
-            {
-                if (m_p[m_i] == '\r' && m_i + 1 < m_n && m_p[m_i + 1] == '\n') m_i += 2;
-                else m_i += 1;
-            }
-            if (ppLine) *ppLine = m_p + s;
-            if (pn) *pn = len;
-            return true;               // including empty lines: the caller filters
+            if (m_p[m_i] == '\r' && m_i + 1 < m_n && m_p[m_i + 1] == '\n') m_i += 2;
+            else m_i += 1;
         }
-        return false;
+        if (ppLine) *ppLine = m_p + s;
+        if (pn) *pn = len;
+        return true;                   // including empty lines: the caller filters
     }
 private:
     const unsigned char* m_p;
@@ -616,17 +613,10 @@ static bool DecPercent(const unsigned char* p, size_t n, std::vector<unsigned ch
     return true;
 }
 
-// one 4-char uu group -> up to 3 bytes (charset checked by the caller)
-static void UuGroup(const unsigned char* q, int nWant, std::vector<unsigned char>& out)
-{
-    int v[4];
-    for (int k = 0; k < 4; k++) v[k] = (q[k] - 32) & 0x3F;
-    out.push_back((unsigned char)((v[0] << 2) | (v[1] >> 4)));
-    if (nWant >= 2) out.push_back((unsigned char)(((v[1] & 0xF) << 4) | (v[2] >> 2)));
-    if (nWant >= 3) out.push_back((unsigned char)(((v[2] & 0x3) << 6) | v[3]));
-}
-
-static bool DecUu(const unsigned char* p, size_t n, std::vector<unsigned char>& out)
+// uuencode and xxencode share the container (begin / body lines / end) and the
+// 3-bytes-in-4-chars packing; only the alphabet differs (line length and charset
+// were already validated by UuLineLen / XxLineLen).
+static bool DecUx(const unsigned char* p, size_t n, bool bXx, std::vector<unsigned char>& out)
 {
     DecLines ln(p, n);
     const unsigned char* L; size_t cl;
@@ -642,54 +632,20 @@ static bool DecUu(const unsigned char* p, size_t n, std::vector<unsigned char>& 
         }
         if (StartsWith(L, cl, "end")) break;
         if (StartsWith(L, cl, "table") && cl <= 8) continue;
-        const int nWant = UuLineLen(L, cl);
-        if (nWant < 0) continue;                    // tolerate a stray line (mail headers)
-        if (nWant == 0) continue;                   // the '`' terminator
-        const size_t want = ((size_t)nWant + 2) / 3 * 4;
-        const unsigned char* q = L + 1;
-        for (size_t g = 0; g * 4 < want; g++)
+        const int nWant = bXx ? XxLineLen(L, cl) : UuLineLen(L, cl);
+        if (nWant <= 0) continue;                   // a stray line (mail headers) or the '`' terminator
+        for (size_t g = 0; g * 3 < (size_t)nWant; g++)
         {
-            const int take = (nWant - (int)(g * 3) >= 3) ? 3 : (int)(nWant - g * 3);
-            UuGroup(q + g * 4, take, out);
-        }
-    }
-    return bBegin && !out.empty();
-}
-
-// one 4-char xx group -> up to 3 bytes through kDecXx (charset checked by the caller)
-static void XxGroup(const unsigned char* q, int nWant, std::vector<unsigned char>& out)
-{
-    int v[4];
-    for (int k = 0; k < 4; k++) v[k] = kDecXx[q[k]];
-    out.push_back((unsigned char)((v[0] << 2) | (v[1] >> 4)));
-    if (nWant >= 2) out.push_back((unsigned char)(((v[1] & 0xF) << 4) | (v[2] >> 2)));
-    if (nWant >= 3) out.push_back((unsigned char)(((v[2] & 0x3) << 6) | v[3]));
-}
-
-static bool DecXx(const unsigned char* p, size_t n, std::vector<unsigned char>& out)
-{
-    DecLines ln(p, n);
-    const unsigned char* L; size_t cl;
-    bool bBegin = false;
-    while (ln.Next(&L, &cl))
-    {
-        if (cl == 0) continue;
-        if (!bBegin)
-        {
-            if (!StartsWith(L, cl, "begin ")) return false;
-            bBegin = true;
-            continue;
-        }
-        if (StartsWith(L, cl, "end")) break;
-        if (StartsWith(L, cl, "table") && cl <= 8) continue;
-        const int nWant = XxLineLen(L, cl);
-        if (nWant < 0) continue;                    // tolerate a stray line (mail headers)
-        if (nWant == 0) continue;                   // the '`' terminator
-        const size_t want = ((size_t)nWant + 2) / 3 * 4;
-        for (size_t g = 0; g * 4 < want; g++)
-        {
-            const int take = (nWant - (int)(g * 3) >= 3) ? 3 : (int)(nWant - g * 3);
-            XxGroup(L + 1 + g * 4, take, out);
+            int v[4];
+            for (int k = 0; k < 4; k++)
+            {
+                const unsigned char c = L[1 + g * 4 + k];
+                v[k] = bXx ? kDecXx[c] : ((c - 32) & 0x3F);
+            }
+            const size_t rest = (size_t)nWant - g * 3;
+            out.push_back((unsigned char)((v[0] << 2) | (v[1] >> 4)));
+            if (rest >= 2) out.push_back((unsigned char)(((v[1] & 0xF) << 4) | (v[2] >> 2)));
+            if (rest >= 3) out.push_back((unsigned char)(((v[2] & 0x3) << 6) | v[3]));
         }
     }
     return bBegin && !out.empty();
@@ -703,7 +659,7 @@ static bool DecYenc(const unsigned char* p, size_t n, std::vector<unsigned char>
     while (ln.Next(&L, &cl))
     {
         if (cl == 0) continue;
-        if (cl >= 7 && (StartsWith(L, cl, "=ybegin") || StartsWith(L, cl, "=ypart") || StartsWith(L, cl, "=yend")))
+        if (cl >= 5 && (StartsWith(L, cl, "=ybegin") || StartsWith(L, cl, "=ypart") || StartsWith(L, cl, "=yend")))
         {
             bBegin = true;                          // the =ybegin/=ypart/=yend control lines
             continue;
@@ -801,8 +757,8 @@ static bool DecDecode(int fmt, const unsigned char* p, size_t n, std::vector<uns
     case DECFMT_QUOTEDPRINT: return DecQuotedPrintable(p, n, out);
     case DECFMT_HEX:        return DecHex(p, n, out);
     case DECFMT_PERCENT:    return DecPercent(p, n, out);
-    case DECFMT_UU:         return DecUu(p, n, out);
-    case DECFMT_XX:         return DecXx(p, n, out);
+    case DECFMT_UU:         return DecUx(p, n, false, out);
+    case DECFMT_XX:         return DecUx(p, n, true, out);
     case DECFMT_YENC:       return DecYenc(p, n, out);
     case DECFMT_ASCII85:    return DecAscii85(p, n, out);
     case DECFMT_PEM:        return DecPem(p, n, out);
@@ -1082,11 +1038,12 @@ const wchar_t* EncShortName(unsigned cp)
     {
         if (kFixed[i].cp == cp && cp != 0)
         {
-            size_t w = 0;
+            // "Windows-1252 · Western European" -> "Windows-1252"; "EBCDIC 037 · ..." -> "EBCDIC 037"
+            // (cut at the " ·" separator — the first blank alone named all three EBCDIC pages "EBCDIC")
             const wchar_t* ps = kFixed[i].psz;
-            while (ps[w] != L'\0' && ps[w] != L' ' && w + 1 < 40) { sz[w] = ps[w]; w++; }   // "Windows-1252 · ..." -> "Windows-1252"
-            if (cp == ENC_MAC_ROMAN) { lstrcpynW(sz, L"Mac Roman", 40); }
-            else { sz[w] = L'\0'; }
+            size_t w = 0;
+            while (ps[w] != L'\0' && !(ps[w] == L' ' && ps[w + 1] == (wchar_t)0x00B7) && w + 1 < 40) { sz[w] = ps[w]; w++; }
+            sz[w] = L'\0';
             return sz;
         }
     }

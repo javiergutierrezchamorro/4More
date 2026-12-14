@@ -1,27 +1,8 @@
 // 4MoreZip.cpp — archive browse helpers for 4More (miniz, no DLL)
 // Unicode paths: CreateFileW + custom mz_file_read_func (MINIZ_NO_STDIO).
-// 9.19: ZIP + TAR (512-byte headers) + gzip via tinfl. Same Zip* API so the
-// viewer’s list / extract path is reused unchanged.
-// 10.05: simplify archive ext tests; TAR isDir without strlen.
-// 10.01: fast zero-block check.
-// 12.10: gzip inflate is capped WHILE it runs (no gzip-bomb allocation); ZIP member
-//        dates come from the central directory again (MINIZ_NO_TIME had left the
-//        Lister's Date/Time columns blank for every ZIP row); TAR: GNU ././@LongLink
-//        and pax path headers name the next entry instead of listing as files.
-// 12.13: empty-gzip shrink must not realloc(..., 0) (frees the buffer and leaves
-//        a dangling pointer on most CRTs); ZipClose only tests INVALID_HANDLE_VALUE.
-// 12.14: empty-gzip now frees the large working buffer and allocates 1 byte
-//        instead of retaining the 64 KB+ inflate scratch; minor path cleanups.
-// 13.22: FIX ZipCopyName dropped one extra byte when cutting a long name (a clean
-//        cut at a lead byte, or after a multi-byte char, left invalid UTF-8);
-//        FIX an empty member at the very end of a TAR / an empty .gz payload
-//        answered "entry data missing"; a mislabelled big file no longer loads
-//        up to 256 MB just to probe for TAR (512-byte header probe first).
-//        PERF ZipIoRead = one ReadFile with an explicit OVERLAPPED offset (no
-//        SetFilePointerEx, no position cache). SIMP: kind/llPos/INVALID_HANDLE
-//        bookkeeping, ExtIsTar/TarGz/GzFamily, AsciiEndsWithI, duplicated gzip
-//        open paths and dead stores removed.
-// 13.30: FIX GNU base-256 TAR sizes (zero bytes are digits, not terminators).
+// ZIP + TAR (512-byte headers, GNU long names / pax "path", GNU base-256 sizes) + gzip
+// (.gz / .tgz / .svgz, inflated through tinfl under a hard 256 MB cap) behind one Zip* API,
+// so the viewer's list / extract path is shared. Version-by-version history: README.md.
 #include "miniz_config.h"
 #include "miniz.h"
 
@@ -603,7 +584,7 @@ ZipArc* ZipOpen(LPCWSTR pszPath, const char** pErr)
 
     const WCHAR* dot = PathFindExtensionW(pszPath);
     const int bTgz = (lstrcmpiW(dot, L".tgz") == 0);
-    const int bGz = bTgz || ExtIsGz(dot);
+    const int bGz = ExtIsGz(dot);               // includes .tgz
     // .tar.gz: forces inflate->TAR even when the payload does not look like one.
     const int bTarGz = bTgz || (dot - pszPath >= 4 && lstrcmpiW(dot, L".gz") == 0 && StrCmpNIW(dot - 4, L".tar", 4) == 0);
     const int bTar = (lstrcmpiW(dot, L".tar") == 0);
@@ -622,9 +603,9 @@ ZipArc* ZipOpen(LPCWSTR pszPath, const char** pErr)
         return NULL;
     }
 
-    BYTE head[8] = {};
+    BYTE head[4] = {};
     DWORD rd = 0;
-    ReadFile(hFile, head, 8, &rd, NULL);        // the pointer is not rewound: ReadWholeFile seeks, the ZIP path reads by offset
+    ReadFile(hFile, head, 4, &rd, NULL);        // the pointer is not rewound: ReadWholeFile seeks, the ZIP path reads by offset
 
     const int magicGz = (rd >= 2 && head[0] == 0x1F && head[1] == 0x8B);
     const int magicZip = (rd >= 4 && head[0] == 0x50 && head[1] == 0x4B);

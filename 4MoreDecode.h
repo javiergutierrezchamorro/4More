@@ -1,5 +1,5 @@
 // ============================================================================================
-// 4MoreDecode.h — 16.00: ONE module for content decode + encoding menu (single translation unit on
+// 4MoreDecode.h — 16.02: ONE module for content decode + encoding menu (single translation unit on
 // purpose — the whole feature set lives in 4MoreDecode.cpp beside it):
 //   1) Content decode with Enter/Space: detection + decoders over raw bytes
 //      (Base64 / Base64URL / Quoted-Printable / compact Hex / percent-encoding /

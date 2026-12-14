@@ -1,6 +1,6 @@
 /* ============================================================================================
    4More - file viewer (Win32 / Win64 / ARM64)
-   Build 16.04 — stable close-out
+   Build 16.05 — stable close-out
 
    THE GLOBAL WINDOW SCALE
    - One factor (INI Scale, 50..200%, steps of 10) scales every window: main view
@@ -24,17 +24,19 @@
      InitInstance + ApplyScaleAll; RdU16/RdU32 shared by EXIF and UTF-32 (ExifGet*
      / U32At are FORCEINLINE aliases).
    - SIMD: SSE2 (x86/x64) / NEON (ARM64) twins + ACLE CRC32 intact.
-   - Version identity: APP_VERSION / rc / manifest → 16.04.
+   - Version identity: APP_VERSION / rc / manifest → 16.05.
+
+   16.05 — stable close-out
+   - Data Inspector: CRC line now advances the write pointer and uses remaining
+     capacity (wnsprintfW). Character-at-caret dialog uses bounded formatters.
+   - File attribute list in Properties is table-driven (one place to extend).
+   - Copy-as-array headers and footers are table-driven (18 formats → two
+     static tables + two size-parameter special cases). ~40 wsprintfW removed.
+   - HexCaretOffset FORCEINLINE. More fixed-buffer status/dialog formatters
+     converted to wnsprintfW with capacity.
+   - Version identity: APP_VERSION / rc / manifest → 16.05.
 
    16.04 — stable close-out (second full pass)
-   - Additional FORCEINLINE on TV_LineIndex, TV_GetSel, EditGetSel (selection /
-     line-index hot paths used by paint, status, Go To, bookmarks).
-   - More fixed-buffer formatters converted to wnsprintfW with capacity
-     (Preferences hex-group combo, freeze/wrap dialogs, FmtDateW, Recent/Session
-     keys, CompilerInfo / About, Pos P# keys).
-   - CompilerInfo now takes an explicit capacity argument.
-   - Dead-code / write-only census reconfirmed clean across all four TUs.
-   - Version identity: APP_VERSION / rc / manifest → 16.04.
 
    16.02 (functional audit; details in README.md)
    - The font size is ONE global setting: a file's remembered position no longer carries its own
@@ -78,7 +80,7 @@
 #undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
 #endif
-#define APP_VERSION L"16.04"                // the single version constant (the update UA reads it)
+#define APP_VERSION L"16.05"                // the single version constant (the update UA reads it)
 #include "4More.h"
 #include "4MoreZip.h"
 #include "4MoreUpdate.h"                    // 15.11: check for new version / self-update
@@ -2700,7 +2702,7 @@ static bool JpegReadExifTip(const BYTE* p, DWORD cb, WCHAR* tip, int cchTip)
             {
                 if (tip[0]) EXIF_APP(L"\r\n");
                 WCHAR o[32];
-                wsprintfW(o, L"Orientation: %d", orient);
+                wnsprintfW(o, 64, L"Orientation: %d", orient);
                 EXIF_APP(o);
             }
 #undef EXIF_APP
@@ -9324,13 +9326,11 @@ static ULONGLONG HexCharOffsetUnclamped(DWORD dwChar)
         (ULONGLONG)HexByteOfCol((int)(dwChar - (DWORD)iLS));
 }
 
-static ULONGLONG HexCaretOffset(DWORD dwChar)
+static FORCEINLINE ULONGLONG HexCaretOffset(DWORD dwChar)
 {
     ULONGLONG qwOff = HexCharOffsetUnclamped(dwChar);
     if (g_cbFileTotal > 0 && qwOff >= g_cbFileTotal)
-    {
         qwOff = g_cbFileTotal - 1;
-    }
     return qwOff;
 }
 
@@ -10720,19 +10720,30 @@ void ShowFileProperties(const WCHAR* pszPath)
     WCHAR szSize[40];
     FormatU64Locale(szSize, (int)_countof(szSize), cbSize);
     WCHAR szAttr[128];
-    szAttr[0] = L'\0';
     {
+        // Table-driven attribute list (one place to extend; no per-flag wsprintfW).
+        static const struct { DWORD bit; const WCHAR* name; } kAttr[] = {
+            { FILE_ATTRIBUTE_READONLY,      L"ReadOnly" },
+            { FILE_ATTRIBUTE_HIDDEN,        L"Hidden" },
+            { FILE_ATTRIBUTE_SYSTEM,        L"System" },
+            { FILE_ATTRIBUTE_ARCHIVE,       L"Archive" },
+            { FILE_ATTRIBUTE_REPARSE_POINT, L"Reparse" },
+            { FILE_ATTRIBUTE_SPARSE_FILE,   L"Sparse" },
+        };
         WCHAR* p = szAttr;
-        if (fad.dwFileAttributes & FILE_ATTRIBUTE_READONLY) { p += wsprintfW(p, L"ReadOnly "); }
-        if (fad.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) { p += wsprintfW(p, L"Hidden "); }
-        if (fad.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM) { p += wsprintfW(p, L"System "); }
-        if (fad.dwFileAttributes & FILE_ATTRIBUTE_ARCHIVE) { p += wsprintfW(p, L"Archive "); }
-        if (fad.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) { p += wsprintfW(p, L"Reparse "); }
-        if (fad.dwFileAttributes & FILE_ATTRIBUTE_SPARSE_FILE) { p += wsprintfW(p, L"Sparse "); }
-        if (p == szAttr)
+        const WCHAR* pEnd = szAttr + _countof(szAttr) - 1;
+        for (int i = 0; i < (int)_countof(kAttr); i++)
         {
-            lstrcpynW(szAttr, L"none", (int)_countof(szAttr));
+            if (fad.dwFileAttributes & kAttr[i].bit)
+            {
+                if (p > szAttr && p < pEnd) *p++ = L' ';
+                for (const WCHAR* s = kAttr[i].name; *s && p < pEnd; )
+                    *p++ = *s++;
+            }
         }
+        *p = L'\0';
+        if (p == szAttr)
+            lstrcpynW(szAttr, L"none", (int)_countof(szAttr));
     }
     WCHAR szPage[160];
     // 15.03: a Lister selection is usually NOT the file on screen — say so
@@ -10943,7 +10954,7 @@ void ShowCharInspector(void)
                     if (n > 0 && n <= cbFile - o0)
                     {
                         const DWORD c = Crc32Of(pFileBytes + o0, n);
-                        wsprintfW(p, L"\r\nSelection CRC-32 (%u bytes): %08X", n, c);
+                        p += wnsprintfW(p, (int)(szText + _countof(szText) - p), L"\r\nSelection CRC-32 (%u bytes): %08X", n, c);
                     }
                 }
             }
@@ -11002,7 +11013,7 @@ void ShowCharInspector(void)
         WCHAR szHex[24], szDec[40];
         U64ToHex(szHex, qwOff);
         FormatU64Locale(szDec, (int)_countof(szDec), qwOff);
-        wsprintfW(szOff, L"0x%s (%s)", szHex, szDec);
+        wnsprintfW(szOff, (int)_countof(szOff), L"0x%s (%s)", szHex, szDec);
     }
     else
     {
@@ -11017,7 +11028,7 @@ void ShowCharInspector(void)
     }
     szGlyph[w] = L'\0';
     WCHAR szText[400];
-    wsprintfW(szText,
+    wnsprintfW(szText, (int)_countof(szText),
         L"Character: %s\r\n\r\nCode point: U+%04X  (%I64u)\r\nUTF-8 bytes: %s\r\nUTF-16 units: %d\r\n\r\nLine %d, column %d\r\nFile offset: %s",
         szGlyph, uc, (ULONGLONG)uc, szU8, cchChar,
         (iLine < 0) ? 0 : iLine + 1, iPos - iLS + 1, szOff);
@@ -11254,42 +11265,37 @@ void CopyHexAs(int iFmt)
     WCHAR* psz = new (std::nothrow) WCHAR[cchCapSz];
     if (psz == nullptr) { StatusFlash(L"Not enough memory for the copy."); return; }
     int w = 0;
-    if (iFmt == COPYFMT_C)
-        w += wsprintfW(psz + w, L"unsigned char data[] = {\r\n");
-    else if (iFmt == COPYFMT_ASM)
-        w += wsprintfW(psz + w, L"db ");
-    else if (iFmt == COPYFMT_PHP)
-        w += wsprintfW(psz + w, L"$data = [\r\n");
-    else if (iFmt == COPYFMT_JS)
-        w += wsprintfW(psz + w, L"const data = new Uint8Array([\r\n");
-    else if (iFmt == COPYFMT_PYTHON)
-        w += wsprintfW(psz + w, L"data = bytes([\r\n");
-    else if (iFmt == COPYFMT_PASCAL)
-        w += wsprintfW(psz + w, L"const\r\n  data: array[0..%u] of Byte = (\r\n", (cb > 0) ? (unsigned)(cb - 1) : 0u);
-    else if (iFmt == COPYFMT_JSON)
-        w += wsprintfW(psz + w, L"[\r\n");
-    else if (iFmt == COPYFMT_JAVA)
-        w += wsprintfW(psz + w, L"byte[] data = {\r\n");
+    // Table-driven headers for the static (no size argument) formats.
+    // PASCAL / RUST need the byte count — handled as special cases below.
+    static const WCHAR* const kHdr[] = {
+        /* C */      L"unsigned char data[] = {\r\n",
+        /* ASM */    L"db ",
+        /* PHP */    L"$data = [\r\n",
+        /* JS */     L"const data = new Uint8Array([\r\n",
+        /* PYTHON */ L"data = bytes([\r\n",
+        /* PASCAL */ nullptr,   // needs size
+        /* JSON */   L"[\r\n",
+        /* JAVA */   L"byte[] data = {\r\n",
+        /* RUST */   nullptr,   // needs size
+        /* GO */     L"data := []byte{\r\n",
+        /* CSHARP */ L"byte[] data = {\r\n",
+        /* SWIFT */  L"let data: [UInt8] = [\r\n",
+        /* KOTLIN */ L"val data = byteArrayOf(\r\n",
+        /* RUBY */   L"data = [\r\n",
+        /* BASIC */  L"Dim data() As Byte = {\r\n",
+        /* SQL */    L"-- byte array\r\nARRAY[\r\n",
+        /* HTML */   L"<!-- byte array -->\r\nconst data = [\r\n",
+        /* LOG */    L"# log payload bytes\r\ndata = [\r\n",
+    };
+    if (iFmt == COPYFMT_PASCAL)
+        w += wnsprintfW(psz + w, cchCap - w, L"const\r\n  data: array[0..%u] of Byte = (\r\n", (cb > 0) ? (unsigned)(cb - 1) : 0u);
     else if (iFmt == COPYFMT_RUST)
-        w += wsprintfW(psz + w, L"let data: [u8; %u] = [\r\n", (unsigned)cb);
-    else if (iFmt == COPYFMT_GO)
-        w += wsprintfW(psz + w, L"data := []byte{\r\n");
-    else if (iFmt == COPYFMT_CSHARP)
-        w += wsprintfW(psz + w, L"byte[] data = {\r\n");
-    else if (iFmt == COPYFMT_SWIFT)
-        w += wsprintfW(psz + w, L"let data: [UInt8] = [\r\n");
-    else if (iFmt == COPYFMT_KOTLIN)
-        w += wsprintfW(psz + w, L"val data = byteArrayOf(\r\n");
-    else if (iFmt == COPYFMT_RUBY)
-        w += wsprintfW(psz + w, L"data = [\r\n");
-    else if (iFmt == COPYFMT_BASIC)
-        w += wsprintfW(psz + w, L"Dim data() As Byte = {\r\n");
-    else if (iFmt == COPYFMT_SQL)
-        w += wsprintfW(psz + w, L"-- byte array\r\nARRAY[\r\n");
-    else if (iFmt == COPYFMT_HTML)
-        w += wsprintfW(psz + w, L"<!-- byte array -->\r\nconst data = [\r\n");
-    else if (iFmt == COPYFMT_LOG)
-        w += wsprintfW(psz + w, L"# log payload bytes\r\ndata = [\r\n");
+        w += wnsprintfW(psz + w, cchCap - w, L"let data: [u8; %u] = [\r\n", (unsigned)cb);
+    else if (iFmt >= 0 && iFmt <= COPYFMT_LOG && kHdr[iFmt] != nullptr)
+    {
+        const WCHAR* h = kHdr[iFmt];
+        while (*h && w + 1 < cchCap) psz[w++] = *h++;
+    }
 
     for (DWORD i = 0; i < cb; i++)
     {
@@ -11314,36 +11320,32 @@ void CopyHexAs(int iFmt)
         }
     }
 
-    if (iFmt == COPYFMT_C || iFmt == COPYFMT_JAVA || iFmt == COPYFMT_CSHARP)
-        w += wsprintfW(psz + w, L"\r\n};");
-    else if (iFmt == COPYFMT_PHP)
-        w += wsprintfW(psz + w, L"\r\n];");
-    else if (iFmt == COPYFMT_JS)
-        w += wsprintfW(psz + w, L"\r\n]);");
-    else if (iFmt == COPYFMT_PYTHON)
-        w += wsprintfW(psz + w, L"\r\n])");
-    else if (iFmt == COPYFMT_PASCAL)
-        w += wsprintfW(psz + w, L"\r\n  );");
-    else if (iFmt == COPYFMT_JSON)
-        w += wsprintfW(psz + w, L"\r\n]");
-    else if (iFmt == COPYFMT_RUST)
-        w += wsprintfW(psz + w, L"\r\n];");
-    else if (iFmt == COPYFMT_GO)
-        w += wsprintfW(psz + w, L"\r\n}");
-    else if (iFmt == COPYFMT_SWIFT)
-        w += wsprintfW(psz + w, L"\r\n]");
-    else if (iFmt == COPYFMT_KOTLIN)
-        w += wsprintfW(psz + w, L"\r\n)");
-    else if (iFmt == COPYFMT_RUBY)
-        w += wsprintfW(psz + w, L"\r\n].pack('C*')");
-    else if (iFmt == COPYFMT_BASIC)
-        w += wsprintfW(psz + w, L"\r\n}");
-    else if (iFmt == COPYFMT_SQL)
-        w += wsprintfW(psz + w, L"\r\n]::smallint[]");
-    else if (iFmt == COPYFMT_HTML)
-        w += wsprintfW(psz + w, L"\r\n];");
-    else if (iFmt == COPYFMT_LOG)
-        w += wsprintfW(psz + w, L"\r\n]");
+    // Table-driven footers (index == COPYFMT_* for the array formats).
+    static const WCHAR* const kFtr[] = {
+        /* C */      L"\r\n};",
+        /* ASM */    L"",
+        /* PHP */    L"\r\n];",
+        /* JS */     L"\r\n]);",
+        /* PYTHON */ L"\r\n])",
+        /* PASCAL */ L"\r\n  );",
+        /* JSON */   L"\r\n]",
+        /* JAVA */   L"\r\n};",
+        /* RUST */   L"\r\n];",
+        /* GO */     L"\r\n}",
+        /* CSHARP */ L"\r\n};",
+        /* SWIFT */  L"\r\n]",
+        /* KOTLIN */ L"\r\n)",
+        /* RUBY */   L"\r\n].pack('C*')",
+        /* BASIC */  L"\r\n}",
+        /* SQL */    L"\r\n]::smallint[]",
+        /* HTML */   L"\r\n];",
+        /* LOG */    L"\r\n]",
+    };
+    if (iFmt >= 0 && iFmt <= COPYFMT_LOG && kFtr[iFmt] != nullptr && kFtr[iFmt][0] != L'\0')
+    {
+        const WCHAR* f = kFtr[iFmt];
+        while (*f && w + 1 < cchCap) psz[w++] = *f++;
+    }
     psz[w] = L'\0';
     bOk = ClipboardSetText(hWndMain, psz, w, false);
     delete[] psz;
@@ -25518,11 +25520,11 @@ void UpdateStatusBar(bool bForce)
             WCHAR szHexA[24], szLen[32];
             U64ToHex(szHexA, qwA);
             FormatU64Locale(szLen, _countof(szLen), qwLen);
-            wsprintfW(szPos, L"Offset %sh->%sh  Len=%s  |  %d%%", szHexA, szHex, szLen, iPct);
+            wnsprintfW(szPos, (int)_countof(szPos), L"Offset %sh->%sh  Len=%s  |  %d%%", szHexA, szHex, szLen, iPct);
         }
         else
         {
-            wsprintfW(szPos, L"Offset 0x%s (%s)  |  %d%%", szHex, szDec, iPct);
+            wnsprintfW(szPos, (int)_countof(szPos), L"Offset 0x%s (%s)  |  %d%%", szHex, szDec, iPct);
         }
     }
     else if (g_bFilter)
@@ -26048,7 +26050,7 @@ void SearchPrev(bool bShowError)
         if (bShowError)
         {
             WCHAR szText[160];
-            wsprintfW(szText, L"Cannot find \"%s\".", szFind);
+            wnsprintfW(szText, (int)_countof(szText), L"Cannot find \"%s\".", szFind);
             AppMsgBox((hDlgFind != nullptr) ? hDlgFind : hWndMain, szText, L"Find", MB_OK | MB_ICONINFORMATION);
         }
         return;
@@ -26293,11 +26295,11 @@ void FindAllMatches(void)
     WCHAR sz[160];
     if (cHits == 0)
     {
-        wsprintfW(sz, L"Cannot find \"%s\"", szFind);
+        wnsprintfW(sz, (int)_countof(sz), L"Cannot find \"%s\"", szFind);
         AppMsgBox(hWndMain, sz, L"Find All", MB_OK | MB_ICONINFORMATION);
         return;
     }
-    wsprintfW(sz, bCapped ? L"%d+ matches (count capped)" : L"%d match(es)", cHits);
+    wnsprintfW(sz, (int)_countof(sz), bCapped ? L"%d+ matches (count capped)" : L"%d match(es)", cHits);
     StatusFlash(sz);
     if (iFirst >= 0)
     {
@@ -26469,13 +26471,13 @@ void PrintCurrentView(void)
         // check outranks the cancel note: the ESC press and the dead page can
         // coincide, and the user must hear about the lost pages either way.
         WCHAR sz[72];
-        wsprintfW(sz, L"The printer stopped accepting pages at page %d.", cPages);
+        wnsprintfW(sz, (int)_countof(sz), L"The printer stopped accepting pages at page %d.", cPages);
         StatusFlash(sz);
     }
     else if (bCancel)
     {
         WCHAR sz[64];
-        wsprintfW(sz, L"Print cancelled at page %d.", cPages);
+        wnsprintfW(sz, (int)_countof(sz), L"Print cancelled at page %d.", cPages);
         StatusFlash(sz);
     }
     else if (bDone)
@@ -26544,7 +26546,7 @@ void OpenFreezeColsDialog(HWND hWnd)
         if (g_tv.hWnd) InvalidateRect(g_tv.hWnd, nullptr, FALSE);
         WCHAR sz[64];
         if (g_iFreezeCols > 0)
-            wsprintfW(sz, L"Frozen columns: %d", g_iFreezeCols);
+            wnsprintfW(sz, (int)_countof(sz), L"Frozen columns: %d", g_iFreezeCols);
         else
             lstrcpynW(sz, L"Column freeze off.", _countof(sz));
         StatusFlash(sz);

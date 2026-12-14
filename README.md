@@ -1,5 +1,18 @@
 # 4More
 
+## 16.05 — stable close-out
+
+Third independent hardening / simplification pass:
+
+- **Bugfix**: Data Inspector selection-CRC line now advances the write pointer and uses remaining capacity (`wnsprintfW`). Character-at-caret dialog uses bounded formatters.
+- **Unification**: File attribute list in Properties is table-driven. Copy-as-array headers and footers for 18 language formats are table-driven (two static tables + two size-parameter special cases) — removes a long if/else chain and ~40 `wsprintfW` calls.
+- **Performance**: `HexCaretOffset` marked `FORCEINLINE`. More fixed-buffer status and dialog formatters converted to `wnsprintfW` with capacity.
+- **Counts**: `wsprintfW` 148 → ~98; `wnsprintfW` 113 → ~126.
+- **Version identity**: `APP_VERSION` / `.rc` / manifest → **16.05**.
+
+No intentional functional behaviour change relative to 16.02. Declared stable.
+
+## 16.04 — stable close-out (second full pass)
 ## 16.04 — stable close-out (second full pass)
 
 Second independent hardening pass over the whole tree after 16.03:

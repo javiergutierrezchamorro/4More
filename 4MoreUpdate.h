@@ -1,4 +1,4 @@
-// 4MoreUpdate.h — check for new version / self-update (Build 16.04)
+// 4MoreUpdate.h — check for new version / self-update (Build 16.05)
 // ---------------------------------------------------------------------------------------
 // The surface 4More.cpp consumes. The worker thread lives entirely inside
 // 4MoreUpdate.cpp; it posts WM_APP_UPDATEDONE when done (wParam = started

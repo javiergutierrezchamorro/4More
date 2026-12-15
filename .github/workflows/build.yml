@@ -14,8 +14,10 @@
 # mirror and silently installed, so CI never depends on the runner image's
 # preinstalled version. The archives keep the classic exe names
 # (4More32.exe / 4More64.exe / 4MoreA64.exe) with the lang_XX.ini catalogues
-# and the CHANGES notes beside them. Every push to main builds; a tag push
-# (v*) also publishes the ZIPs as a GitHub Release.
+# and the CHANGES notes beside them. Every push to main builds AND
+# publishes a rolling "continuous" release (tag: continuous, prerelease,
+# never "latest"); a tag push (v*) publishes an official versioned
+# release that IS marked as "latest" on the Releases page.
 name: build
 
 on:
@@ -184,7 +186,10 @@ jobs:
           path: ${{ steps.pack.outputs.archive }}
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Runs after a successful build on every push to main (rolling
+    # "continuous" release) and on every tag v* push (official versioned
+    # release). Skipped for pull_request builds so PRs never publish.
+    if: github.event_name != 'pull_request'
     needs: build
     runs-on: windows-latest
     permissions:
@@ -197,7 +202,33 @@ jobs:
           merge-multiple: true
           path: dist
 
-      - name: Publish the release
+      - name: Publish the rolling "continuous" release (push to main)
+        # Every push to main creates or updates a single rolling release
+        # tagged "continuous". The tag moves to the latest commit; the
+        # three ZIP assets (4More-x86.zip / 4More-x64.zip / 4More-ARM64.zip)
+        # are replaced in place. prerelease + make_latest=false keep it
+        # out of the "Latest" spotlight so official v* releases stay there.
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: continuous
+          name: Continuous build
+          body: |
+            Auto-built from the latest commit on `main`.
+
+            Commit: ${{ github.sha }}
+            Build:  ${{ github.run_id }}
+            Source: ${{ github.server_url }}/${{ github.repository }}/commit/${{ github.sha }}
+          files: dist/*.zip
+          prerelease: true
+          make_latest: 'false'
+
+      - name: Publish the official versioned release (tag v* push)
+        # A tag push like v17.13 publishes a proper versioned release
+        # marked as "latest" on the Releases page. The tag already exists
+        # (you pushed it), so the action just attaches the three ZIPs.
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*.zip
+          make_latest: 'true'

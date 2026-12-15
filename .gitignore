@@ -1,0 +1,22 @@
+# IDE state (the original ".*" was too broad — it hid .github/ too)
+.vs/
+.vscode/
+
+# Build artifacts
+*.log
+*.recipe
+*.iobj
+*.obj
+*.res
+*.lastbuildstate
+*.tlog
+*.FileListAbsolute.txt
+
+# Build output directories
+Release/
+x64/
+4More/
+
+# Pre-built binaries — never track these, CI produces them fresh
+*.exe
+*.zip

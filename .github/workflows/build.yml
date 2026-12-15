@@ -1,0 +1,166 @@
+# 4More 17.13 — CI/CD: builds the three Windows targets with MSVC, with the
+# Visual Studio toolset itself refreshed to the latest release before every
+# build (the documented `update` verb), packs the
+# executables with the LATEST UPX (downloaded straight from the upx/upx GitHub
+# release — no Chocolatey lag) using the exact _DoIt.bat invocation:
+#   upx --ultra-brute --no-lzma --overlay=strip
+# UPX 5.x supports arm64pe, so all three platforms are packed (the step still
+# continues on error for robustness). The result is archived as a ZIP made
+# with 7-Zip at maximum Deflate settings:
+#   7z a -tzip -mx=9 -mfb=258 -mm=Deflate
+# (-mx=9 ultra, word size 258 = the Deflate maximum; -md/-ms are NOT valid
+# for zip — Deflate has a fixed 32K window. Verified with 7-Zip 26.06.)
+# 7-Zip itself is pulled as the latest release from the ip7z/7zip GitHub
+# mirror and silently installed, so CI never depends on the runner image's
+# preinstalled version. The archives keep the classic exe names
+# (4More32.exe / 4More64.exe / 4MoreA64.exe) with the lang_XX.ini catalogues
+# and the CHANGES notes beside them. Every push to main builds; a tag push
+# (v*) also publishes the ZIPs as a GitHub Release.
+name: build
+
+on:
+  push:
+    branches: [main]      # every commit to main builds (artifacts as the safety net)
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false                # one platform failing must not hide the others
+      matrix:
+        include:
+          - platform: Win32
+            exe: 4More32.exe          # the classic x86 build name
+          - platform: x64
+            exe: 4More64.exe
+          - platform: ARM64
+            exe: 4MoreA64.exe
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update the Visual Studio toolset to the latest release
+        id: vstools
+        # The compiler must not lag behind the runner image either: the
+        # documented `update` verb (with the REQUIRED --installPath) brings
+        # the instance to the latest released toolset before the build. Exit
+        # 3010 also counts (success, reboot deferred by --norestart). If the
+        # updater ever fails, continue-on-error keeps the build alive with
+        # the image's toolset — never a broken pipeline over this.
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $setup = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -property installationPath
+          if (-not $vsPath) { throw "no Visual Studio instance found" }
+          # documented: run the installer from a different working directory
+          Push-Location $env:RUNNER_TEMP
+          & $setup update --installPath $vsPath --quiet --norestart
+          $rc = $LASTEXITCODE
+          Pop-Location
+          if ($rc -eq 0 -or $rc -eq 3010) { Write-Host "VS toolset updated (exit $rc)" }
+          else { Write-Warning "VS update exit $rc — building with the image toolset" }
+          # record exactly which compiler builds the exes
+          $cl = Get-ChildItem "$vsPath\VC\Tools\MSVC\*\bin\HostX64\x64\cl.exe" -ErrorAction SilentlyContinue |
+                Sort-Object FullName -Descending | Select-Object -First 1
+          if ($cl) { & $cl 2>&1 | Select-Object -First 1 }
+
+      - name: Add MSBuild to PATH
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build ${{ matrix.platform }} (Release)
+        run: msbuild 4More.sln /m /p:Configuration=Release /p:Platform=${{ matrix.platform }}
+
+      - name: Install the latest UPX (from the upx/upx release)
+        id: upx
+        # Resolves the newest release through the /releases/latest redirect —
+        # no API call, no rate limit, no Chocolatey lag. UPX 5.x handles
+        # i386 / amd64 / arm64 PE.
+        shell: pwsh
+        run: |
+          $loc = (Invoke-WebRequest -Uri 'https://github.com/upx/upx/releases/latest' -MaximumRedirection 0 -ErrorAction SilentlyContinue).Headers.Location
+          $tag = ($loc -split '/tag/')[-1]          # e.g. v5.3.1
+          $ver = $tag.TrimStart('v')
+          Write-Host "UPX latest: $ver"
+          $url = "https://github.com/upx/upx/releases/download/$tag/upx-$ver-win64.zip"
+          Invoke-WebRequest $url -OutFile "$env:RUNNER_TEMP\upx.zip"
+          Expand-Archive "$env:RUNNER_TEMP\upx.zip" -DestinationPath "$env:RUNNER_TEMP\upx"
+          $exe = (Get-ChildItem "$env:RUNNER_TEMP\upx" -Recurse -Filter upx.exe | Select-Object -First 1).FullName
+          & $exe --version | Select-Object -First 1
+          "upx=$exe" >> $env:GITHUB_OUTPUT
+
+      - name: Install the latest 7-Zip (from the ip7z/7zip release)
+        id: seven
+        shell: pwsh
+        run: |
+          $loc = (Invoke-WebRequest -Uri 'https://github.com/ip7z/7zip/releases/latest' -MaximumRedirection 0 -ErrorAction SilentlyContinue).Headers.Location
+          $tag = ($loc -split '/tag/')[-1]          # e.g. 26.06
+          Write-Host "7-Zip latest: $tag"
+          $url = "https://github.com/ip7z/7zip/releases/download/$tag/7z$($tag -replace '\.','')-x64.exe"
+          Invoke-WebRequest $url -OutFile "$env:RUNNER_TEMP\7z-install.exe"
+          & "$env:RUNNER_TEMP\7z-install.exe" /S    # NSIS silent install to Program Files
+          $seven = "C:\Program Files\7-Zip\7z.exe"
+          if (-not (Test-Path $seven)) { throw "7z.exe not found after install" }
+          "seven=$seven" >> $env:GITHUB_OUTPUT
+
+      - name: Rename and stage
+        id: stage
+        shell: pwsh
+        run: |
+          # default OutDir layout: <Platform>\Release\4More.exe
+          $exe = Get-ChildItem -Recurse -Filter 4More.exe |
+                 Where-Object { $_.FullName -match '\\Release\\' } |
+                 Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $exe) { throw "4More.exe not found for ${{ matrix.platform }}" }
+          $stage = "$env:RUNNER_TEMP\stage"
+          Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory $stage | Out-Null
+          Copy-Item $exe.FullName "$stage\${{ matrix.exe }}"   # the classic name
+          Copy-Item lang_*.ini $stage                           # the language catalogues
+          Copy-Item CHANGES*.md $stage -ErrorAction SilentlyContinue
+          "stage=$stage" >> $env:GITHUB_OUTPUT
+
+      - name: Pack with UPX (the _DoIt.bat invocation)
+        # --ultra-brute --no-lzma --overlay=strip, exactly like the local
+        # _DoIt.bat. continue-on-error only so a future UPX regression on
+        # arm64pe ships the exe unpacked instead of failing the platform.
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          & "${{ steps.upx.outputs.upx }}" --ultra-brute --no-lzma --overlay=strip "${{ steps.stage.outputs.stage }}\${{ matrix.exe }}"
+
+      - name: Archive as ZIP with 7-Zip at maximum compression
+        id: pack
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\4More-${{ matrix.platform }}.zip"
+          & "${{ steps.seven.outputs.seven }}" a -tzip -mx=9 -mfb=258 -mm=Deflate $zip "${{ steps.stage.outputs.stage }}\*" | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7z failed" }
+          "archive=$zip" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 4More-${{ matrix.platform }}
+          path: ${{ steps.pack.outputs.archive }}
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write     # default GITHUB_TOKEN is read-only — without this
+                          # the release step dies with HTTP 403
+    steps:
+      - name: Collect the three archives
+        uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          path: dist
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip

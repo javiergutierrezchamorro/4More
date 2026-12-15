@@ -169,6 +169,7 @@
 #define IDD_FINDINFILES                 134
 #define IDD_COMPARE                     135
 #define IDC_CMP_LIST                    1118
+#define IDC_JSONTREE                    1158   // 17.02: the structured TreeView child id (was sharing IDC_MY4MORE)
 #define IDC_CMP_PREVIEW                 1119
 #define IDC_CMP_GO                      1120
 #define IDC_CMP_NEXT                    1121
@@ -221,6 +222,7 @@
 #define ID_PREF_TAILJUMP                1139    // TailJumpFirst
 #define ID_PREF_WHOLEWORD               1140    // Find whole-word default
 #define ID_PREF_THEME                   1141    // theme combo
+#define ID_PREF_LANG                    1146    // 17.10: language combo (Auto/English/catalogues)
 #define ID_PREF_MINTOTRAY               1148    // Minimize to system tray
 #define ID_TRAY_OPEN                    32950   // tray context: Open (not in ID_SYN_* range)
 #define ID_TRAY_EXIT                    32951   // tray context: Exit
@@ -240,6 +242,22 @@
 #define ID_HELP_CHECKUPD                32968   // 15.11: Help > Check for New Version (manual check + download)
 #define ID_PREF_UPDCHK                  1153    // 15.11: Preferences > Behavior: automatically check for updates
 
+// 17.00: Syntax Highlight grows INI / Markdown / PowerShell / Shell. The menu
+// stays alphabetical AFTER None, so the enum and the keyword tables follow it.
+#define ID_SYN_INI                      32969
+#define ID_SYN_MARKDOWN                 32970
+#define ID_SYN_POWERSHELL               32971
+#define ID_SYN_SHELL                    32972
+#define ID_VIEW_PRESENT                 32973   // 17.00: View > Presentation Mode (one shortcut hides every chrome)
+#define ID_CSV_NUMFMT                   32974   // 17.00: CSV number format on the caret column
+#define ID_VIEW_JSONTREE                32975   // 17.00: JSON collapsible tree (View > Mode)
+#define ID_VIEW_XMLTREE                 32976   // 17.02: XML collapsible tree (View > Mode > Structured)
+#define IDD_FIND                        143     // 17.00: own Find dialog (history combobox)
+#define IDC_FIND_COMBO                  1154
+#define IDC_FIND_CASE                   1155
+#define IDC_FIND_WORD                   1156
+#define IDC_FIND_REGEX                  1157
+
 #define IDD_BOOKMARKS                   142     // Bookmarks manager dialog
 #define IDC_BM_LIST                     1149
 #define IDC_BM_GOTO                     1150
@@ -251,9 +269,9 @@
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NO_MFC                     1
-#define _APS_NEXT_RESOURCE_VALUE        143
-#define _APS_NEXT_COMMAND_VALUE         32969
-#define _APS_NEXT_CONTROL_VALUE         1154
+#define _APS_NEXT_RESOURCE_VALUE        144
+#define _APS_NEXT_COMMAND_VALUE         32976
+#define _APS_NEXT_CONTROL_VALUE         1158
 #define _APS_NEXT_SYMED_VALUE           110
 #endif
 #endif

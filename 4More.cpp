@@ -24,7 +24,7 @@
      InitInstance + ApplyScaleAll; RdU16/RdU32 shared by EXIF and UTF-32 (ExifGet*
      / U32At are FORCEINLINE aliases).
    - SIMD: SSE2 (x86/x64) / NEON (ARM64) twins + ACLE CRC32 intact.
-   - Version identity: APP_VERSION / rc / manifest → 16.05.
+   - Version identity: APP_VERSION / rc / manifest → 17.01.
 
    16.05 — stable close-out
    - Data Inspector: CRC line now advances the write pointer and uses remaining
@@ -34,7 +34,7 @@
      static tables + two size-parameter special cases). ~40 wsprintfW removed.
    - HexCaretOffset FORCEINLINE. More fixed-buffer status/dialog formatters
      converted to wnsprintfW with capacity.
-   - Version identity: APP_VERSION / rc / manifest → 16.05.
+   - Version identity: APP_VERSION / rc / manifest → 17.01.
 
    16.04 — stable close-out (second full pass)
 
@@ -80,7 +80,7 @@
 #undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
 #endif
-#define APP_VERSION L"16.05"                // the single version constant (the update UA reads it)
+#define APP_VERSION L"17.13"                // the single version constant (the update UA reads it)
 #include "4More.h"
 #include "4MoreZip.h"
 #include "4MoreUpdate.h"                    // 15.11: check for new version / self-update
@@ -668,7 +668,6 @@ static bool g_bDocMode = false;         // current page is a harvested document 
 static BYTE* g_pDocXmlRaw = nullptr;    // original XML bytes for text↔XML toggle
 static DWORD g_cbDocXmlRaw = 0;
 static UINT uTaskbarCreatedMsg = 0;     // broadcast by Explorer when the taskbar is (re)created
-UINT uFindMsg;
 HWND hWndMain;                                  // main window: ESC close + View menu updates
 BYTE* pFileBytes;                               // raw bytes loaded (bounded by the view caps): source of every view
 DWORD cbFile;                                   // valid bytes in pFileBytes
@@ -696,20 +695,35 @@ bool g_bDark = false;                           // effective dark chrome (Dark /
 bool g_bBorland = false;                        // 8.00/8.01: Borland palette (blue bg, white text)
 ULONGLONG g_qwPendingLine = 0;                  // 6.18: +N on the command line: the line to go to once the first load is shown
 int g_iGuideCol = 0;                            // 11.01: V-style column guide (0 = off; set by clicking the ruler)
+// --- 17.00: Presentation Mode (View > Presentation Mode, F11) ---
+// One shortcut hides EVERY chrome: menu bar, status bar, ruler, line numbers,
+// tab strip. The toggles it borrowed are remembered and RESTORED on exit —
+// the user's own View settings are never lost. A second F11 (or ESC, through
+// the existing idle chain) leaves the mode.
+struct PresentState {
+    bool bOn = false;
+    bool bRuler = false, bLineNums = false, bGreenbar = false, bHilite = false;
+    WINDOWPLACEMENT wpPrev = {};
+};
+static PresentState g_present;
+static void TogglePresentationMode(void);
 bool g_bRememberPos = true;                    // 6.17: INI RememberPosition=0: do not reopen files where they were left
 // --- 6.22: highlight-all, filter, whole-file find, hash, watcher, session ---
 bool g_bHiliteAll = true;                      // Options > Highlight Matches: paint every hit of the Find pattern (INI HighlightAll)
 // Syntax Highlight language (View menu). SynLang enum is declared just below.
 enum SynLang {
     // Must match ID_SYN_NONE.. and the alphabetical View > Syntax menu (None first).
+    // 17.00: INI / Markdown / PowerShell / Shell join, in the menu's alphabetical order.
     SYN_LANG_NONE = 0,
     SYN_LANG_ASM, SYN_LANG_BASIC, SYN_LANG_CPP, SYN_LANG_CSHARP, SYN_LANG_GO,
-    SYN_LANG_HTML, SYN_LANG_JAVA, SYN_LANG_JS, SYN_LANG_JSON, SYN_LANG_KOTLIN,
-    SYN_LANG_LOG, SYN_LANG_PASCAL, SYN_LANG_PHP, SYN_LANG_PYTHON, SYN_LANG_RUBY,
-    SYN_LANG_RUST, SYN_LANG_SQL, SYN_LANG_SWIFT,
+    SYN_LANG_HTML, SYN_LANG_INI, SYN_LANG_JAVA, SYN_LANG_JS, SYN_LANG_JSON,
+    SYN_LANG_KOTLIN, SYN_LANG_LOG, SYN_LANG_MARKDOWN, SYN_LANG_PASCAL,
+    SYN_LANG_PHP, SYN_LANG_POWERSHELL, SYN_LANG_PYTHON, SYN_LANG_RUBY,
+    SYN_LANG_RUST, SYN_LANG_SHELL, SYN_LANG_SQL, SYN_LANG_SWIFT,
     SYN_LANG_COUNT
 };
 int  g_iSyntaxLang = 0;                        // 0=None, 1..=languages (set from extension on open)
+WCHAR g_szLangPref[16] = {};                     // 17.00: INI Language= ("" = auto: OS UI language, "en" = English, "es"/"it"/... = lang_XX.ini)
 
 bool g_bFilter = false;                        // Options > Filter Lines: the page shows ONLY the lines matching the Find pattern
 int* g_pFilterOrig = nullptr;                  // while filtered: original line number of each shown line (gutter labels + status)
@@ -1016,6 +1030,15 @@ static int   g_csvSortCol = -1;
 static bool  g_csvSortDesc = false;
 static int   g_csvFilCol = -1;
 static WCHAR g_csvFilPat[128] = {};
+// 17.00: per-column NUMBER FORMAT for the CSV table. g_csvFmtCol is the
+// column it applies to (-1 = none); g_iCsvFmt is the format mode:
+//   0 = raw (as in the file)   1 = thousands separators
+//   2 = 2-decimals money       3 = scientific
+//   4 = hexadecimal (integers) 5 = percentage
+// The renderer formats at emit() time; sort/filter keep the RAW cell text
+// (the model never changes, only the view). Cols with no numbers are refused.
+static int   g_csvFmtCol = -1;
+static int   g_iCsvFmt = 0;
 // 11.07: layout for the active-column blue band (character columns → pixels in paint)
 static int   g_csvGutW = 3;                    // width of the "#" record gutter
 static int   g_csvActiveCol = -1;              // sorted col, else caret col, else -1
@@ -1202,7 +1225,38 @@ struct TextViewState
                             //      TV_UpdateCurLine repaints only the rows that change
 };
 
-static TextViewState g_tv = {};   // the one and only text view instance
+// 17.10: SPLIT VIEW STEP 0 — the single instance becomes a POOL plus an
+// ACTIVE POINTER. Every "g_tv->member" in the 326 existing call sites keeps
+// compiling unchanged (pointer member access has the same syntax); the seam
+// is GWLP_USERDATA (the edit control has carried &g_tv since 5.x — the
+// TV_* helpers read the state THROUGH the window now, not through a global).
+// A split view later = two windows, each with its own TextViewState in the
+// pool, TV_Active() answering the focus owner; nothing else changes.
+static TextViewState g_tvPool[2] = {};            // pane 0 (top/left) + pane 1
+static TextViewState* g_tv = &g_tvPool[0];        // the ACTIVE pane (TV_Active())
+// 17.10: split view accessor — today the active pane only (STEP 0: the
+// pointer seam; the two-pane UI itself is the NEXT project step)
+static TextViewState* TV_Active(void)
+{
+    return g_tv;
+}
+
+// 17.11: THE REAL SPLIT VIEW — pane B is a second V5TextView window on the
+// SAME document (pool slot 1). 6.24 "Split" launched a second PROCESS
+// because the program was a singleton; 17.10 landed the seam (pool +
+// TV_Active + per-window USERDATA), this lands the feature. Focus decides
+// the active pane: WM_SETFOCUS flips g_tv, and every frame helper (find,
+// goto, copy, bookmarks, status bar) follows the focused pane.
+static bool g_bSplitView = false;                 // the split is on
+static HWND  g_hEditB = nullptr;                  // pane B's window (V5_TEXTVIEW_CLASS)
+static int   g_iSplitRatio = 500;                 // permille of the edit height for the TOP pane (100..900)
+static bool  s_bDragSplit = false;                // the divider is being dragged
+// 17.12: one spelling for "drop the three flag-tied brushes" (it used to be
+// three copied blocks: the control's WM_DESTROY, the theme reflatten and —
+// before 17.12 — nowhere else). The lazy bookmark-dot tools (hbrBmDot /
+// hpenBmDot) are NOT here: the theme reflatten deliberately keeps them for
+// the session (5.9); only the destroy path drops them.
+static void TvFreeFlagBrushes(TextViewState* pS);
 static WCHAR* g_pViewText = nullptr;   // V5: current view text buffer (owned, freed on next delivery or exit)
 
 // 5.6/5.7: one-entry-per-slot memos of TV_LineFromChar. The caret does not
@@ -1536,14 +1590,17 @@ static void ThemeApply(void)
         }
     }
     // the band brushes were created with the old colours: drop them, TV_SyncState makes new ones
-    if (g_tv.hbrGreen != nullptr) { DeleteObject(g_tv.hbrGreen); g_tv.hbrGreen = nullptr; }
-    if (g_tv.hbrHilite != nullptr) { DeleteObject(g_tv.hbrHilite); g_tv.hbrHilite = nullptr; }
-    if (g_tv.hbrBookmark != nullptr) { DeleteObject(g_tv.hbrBookmark); g_tv.hbrBookmark = nullptr; }
+    TvFreeFlagBrushes(g_tv);                // 17.12: one helper for both panes
+    // 17.11/17.12: pane B's brushes follow the theme too (the sync below recreates them)
+    if (g_hEditB != nullptr)
+    {
+        TvFreeFlagBrushes(&g_tvPool[1]);
+    }
     if (hEdit != nullptr)
     {
         TV_SyncState();
         ImageReflatten();
-        g_tv.bGutterDirty = true;
+        g_tv->bGutterDirty = true;
         // 10.36: the STARTUP pass (from InitInstance, before ShowWindow)
         // invalidated a HIDDEN control — pure scheduling waste, the first
         // real paint covers it. Later passes (theme menu, WM_SETTINGCHANGE)
@@ -1605,6 +1662,8 @@ struct TVMappedView
 // Defined next to MapFileRange (below). Idempotent: a zeroed struct makes the
 // call a harmless no-op, so the destructor can always run it.
 static void UnmapFileRange(TVMappedView* pV);
+// 17.00: MapFileRange too (WfWindowFor, the whole-file find's windowed map, sits far above the definition)
+static bool MapFileRange(HANDLE hFile, ULONGLONG qwOff, DWORD cbLen, DWORD dwGran, TVMappedView* pOut);
 
 struct LoadJob
 {
@@ -1876,6 +1935,8 @@ void ToggleContextMenu(void);                  // 8.13
 void EnterListerMode(const WCHAR* pszDir, const WCHAR* pszSelectLeaf = nullptr);   // 8.13 Phase 2; 12.11: pszSelectLeaf lands on the scan job (the search ran on the emptied list)
 bool ListerSelFilePath(WCHAR* pszOut, int cch);   // 15.03: full path of the selected Lister file entry (nullptr = predicate only)
 static void CsvSortCmd(void);                  // 9.01: F6 in CSV mode
+static void CsvNumFmtCmd(void);                // 17.00: F9 in CSV mode (column number format)
+static bool CsvFormatCell(const std::wstring& src, std::wstring& out);   // 17.00: renderer helper (def with the CSV code)
 static void CsvFilterCmd(void);                // 9.01: F7
 static void CsvClearCmd(void);                 // 9.01: F8
 static void CsvHeaderCmd(void);                // 9.01: View > CSV Columns > First Row is Header
@@ -2970,7 +3031,7 @@ static bool ImageFlattenAlpha(void* pBits, size_t cPx)
         while (i + 4 <= cPx)
         {
             TV_PREFETCH(d + i + 16);
-            const uint32x4_t v = vld1q_u32(d + i);
+            const uint32x4_t v = vld1q_u32((const uint32_t*)(d + i));   // 17.01 ARM64/mingw: DWORD(unsigned long) → uint32_t*
             const uint32x4_t a = vandq_u32(v, vAMask);
             if (vminvq_u32(vceqq_u32(a, vOpaque)) == 0xFFFFFFFFu)
             {
@@ -2979,7 +3040,7 @@ static bool ImageFlattenAlpha(void* pBits, size_t cPx)
             }
             if (vminvq_u32(vceqq_u32(a, vZero)) == 0xFFFFFFFFu)
             {
-                vst1q_u32(d + i, vBg);
+                vst1q_u32((uint32_t*)(d + i), vBg);
                 bAny = true;
                 i += 4;
                 continue;
@@ -3033,7 +3094,7 @@ static void ImagePresent(void)
 {
     ImageFitToWindow();             // valid geometry before anything below can paint
     // Re-open / image-to-image: nothing to free — skip the text teardown.
-    if (g_tv.cch > 0 || g_pViewText != nullptr)
+    if (g_tv->cch > 0 || g_pViewText != nullptr)
         ReleaseViewContent();
     if (hEdit != nullptr)
     {
@@ -3782,6 +3843,7 @@ void ExportViewDialog(HWND hWnd, bool bPreferSel = false);   // bPreferSel: the 
 void ShowFileProperties(const WCHAR* pszPath);   // 15.03: nullptr = the file on screen; a path = the Lister selection
 void ShowStatistics(void);
 void StatusFlash(LPCWSTR pszText);              // 6.24: must be visible to FindInFiles / Split / Compare (def later)
+static void SplitToggle(void);                  // 17.11: the real split view (definition with the pane helpers)
 void CompareWithFile(HWND hWnd);                // 6.25: File > Compare with...
 void CompareGotoHit(int iDir);                  // 6.25: Next/Prev difference (iDir +1/-1)
 static DWORD Crc32Update(DWORD crc, const BYTE* RESTRICT p, DWORD cb);  // 6.24/6.25
@@ -4507,37 +4569,15 @@ void FindInFilesDialog(HWND hWnd)
     SetFocus(g_hDlgFifResults);
 }
 
-// 6.24: Split View — launch a second 4More instance on the same file (independent
-// process: full dual-pane inside one process needs two TextView states).
+// 6.24 → 17.11 REWRITE: Split View used to launch a second PROCESS on the
+// same file (the menu said "Split", the user got a second instance: two
+// loads, double memory, no shared caret). The 17.10 pool + TV_Active seam
+// made the in-process split possible — the real one lives with the pane
+// helpers (SplitToggle, defined below); this keeps the 6.24 entry point
+// the menu and the accelerators already call.
 void ToggleSplitView(void)
 {
-    WCHAR szExe[MAX_PATH];
-    if (GetModuleFileNameW(nullptr, szExe, MAX_PATH) == 0)
-    {
-        return;
-    }
-    // Quoted exe + optional path. 13.41: wnsprintfW — wsprintfW has no size
-    // bound, so the old >= _countof check ran AFTER a write that could have
-    // overflowed (dead today with two MAX_PATH sources, but a guard that
-    // cannot fire is worse than none).
-    WCHAR szCmd[MAX_PATH * 2 + 48];
-    if (g_szCurrentFile[0] != L'\0')
-        wnsprintfW(szCmd, (int)_countof(szCmd), L"\"%s\" \"%s\"", szExe, g_szCurrentFile);
-    else
-        wnsprintfW(szCmd, (int)_countof(szCmd), L"\"%s\"", szExe);
-    STARTUPINFOW si = {};
-    si.cb = sizeof(si);
-    PROCESS_INFORMATION pi = {};
-    if (CreateProcessW(nullptr, szCmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
-    {
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        StatusFlash(L"Split: second window opened.");
-    }
-    else
-    {
-        StatusFlash(L"Could not open a second window.");
-    }
+    SplitToggle();
 }
 
 // --------------------------------------------------------------------------------------------
@@ -5209,6 +5249,15 @@ static bool TV_BuildLineIndex(const WCHAR* RESTRICT pText, int cch, int** RESTRI
 // (TV_ScanTabs delegates); pure core, no g_tv access.
 static int  TV_ScanTabsCore(const WCHAR* RESTRICT pText, int cch, const int* RESTRICT pLineStarts, int cLines, int iMaxLineChars, int* RESTRICT piMaxVisCols);
 static void TV_UpdateScrollRanges(void);        // 5.7: the SB_VERT/SB_HORZ ranges of the control (one place)
+// 17.11: split-view plumbing (definitions below, with the pane helpers)
+static void TV_UpdateScrollRangesFor(TextViewState* pS);   // the ranges of ANY pane
+static void TV_SyncStateFor(TextViewState* pS);            // TV_SyncState, any pane
+static bool SplitIsAllowed(void);                          // text view only (not hex/image/CSV/tree/lister)
+static bool SplitDividerRect(RECT& rcDiv);                 // the gap between the panes, parent coords
+static void SplitCreate(void);
+static void SplitClose(void);
+static void SplitToggle(void);
+static void PaneBAdopt(void);                    // pane B re-adopts the document
 static int  TV_HitTest(TextViewState* pState, int x, int y);   // 5.7: char under a point (wrap-aware)
 static void TV_ClearText(bool bUpdateScroll = true); // free line index; scroll optional
 static void WrapRowsMemoReset(void);            // 10.39: the wrap-row cache dies with the text
@@ -5229,6 +5278,22 @@ static void TV_CopyColumn(void);                // 6.00: copy the caret column a
 void FindAllMatches(void);                      // 6.00: list / jump matches (plain or regex)
 void PrintCurrentView(void);                    // 6.00: print the page on screen
 void ApplyCsvMode(bool bOn);                    // 6.00: toggle CSV/TSV table formatting
+// 17.02: ONE structured-tree mode for both formats — View > Mode > Structured
+// > JSON Tree / XML Tree. The same TreeView control, the same node pool; the
+// parsers below fill it and the frame treats them alike.
+enum { TREE_NONE = 0, TREE_JSON = 1, TREE_XML = 2 };
+void ApplyTreeMode(int iMode);                  // enter / leave the structured tree
+void TreeReturn(void);                          // ESC from the tree back to the text
+static void TreeSkipWs(const WCHAR* p, int cch, int* pi);    // shared ws skip (defines below)
+
+// 17.00/17.02: the structured tree's state. The node pool lives with the
+// parsers below (TreeNode is complete there); the frame only needs these,
+// so they are declared here and defined there:
+static HWND  g_hJsonTree = nullptr;                  // the WC_TREEVIEW (full-client, like the Lister)
+static int   g_iTreeMode = TREE_NONE;                // the mode flag (like g_bListerMode)
+int TreeCharAt(LPARAM idx);                       // the node's char offset (defines below; -1 = bad idx)
+static bool TreeSniffJson(void);                 // cheap menu gates — the item only
+static bool TreeSniffXml(void);                  // lights up when the page looks the part
 INT_PTR CALLBACK FreezeColsProc(HWND, UINT, WPARAM, LPARAM);
 void OpenFreezeColsDialog(HWND hWnd);
 static bool ClipboardSetText(HWND hOwner, const WCHAR* psz, int cch, bool bAppend);
@@ -5304,6 +5369,11 @@ void EnsureRecentMenu(void);                    // create the popup + its menu i
 void OpenRecentEntry(int iRecent);              // a Recent item was picked
 void BuildIniPath(void);                         // 4More.ini beside the executable
 void LoadSettings(void);                        // INI first: the command line overrides it
+LPCWSTR Tr(LPCWSTR pszEnglish);                    // 17.00: translate one literal through the active lang_XX.ini (English = identity)
+// 17.10: the live language switch (define below, near the catalogue)
+static void LangListCatalogs(std::vector<std::wstring>& codes);   // lang_XX.ini codes found beside the exe
+static void LangReload(void);                                     // re-load the catalogue for g_szLangPref
+static void LangInit(void);                        // 17.00: pick and load the language catalogue
 void SaveSettings(void);                         // on exit
 WCHAR* AllocViewText(DWORD cch);                // 5.4: GMEM_FIXED block for the view text
                   // its pair: GlobalFree (the pointer is the handle)
@@ -5431,7 +5501,6 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
     InitCommonControlsEx(&icc);
 
     // Find dialog notification message
-    uFindMsg = RegisterWindowMessageW(FINDMSGSTRINGW);
     uTaskbarCreatedMsg = RegisterWindowMessageW(L"TaskbarCreated");
 
     // Initialize global strings
@@ -5467,11 +5536,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
     // network path lives on the thread), and the window is already painted.
     if (UpdSwappedThisStart())
     {
-        StatusFlash(L"4More updated. This is the new version.");
+        StatusFlash(Tr(L"Update applied: this is the new version."));
     }
     if (UpdAutoDue())
     {
-        UpdStart(false);                    // auto: never downloads, never prompts
+        UpdStart(false);                    // auto: silent unless a newer version; downloads the ZIP (throttled)
     }
 
     HACCEL hAccelTable = LoadAccelerators(hInstance, MAKEINTRESOURCE(IDC_MY4MORE));
@@ -5803,28 +5872,46 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         return 0;
     }
 
-    // Find dialog notifications (Find... / Find Next)
-    if (uFindMsg != 0 && message == uFindMsg)
-    {
-        LPFINDREPLACEW pfr = (LPFINDREPLACEW)lParam;
-        if (pfr->Flags & FR_DIALOGTERM)
-        {
-            hDlgFind = nullptr;
-        }
-        if (pfr->Flags & FR_FINDNEXT)
-        {
-            if (szFind[0] != L'\0')
-                HistPushW(&g_szFindHist[0][0], 128, &g_cFindHist, 128, szFind);
-            SearchNext(hWnd, true);
-        }
-        return(0);
-    }
+    // 17.01: the FindTextW notification branch died with the system dialog —
+    // the own IDD_FIND drives the searches itself (FindDlgProc) and clears
+    // hDlgFind on its WM_NCDESTROY. uFindMsg and its registration went too.
     switch (message)
     {
     case WM_NOTIFY:
     {
         // 11.07: ListView (Lister / ZIP) — selection, double-click, header sort
         LPNMHDR pnm = (LPNMHDR)lParam;
+        // 17.00/17.02: structured tree — double-click jumps the text view to
+        // the node's character offset (the tree hides the text while active,
+        // so the jump also LEAVES the tree first: exactly what the Lister's
+        // open does).
+        if (pnm != nullptr && g_hJsonTree != nullptr && pnm->hwndFrom == g_hJsonTree &&
+            pnm->code == NM_DBLCLK && g_iTreeMode != TREE_NONE)
+        {
+            HTREEITEM hSel = TreeView_GetSelection(g_hJsonTree);
+            if (hSel != nullptr)
+            {
+                TVITEMW it = {};
+                it.mask = TVIF_PARAM | TVIF_HANDLE;
+                it.hItem = hSel;
+                if (TreeView_GetItem(g_hJsonTree, &it) && it.lParam >= 0)
+                {
+                    const int iChar = TreeCharAt(it.lParam);
+                    ApplyTreeMode(TREE_NONE);           // back to the text first
+                    if (g_tv->pLineStarts != nullptr && g_tv->cLines > 0)
+                    {
+                        int iLine = TV_LineFromChar(iChar);
+                        if (iLine < 0) iLine = 0;
+                        if (iLine > g_tv->cLines - 1) iLine = g_tv->cLines - 1;
+                        const int pos = g_tv->pLineStarts[iLine];
+                        TV_SetSel(pos, pos);
+                        TV_ScrollCaret();
+                    }
+                    StatusFlash(Tr(L"Jumped to the node's text."));
+                }
+            }
+            return 0;
+        }
         if (pnm != nullptr && g_hLv != nullptr && pnm->hwndFrom == g_hLv)
         {
             if (pnm->code == LVN_ITEMCHANGED)
@@ -6280,7 +6367,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             break;
         case ID_HELP_CHECKUPD:              // 15.11: manual check; asks before downloading
             if (!UpdStart(true))
-                StatusFlash(L"An update check is already running.");
+                StatusFlash(Tr(L"An update check is already running."));
             break;
         case ID_ABOUT:
             DialogBox(hInst, MAKEINTRESOURCE(IDD_ABOUTBOX), hWnd, About);
@@ -6479,6 +6566,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         case ID_CSV_FILTER:                   // F7 — CSV filter
             if (!g_bListerMode) CsvFilterCmd();
             break;
+        case ID_CSV_NUMFMT:                   // 17.00: F9 — CSV column number format
+            if (!g_bListerMode) CsvNumFmtCmd();
+            break;
         case ID_CSV_CLEAR:                    // F8 — CSV clear sort+filter
             if (!g_bListerMode) CsvClearCmd();
             break;
@@ -6574,6 +6664,15 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             break;
         case ID_VIEW_ESCEXIT:                 // 5.8
             ToggleEscExit();
+            break;
+        case ID_VIEW_PRESENT:                 // 17.00
+            TogglePresentationMode();
+            break;
+        case ID_VIEW_JSONTREE:                 // 17.00: View > Mode > Structured > JSON Tree
+            ApplyTreeMode((g_iTreeMode == TREE_JSON) ? TREE_NONE : TREE_JSON);
+            break;
+        case ID_VIEW_XMLTREE:                  // 17.02: View > Mode > Structured > XML Tree
+            ApplyTreeMode((g_iTreeMode == TREE_XML) ? TREE_NONE : TREE_XML);
             break;
         case ID_VIEW_TOPMOST:                 // 14.02
             g_bTopMost = !g_bTopMost;
@@ -6991,6 +7090,14 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 InterlockedExchange(&g_bSearchCancel, 1);   // idempotent: worker checks per chunk
                 ReapSearchThread();     // 5.2: a finished worker whose final post failed cannot wedge the gate
             }
+            else if (g_present.bOn)              // 17.00: ESC leaves the presentation first
+            {
+                TogglePresentationMode();
+            }
+            else if (g_iTreeMode != TREE_NONE)   // 17.00/17.02: ESC leaves the structured tree
+            {
+                TreeReturn();
+            }
             else if (g_bExportBusy)
             {
                 InterlockedExchange(&g_bExportCancel, 1);   // 6.22: stop the export at the next chunk
@@ -7056,26 +7163,38 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         //   2 = manual check found a newer build — prompt on THIS thread
         //   3 = download+stage finished
         // lParam = 1 if the server answered (throttle only then).
+        // 17.13: g_szUpdResult holds the English Tr() key; the version-bearing
+        // skeletons carry "%s" and pair with g_szUpdVer. Translation and
+        // formatting happen HERE, on the UI thread — Tr() never runs on the
+        // worker, so the live language switch cannot race it.
         UpdNoteCheckDone((lParam != 0));
         if (wParam == 2)
         {
-            const int iBtn = AppMsgBox(hWnd,
-                L"A new version was found on GitHub.\n"
-                L"Download it now? (It is applied the next time 4More starts.)",
-                L"4More update", MB_YESNO | MB_ICONINFORMATION);
+            WCHAR szPrompt[512];
+            wnsprintfW(szPrompt, (int)_countof(szPrompt),
+                       Tr(L"A new version is available: %s."), g_szUpdVer);
+            lstrcatW(szPrompt, L"\n");
+            lstrcatW(szPrompt, Tr(L"Download it now? (It is applied the next time 4More starts.)"));
+            const int iBtn = AppMsgBox(hWnd, szPrompt,
+                Tr(L"Update available"), MB_YESNO | MB_ICONINFORMATION);
             if (iBtn == IDYES)
             {
                 if (!UpdStartDownload())
-                    StatusFlash(L"An update check is already running.");
+                    StatusFlash(Tr(L"An update check is already running."));
                 else
-                    StatusFlash(L"Downloading update...");
+                    StatusFlash(Tr(L"Downloading update..."));
             }
             else
-                StatusFlash(L"Download cancelled.");
+                StatusFlash(Tr(L"Download cancelled."));
         }
         else if (g_szUpdResult[0] != L'\0')
         {
-            StatusFlash(g_szUpdResult);
+            WCHAR szMsg[512];
+            if (g_szUpdVer[0] != L'\0')
+                wnsprintfW(szMsg, (int)_countof(szMsg), Tr(g_szUpdResult), g_szUpdVer);
+            else
+                lstrcpynW(szMsg, Tr(g_szUpdResult), (int)_countof(szMsg));
+            StatusFlash(szMsg);
         }
     }
     break;
@@ -7726,9 +7845,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         // (expose/resize) always repaints it and clears the control's dirty
         // flag; scroll ticks inside the control use the flag instead.
         PaintGutter(hdc);
-        g_tv.bGutterDirty = false;
+        g_tv->bGutterDirty = false;
         CsvHdrSyncScroll();
-        g_tv.iPaintedRulerX = g_tv.iScrollX;   // 5.7: the parent just painted the ruler
+        g_tv->iPaintedRulerX = g_tv->iScrollX;   // 5.7: the parent just painted the ruler
         // 5.4: with the ruler on, the control (and the gutter) start one
         // line down — paint the little square left of the ruler so no
         // pixel of the strip is left undefined (the parent's
@@ -7754,6 +7873,20 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             RECT rcCorner = { 0, iStripH, iGutter, iStripH + iHexLineH };
             FillRect(hdc, &rcCorner, ThBrushWindow());
         }
+        // 17.11: the split divider — the band between the panes is parent
+        // territory (the parent answers WM_ERASEBKGND WITHOUT erasing, so
+        // the gap would show stale pixels): window fill + a light hairline
+        // on top to read as a handle.
+        if (g_bSplitView)
+        {
+            RECT rcDiv;
+            if (SplitDividerRect(rcDiv))
+            {
+                FillRect(hdc, &rcDiv, ThBrushWindow());
+                RECT rcLine = { rcDiv.left, rcDiv.top, rcDiv.right, rcDiv.top + 1 };
+                FillRect(hdc, &rcLine, ThBrushLight());
+            }
+        }
         EndPaint(hWnd, &ps);
         break;
     }
@@ -7767,7 +7900,58 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         WheelLinesPerNotchRefresh();            // 6.21: the wheel's "lines per notch" may have changed
         return DefWindowProc(hWnd, message, wParam, lParam);
     }
+    case WM_MOUSEMOVE:
+        // 17.11: divider drag — the ratio follows the cursor. The geometry
+        // comes from the panes' own rects (no LayoutEdit math duplicated):
+        // top edge of pane A to bottom edge of pane B, clamped 100..900.
+        if (s_bDragSplit && g_hEditB != nullptr && hEdit != nullptr)
+        {
+            RECT rcA, rcB;
+            if (GetClientRect(hEdit, &rcA) && GetClientRect(g_hEditB, &rcB))
+            {
+                POINT ptA = { 0, 0 }, ptB = { 0, 0 };
+                MapWindowPoints(hEdit, hWndMain, &ptA, 1);
+                MapWindowPoints(g_hEditB, hWndMain, &ptB, 1);
+                const int iTop = rcA.top + ptA.y;
+                const int iBot = rcB.bottom + ptB.y;
+                if (iBot - iTop > iHexLineH * 2)
+                {
+                    int r = (int)((LONGLONG)(GET_Y_LPARAM(lParam) - iTop) * 1000 / (iBot - iTop));
+                    if (r < 100) r = 100;
+                    if (r > 900) r = 900;
+                    if (r != g_iSplitRatio)
+                    {
+                        g_iSplitRatio = r;
+                        LayoutEdit();
+                    }
+                }
+            }
+            return 0;
+        }
+        break;
+    case WM_LBUTTONUP:
+        // 17.11: the divider drag ends with the button (capture released).
+        if (s_bDragSplit)
+        {
+            s_bDragSplit = false;
+            if (GetCapture() == hWnd) ReleaseCapture();
+            return 0;
+        }
+        break;
     case WM_LBUTTONDOWN:
+        // 17.11: grabbing the split divider starts a drag (the band between
+        // the panes; ±2 px of slack so a 1-row target is still grabbable).
+        {
+            RECT rcDiv;
+            const int yClick = GET_Y_LPARAM(lParam);
+            if (g_bSplitView && SplitDividerRect(rcDiv)
+                && yClick >= rcDiv.top - 2 && yClick <= rcDiv.bottom + 2)
+            {
+                SetCapture(hWnd);
+                s_bDragSplit = true;
+                return 0;
+            }
+        }
         // 11.00: a click on the tab strip selects that tab (it is the
         // parent's area — the control starts below the strip).
         // 13.02: image pan lives on the TextView (hEdit) — the frame-side
@@ -7795,7 +7979,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 RECT rc;
                 if (GetClientRect(hWnd, &rc))
                 {
-                    const int iCol = (x - GutterWidth() + g_tv.iScrollX) / iHexCharW;
+                    const int iCol = (x - GutterWidth() + g_tv->iScrollX) / iHexCharW;
                     if (iCol >= 0)
                     {
                         const bool bOff = (g_iGuideCol == iCol);
@@ -7809,7 +7993,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                         else
                         {
                             // wrap views have no stable column x: say so once
-                            if (g_tv.bWrap)
+                            if (g_tv->bWrap)
                             {
                                 StatusFlash(L"Column guide set (hidden while word wrap is on).");
                             }
@@ -7865,6 +8049,21 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         // Adjust the status bar to the bottom edge of the client area.
         SendMessage(hStatusBar, WM_SIZE, 0, 0);
+        // 17.00: the JSON tree rides full-client like the Lister's ListView —
+        // size it here, exactly as LayoutEdit sizes the text control.
+        if (g_hJsonTree != nullptr && IsWindowVisible(g_hJsonTree))
+        {
+            RECT rc = {};
+            GetClientRect(hWnd, &rc);
+            if (hStatusBar != nullptr && IsWindowVisible(hStatusBar))
+            {
+                RECT rcBar = {};
+                GetWindowRect(hStatusBar, &rcBar);
+                const int cyBar = rcBar.bottom - rcBar.top;
+                rc.bottom -= cyBar;
+            }
+            MoveWindow(g_hJsonTree, 0, 0, rc.right, rc.bottom, TRUE);
+        }
         // Make the edit control fill the client area above the status
         // bar (LayoutEdit also knows about the hex offset column, which
         // shifts the control to the right while it is active).
@@ -8198,8 +8397,18 @@ void ShowShortcutsHelp(void)
         L"  Alt+T               Tail file (follow growth)\r\n"
         L"  Ctrl+O / Ctrl+L     Open file / Lister\r\n"
         L"  Ctrl+T / Ctrl+W     New tab / Close tab\r\n"
+        L"  F11                 Presentation mode (hide all chrome)\r\n"
         L"  Esc                 Back to Lister (if opened from it) / Exit\r\n"
         L"  Ctrl+Wheel          Zoom window         Ctrl+/-  same\r\n"
+        L"\r\n"
+        L"CSV TABLE (View > Mode > CSV)\r\n"
+        L"  F6                  Sort column          F7  Filter column\r\n"
+        L"  F8                  Clear sort/filter   F9  Number format\r\n"
+        L"\r\n"
+        L"STRUCTURED TREE (View > Mode > Structured)\r\n"
+        L"  JSON / XML Tree     Outline of the document (the menu only\r\n"
+        L"                      lights up when the format fits the page)\r\n"
+        L"  Double-click        Jump to the node in the text    ESC  back\r\n"
         L"\r\n"
         L"IMAGE VIEW\r\n"
         L"  + / - or Wheel      Zoom                 Home  Fit   *  100%\r\n"
@@ -8780,7 +8989,7 @@ static bool LineSpanOf(int iLine, ULONGLONG& qwLine, ULONGLONG& qwNext, DWORD& c
 static bool CharToFileOffset(int iChar, ULONGLONG* pqwOff)
 {
     if (UNLIKELY(iView == VIEW_HEX || iView == VIEW_EBCDIC || g_bFilter ||
-        pFileBytes == nullptr || g_tv.pText == nullptr))
+        pFileBytes == nullptr || g_tv->pText == nullptr))
     {
         return false;
     }
@@ -8801,7 +9010,7 @@ static bool CharToFileOffset(int iChar, ULONGLONG* pqwOff)
 static bool OffsetToCharPos(ULONGLONG qwOff, int* piChar)
 {
     if (UNLIKELY(iView == VIEW_HEX || iView == VIEW_EBCDIC || g_bFilter ||
-        pFileBytes == nullptr || g_tv.pText == nullptr || qwOff < g_qwBase ||
+        pFileBytes == nullptr || g_tv->pText == nullptr || qwOff < g_qwBase ||
         qwOff > g_qwBase + (ULONGLONG)cbFile))
     {
         return false;
@@ -8825,7 +9034,7 @@ static bool OffsetToCharPos(ULONGLONG qwOff, int* piChar)
     const int iLS = TV_LineIndex(iLine);
     const int cchBefore = WfCharsOfBytes(iView, g_uAnsiCP, pFileBytes + cbRel, (DWORD)cbInto, qwLine);
     int iChar = iLS + cchBefore;
-    if (iChar < 0 || iChar > g_tv.cch)
+    if (iChar < 0 || iChar > g_tv->cch)
     {
         return false;
     }
@@ -9087,13 +9296,13 @@ static void FilterFreeOrig(void)
 
 static void ApplyFilterToPage(void)
 {
-    if (!g_bFilter || g_tv.pText == nullptr || g_tv.cch <= 0 || g_tv.pLineStarts == nullptr || iView == VIEW_HEX)
+    if (!g_bFilter || g_tv->pText == nullptr || g_tv->cch <= 0 || g_tv->pLineStarts == nullptr || iView == VIEW_HEX)
     {
         g_bFilter = false;
         return;
     }
-    const WCHAR* pText = g_tv.pText;
-    const int cLines = g_tv.cLines;
+    const WCHAR* pText = g_tv->pText;
+    const int cLines = g_tv->cLines;
     const int nPatF = lstrlenW(szFind);     // 9.10: hoisted out of the filter loop (was: lstrlenW per line)
     // Pass 1: which lines match (each line is tested ONCE: a regex filter made this the slow part, and
     // pass 2 used to test every line again), and how big the filtered text becomes. pHit is one byte per
@@ -9109,8 +9318,8 @@ static void ApplyFilterToPage(void)
     int cShown = 0;
     for (int i = 0; i < cLines; i++)
     {
-        const int iLS = g_tv.pLineStarts[i];
-        const int iLE = (i + 1 < cLines) ? g_tv.pLineStarts[i + 1] : g_tv.cch;
+        const int iLS = g_tv->pLineStarts[i];
+        const int iLE = (i + 1 < cLines) ? g_tv->pLineStarts[i + 1] : g_tv->cch;
         const int iDispEnd = TV_DispEnd(pText, iLS, iLE);    // excludes the line break
         pHit[i] = FilterIsLineMatch(pText + iLS, iDispEnd - iLS, nPatF) ? 1 : 0;
         if (pHit[i] != 0)
@@ -9148,8 +9357,8 @@ static void ApplyFilterToPage(void)
     {
         if (pHit[i] != 0)
         {
-            const int iLS = g_tv.pLineStarts[i];
-            const int iLE = (i + 1 < cLines) ? g_tv.pLineStarts[i + 1] : g_tv.cch;
+            const int iLS = g_tv->pLineStarts[i];
+            const int iLE = (i + 1 < cLines) ? g_tv->pLineStarts[i + 1] : g_tv->cch;
             const int n = iLE - iLS;
             CopyMemory(pNew + w, pText + iLS, (size_t)n * sizeof(WCHAR));
             w += n;
@@ -9222,7 +9431,7 @@ void ToggleFilter(void)
         StatusFlash(L"The filter works on text views.");
         return;
     }
-    if (g_tv.pText == nullptr || g_tv.cch <= 0)
+    if (g_tv->pText == nullptr || g_tv->cch <= 0)
     {
         StatusFlash(L"No text to filter.");
         return;
@@ -9963,7 +10172,67 @@ struct WfScanCtx
     const std::wregex* pre;
     const WCHAR* szPat;      // the worker's private pattern snapshot (see WfScanChunkText)
     DWORD dwFlags;           // ... and its Find-dialog flags snapshot
+    // 17.00 >4GB: the CURRENT mapped window (the whole-file find walks the
+    // file in CB_READ_CHUNK-sized windows instead of one whole-file view).
+    // pView/pViewEnd delimit the window inside cbSearch; qwMapBase is its
+    // file offset. A window miss falls to the ReadFile arm for that chunk.
+    const BYTE* pViewEnd;
+    ULONGLONG qwMapBase;
+    TVMappedView mv;         // the live window (zeroed = none)
+    DWORD dwGran;            // the system allocation granularity
 };
+
+// 17.00 >4GB: (re)map the scan window so [qwPos, qwPos + cbNeed) is covered.
+// Returns the pChunk pointer into the fresh view, or nullptr when the OS
+// refused the mapping (the caller falls back to ReadFile for that chunk).
+// The look-back WfChunkEnd / bChunkLineStart probes stay legal: the window
+// always begins at qwMapBase = the granularity-rounded qwPos, so a probe one
+// unit BEFORE qwPos reads the previous window's tail only when it lies
+// inside [qwMapBase, qwPos) — otherwise the peek answers "not a line start"
+// exactly like the ReadFile fallback always has.
+static const BYTE* WfWindowFor(WfScanCtx* c, ULONGLONG qwPos, ULONGLONG cbNeed)
+{
+    if (c->mv.pView != nullptr && qwPos >= c->qwMapBase &&
+        qwPos + cbNeed <= c->qwMapBase + (ULONGLONG)(c->pViewEnd - c->pView))
+    {
+        return c->pView + (qwPos - c->qwMapBase);
+    }
+    UnmapFileRange(&c->mv);
+    if (cbNeed == 0)
+    {
+        return nullptr;
+    }
+    // map the chunk PLUS WfChunkEnd's 64 KB forward line-break peek (clamped
+    // to the file size), so the absolute-offset probes of the scan stay inside
+    const ULONGLONG qwFileEnd = c->cbSearch;
+    ULONGLONG cbWant = cbNeed + 65536;
+    if (qwPos + cbWant > qwFileEnd)
+    {
+        cbWant = (qwPos < qwFileEnd) ? (qwFileEnd - qwPos) : 0;
+    }
+    if (cbWant < cbNeed)
+    {
+        cbWant = cbNeed;   // the peek margin is optional, the chunk is not
+    }
+    if (cbWant > 0xFFFFFFFFULL)
+    {
+        return nullptr;
+    }
+    if (!MapFileRange(c->hFile, qwPos, (DWORD)cbWant, c->dwGran, &c->mv))
+    {
+        return nullptr;
+    }
+    c->qwMapBase = c->mv.qwStart;
+    c->pView = (const BYTE*)c->mv.pView;
+    c->pViewEnd = c->pView + (ULONGLONG)cbWant + (qwPos - c->mv.qwStart);
+    if (qwPos < c->qwMapBase || qwPos + cbNeed > c->qwMapBase + (ULONGLONG)(c->pViewEnd - c->pView))
+    {
+        // cannot happen (the span covers the request by construction); belt
+        UnmapFileRange(&c->mv);
+        return nullptr;
+    }
+    return c->pView + (qwPos - c->qwMapBase);
+}
 
 static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbError)
 {
@@ -9974,7 +10243,7 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
     const ULONGLONG qwStart = c->qwStart;
     const int iViewWf = c->iViewWf;
     const UINT uCPWf = c->uCPWf;
-    const BYTE* pView = c->pView;
+    const BYTE* pView = c->pView;   // 17.01: pViewEnd alias removed — it was written, never read
     BYTE* pBuf = c->pBuf;
     HANDLE hFile = c->hFile;
     const ULONGLONG cbSearch = c->cbSearch;
@@ -9997,6 +10266,19 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
     WCHAR* pDecBuf = nullptr;
     size_t cbDecCapW = 0;
 
+    // 17.01 FIX: seed the FIRST window before the loop — 17.00 wired pView
+    // from the ctx (nullptr) and the `if (pView != nullptr)` chunk arm never
+    // fired: the whole windowed-mapping path was dead code and every scan
+    // fell to ReadFile. One window here makes the path live; WfWindowFor
+    // re-maps it as the scan advances. A refusal leaves pView null (the
+    // ReadFile fallback covers the whole scan, as before).
+    if (qwStart < cbSearch)
+    {
+        (void)WfWindowFor(c, qwStart, cbSearch - qwStart > (ULONGLONG)CB_READ_CHUNK + 512
+            ? (ULONGLONG)CB_READ_CHUNK + 512 : cbSearch - qwStart);
+        pView = c->pView;
+    }
+
     for (int pass = 0; pass < 2 && !*pbFound && !*pbCancel; pass++)
     {
         const ULONGLONG qwFrom = (pass == 0) ? qwStart : 0;
@@ -10012,7 +10294,18 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
             {
                 break;
             }
-            const BYTE* pProbe = pView;
+            const BYTE* pProbe = nullptr;   // 17.01: computed AFTER the window (re)map below — the 17.00 order peeked through the PREVIOUS chunk's window
+            // 17.00: pProbe is now a VIRTUAL base (pView minus the window's file
+            // offset) so every pProbe[absolute offset] of WfChunkEnd / the
+            // line-start peek stays an ABSOLUTE file offset, exactly as when the
+            // whole file rode one view. The window must cover the bytes actually
+            // touched: the initial window covers [qwPos, qwPos + CB_READ_CHUNK +
+            // straddle) — the 64 KB forward peek of WfChunkEnd stays inside when
+            // the window is CB_READ_CHUNK wide (8 MB x64 / 4 MB x86); the peek
+            // is clamped by cbSearch anyway and a miss only costs the boundary
+            // back-up, never a fault (the pages beyond the view are simply not
+            // read — memchr length is bounded by qwScanEnd - qwTarget which the
+            // caller clamps into the window first).
             // 9.09: POD locals written inside the jacket; read after it only on
             // the success path (qwPos = qwEnd below — on the fault path we break).
             ULONGLONG qwEnd = 0;
@@ -10021,6 +10314,24 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
             // Local results filled inside the SEH jacket (mapped-view touch).
             WfHit hit = { (ULONGLONG)-1, 0 };
             bool bChunkError = false;
+
+            // 17.01 ORDER FIX: (re)map the window for THIS chunk before any peek.
+            // 17.00 mapped it after the line-start peek, so the peek read the
+            // PREVIOUS chunk's window — a stray (usually harmless: the bytes
+            // happen to match) but wrong-by-construction. A refused window
+            // flips to the ReadFile path for the whole scan (pView = nullptr).
+            if (pView != nullptr)
+            {
+                if (WfWindowFor(c, qwPos, CB_READ_CHUNK + 512) == nullptr)
+                {
+                    pView = nullptr;              // refused: ReadFile from here on
+                }
+                else
+                {
+                    pView = c->pView;
+                }
+            }
+            pProbe = (pView != nullptr) ? (pView - c->qwMapBase) : nullptr;
 
             __try
             {
@@ -10072,9 +10383,13 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
                 {
                     bChunkLineStart = true;
                 }
-                else if (pView != nullptr && qwPos >= qwStride)
+                else if (pView != nullptr && qwPos >= qwStride && qwPos - qwStride >= c->qwMapBase)
                 {
-                    const BYTE* q = pView + (qwPos - qwStride);
+                    // 17.00: the peek is window-relative now (qwPos - qwMapBase):
+                    // the byte lives in THIS window only when it does not fall
+                    // before qwMapBase; a peek before the window answers the
+                    // same "not a line start" the ReadFile fallback always has.
+                    const BYTE* q = pView + (qwPos - qwStride - c->qwMapBase);
                     if (qwStride == 4)
                     {
                         const DWORD dw = (iViewWf == VIEW_UTF32BE)
@@ -10096,11 +10411,14 @@ static void WfScanBody(WfScanCtx* c, bool* pbFound, bool* pbCancel, bool* pbErro
                 }
 
                 const BYTE* pChunk = nullptr;
+                // 17.01: the window was (re)mapped above; the chunk pointer is
+                // its slice [qwPos, qwScanEnd) — the span check is WfWindowFor's
+                // own guarantee (it maps cbNeed + the peek margin).
                 if (pView != nullptr)
                 {
-                    pChunk = pView + qwPos;
+                    pChunk = c->pView + (qwPos - c->qwMapBase);
                 }
-                else
+                if (pChunk == nullptr)
                 {
                     LARGE_INTEGER li;
                     li.QuadPart = (LONGLONG)qwPos;
@@ -10272,65 +10590,51 @@ unsigned __stdcall WFSearchThreadProc(void* pParameter)
             }
         }
     }
-    HANDLE hMap = CreateFileMappingW(hFile, nullptr, PAGE_READONLY, 0, 0, nullptr);
-    const BYTE* pView = nullptr;
+    // 17.00 >4GB: no whole-file mapping here anymore — the size alone decides
+    // the scan bounds (WfScanBody walks mapped windows through WfWindowFor).
     ULONGLONG cbSearch = 0;
     {
-        // 9.18: the file size no longer depends on the mapping. WfScanBody bounds BOTH
-        // of its loops with cbSearch: when the view was refused (Win32 address space
-        // for a multi-GB file, the very case the ReadFile fallback exists for) it
-        // stayed 0 and the fallback never scanned a byte: a false "not found".
         LARGE_INTEGER liSize;
         if (GetFileSizeEx(hFile, &liSize) && liSize.QuadPart > 0)
         {
             cbSearch = (ULONGLONG)liSize.QuadPart;
-            if (hMap != nullptr)
-            {
-                pView = (const BYTE*)MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, 0);
-            }
         }
     }
-    BYTE* pBuf = nullptr;
-    const DWORD cbBuf = CB_READ_CHUNK + 512;    // 512: the byte-scan's straddle zone (max pattern = 512 bytes)
-    if (pView == nullptr)
+    // 512: the byte-scan's straddle zone (max pattern = 512 bytes). The 64 KB
+    // WfChunkEnd peek margin lives in WfWindowFor's mapped span, not the buffer
+    // (17.01: the +65536 here was padding an allocation that never used it).
+    const DWORD cbBuf = CB_READ_CHUNK + 512;
+    BYTE* pBuf = new (std::nothrow) BYTE[cbBuf];
+    if (pBuf == nullptr)
     {
-        pBuf = new (std::nothrow) BYTE[cbBuf];
-        if (pBuf == nullptr)
-        {
-            if (hMap != nullptr) CloseHandle(hMap);
-            CloseHandle(hFile);
-            PostSearchDone(2, uGen);
-            return(0);
-        }
+        CloseHandle(hFile);
+        PostSearchDone(2, uGen);
+        return(0);
     }
     bool bFound = false, bCancel = false, bError = false;
-    {
-        WfScanCtx ctx = {};
-        ctx.hFile = hFile;
-        ctx.pView = pView;
-        ctx.pBuf = pBuf;
-        ctx.cbSearch = cbSearch;
-        ctx.qwStart = g_qwWFRange;
-        ctx.iViewWf = iViewWf;
-        ctx.uCPWf = uCPWf;
-        ctx.abPat = abPat;
-        ctx.cbPat = cbPat;
-        ctx.bByteScan = bByteScan;
-        ctx.bFold = bFold;
-        ctx.pre = pre;
-        ctx.szPat = szPat;
-        ctx.dwFlags = dwFlags;
-        WfScanBody(&ctx, &bFound, &bCancel, &bError);
-    }
+    SYSTEM_INFO siMap = {};
+    GetSystemInfo(&siMap);
+    WfScanCtx ctx = {};
+    ctx.hFile = hFile;
+    ctx.pView = nullptr;
+    ctx.pViewEnd = nullptr;
+    ctx.qwMapBase = 0;
+    ctx.dwGran = (siMap.dwAllocationGranularity != 0) ? siMap.dwAllocationGranularity : 65536;
+    ctx.pBuf = pBuf;
+    ctx.cbSearch = cbSearch;
+    ctx.qwStart = g_qwWFRange;
+    ctx.iViewWf = iViewWf;
+    ctx.uCPWf = uCPWf;
+    ctx.abPat = abPat;
+    ctx.cbPat = cbPat;
+    ctx.bByteScan = bByteScan;
+    ctx.bFold = bFold;
+    ctx.pre = pre;
+    ctx.szPat = szPat;
+    ctx.dwFlags = dwFlags;
+    WfScanBody(&ctx, &bFound, &bCancel, &bError);
+    UnmapFileRange(&ctx.mv);
     delete[] pBuf;
-    if (pView != nullptr)
-    {
-        UnmapViewOfFile(pView);
-    }
-    if (hMap != nullptr)
-    {
-        CloseHandle(hMap);
-    }
     CloseHandle(hFile);
     PostSearchDone(bFound ? 1 : (bCancel ? 0 : (bError ? 2 : 0xFFFFFFFF)), uGen);
     return(0);
@@ -10814,7 +11118,7 @@ void ShowFileProperties(const WCHAR* pszPath)
 // --------------------------------------------------------------------------------------------
 void ShowStatistics(void)
 {
-    if (g_tv.pText == nullptr || g_tv.cch <= 0)
+    if (g_tv->pText == nullptr || g_tv->cch <= 0)
     {
         AppMsgBox(hWndMain, L"Nothing is loaded.", szTitle, MB_OK | MB_ICONINFORMATION);
         return;
@@ -10827,11 +11131,11 @@ void ShowStatistics(void)
     int iLongest = 0;
     {
         bool bInWord = false;
-        for (int i = 0; i < g_tv.cLines; i++)
+        for (int i = 0; i < g_tv->cLines; i++)
         {
-            const int iLS = g_tv.pLineStarts[i];
-            const int iLE = (i + 1 < g_tv.cLines) ? g_tv.pLineStarts[i + 1] : g_tv.cch;
-            const int iDE = TV_DispEnd(g_tv.pText, iLS, iLE);
+            const int iLS = g_tv->pLineStarts[i];
+            const int iLE = (i + 1 < g_tv->cLines) ? g_tv->pLineStarts[i + 1] : g_tv->cch;
+            const int iDE = TV_DispEnd(g_tv->pText, iLS, iLE);
             const int n = iDE - iLS;
             if (n > iLongest)
             {
@@ -10839,7 +11143,7 @@ void ShowStatistics(void)
             }
             for (int k = iLS; k < iDE; k++)
             {
-                const bool bW = FxIsWordChar(g_tv.pText[k]);
+                const bool bW = FxIsWordChar(g_tv->pText[k]);
                 if (bW && !bInWord)
                 {
                     cWords++;
@@ -10864,7 +11168,7 @@ void ShowStatistics(void)
         L"View: %s%s\r\n\r\nPage: %I64u .. %I64u (%s bytes on screen)\r\nFile on disk: %s bytes\r\n\r\nPage lines: %d  (longest: %d chars)\r\nPage words: %s\r\nPage characters: %d%s",
         ViewLabel(iView), g_bCsvMode ? L" (CSV table)" : L"",
         g_qwBase, g_qwBase + (ULONGLONG)cbFile, szPageSize, szTotal,
-        g_tv.cLines, iLongest, szWords, g_tv.cch, szFilter);
+        g_tv->cLines, iLongest, szWords, g_tv->cch, szFilter);
     AppMsgBox(hWndMain, szText, L"4More - Statistics", MB_OK | MB_ICONINFORMATION);
 }
 
@@ -10875,7 +11179,7 @@ void ShowStatistics(void)
 // --------------------------------------------------------------------------------------------
 void ShowCharInspector(void)
 {
-    if (hEdit == nullptr || g_tv.pText == nullptr || g_tv.cch <= 0)
+    if (hEdit == nullptr || g_tv->pText == nullptr || g_tv->cch <= 0)
     {
         return;
     }
@@ -10963,12 +11267,12 @@ void ShowCharInspector(void)
         return;
     }
     const int iPos = (int)dwE;
-    if (iPos < 0 || iPos >= g_tv.cch)
+    if (iPos < 0 || iPos >= g_tv->cch)
     {
         return;
     }
-    WCHAR c1 = g_tv.pText[iPos];
-    WCHAR c2 = (iPos + 1 < g_tv.cch) ? g_tv.pText[iPos + 1] : 0;
+    WCHAR c1 = g_tv->pText[iPos];
+    WCHAR c2 = (iPos + 1 < g_tv->cch) ? g_tv->pText[iPos + 1] : 0;
     DWORD uc;
     int cchChar;
     if (c1 >= 0xD800 && c1 <= 0xDBFF && c2 >= 0xDC00 && c2 <= 0xDFFF)
@@ -11021,9 +11325,9 @@ void ShowCharInspector(void)
     }
     WCHAR szGlyph[8] = {};
     int w = 0;
-    for (int i = 0; i < cchChar && iPos + i < g_tv.cch; i++)
+    for (int i = 0; i < cchChar && iPos + i < g_tv->cch; i++)
     {
-        const WCHAR c = g_tv.pText[iPos + i];
+        const WCHAR c = g_tv->pText[iPos + i];
         szGlyph[w++] = (c >= 0x20 && c != 0x7F) ? c : L'.';
     }
     szGlyph[w] = L'\0';
@@ -11550,11 +11854,44 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
                         // 7.01: the size comes first. A file that cannot be sized or mapped is an ERROR; before, cbSize
                         // stayed 0 and an empty export (just the BOM) was reported as a success. (The ReadFile fallback
                         // that stood here was unreachable for the same reason, and WfChunkEnd needs the mapped bytes.)
+                        // 17.00 >4GB: the export no longer maps the whole file — it
+                        // walks it in CB_READ_CHUNK windows (mvEx below, the same
+                        // windowed-mapping shape the whole-file find uses). The
+                        // WfChunkEnd probe runs on the VIRTUAL base (pViewBase = the
+                        // window's bytes minus its file offset) so every absolute
+                        // offset stays valid; the window always carries the 64 KB
+                        // forward peek margin.
                         LARGE_INTEGER liSize;
                         const bool bSized = GetFileSizeEx(hSrc, &liSize) != FALSE;
                         ULONGLONG cbSize = bSized ? (ULONGLONG)liSize.QuadPart : 0;
-                        HANDLE hMap = (cbSize > 0) ? CreateFileMappingW(hSrc, nullptr, PAGE_READONLY, 0, 0, nullptr) : nullptr;
-                        const BYTE* pView = (hMap != nullptr) ? (const BYTE*)MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, 0) : nullptr;
+                        SYSTEM_INFO siEx = {};
+                        GetSystemInfo(&siEx);
+                        const DWORD dwGranEx = (siEx.dwAllocationGranularity != 0) ? siEx.dwAllocationGranularity : 65536;
+                        TVMappedView mvEx = {};
+                        ULONGLONG qwMapBaseEx = 0;
+                        // the CURRENT chunk's window: [qwMapBaseEx, qwMapBaseEx + span).
+                        // Remapped at the top of every loop turn by the lambda below
+                        // (a POD TVMappedView by reference — legal inside the SEH
+                        // jacket, its own functions UnmapFileRange/MapFileRange are
+                        // plain Win32 calls).
+                        const BYTE* pViewBase = nullptr;   // virtual base (window bytes - qwMapBaseEx)
+                        auto fnWindowEx = [&](ULONGLONG qwPos, ULONGLONG cbNeed) -> const BYTE*
+                        {
+                            // re-map the window so [qwPos, qwPos+cbNeed) is covered
+                            UnmapFileRange(&mvEx);
+                            ULONGLONG cbWant = cbNeed + 65536;    // WfChunkEnd's forward peek
+                            if (qwPos + cbWant > cbSize) cbWant = (qwPos < cbSize) ? (cbSize - qwPos) : 0;
+                            if (cbWant < cbNeed) cbWant = cbNeed;
+                            if (cbWant == 0 || cbWant > 0xFFFFFFFFULL || !MapFileRange(hSrc, qwPos, (DWORD)cbWant, dwGranEx, &mvEx))
+                            {
+                                return nullptr;
+                            }
+                            qwMapBaseEx = mvEx.qwStart;
+                            pViewBase = (const BYTE*)mvEx.pView - qwMapBaseEx;
+                            return (const BYTE*)mvEx.pView + (qwPos - qwMapBaseEx);
+                        };
+                        // the initial window: the whole-file walk starts at 0
+                        const BYTE* pView = (cbSize > 0) ? fnWindowEx(0, CB_READ_CHUNK) : nullptr;   // 17.01: pView0 folded (was written then copied)
                         uResult = (bSized && (cbSize == 0 || pView != nullptr)) ? 1 : 0xFFFFFFFF;
                         if (pView == nullptr)
                         {
@@ -11583,14 +11920,21 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
                                 uResult = 0;
                                 break;
                             }
-                            ULONGLONG qwEnd = WfChunkEnd(iViewEx, uCPEx, pView, cbSize, qwPos + CB_READ_CHUNK);
+                            // 17.00: re-map the window for THIS chunk (the old
+                            // whole-file view read pView + qwPos absolutely)
+                            const BYTE* const pChunk = fnWindowEx(qwPos, CB_READ_CHUNK);
+                            if (pChunk == nullptr)
+                            {
+                                uResult = 0xFFFFFFFF;   // window refused: export error
+                                break;
+                            }
+                            ULONGLONG qwEnd = WfChunkEnd(iViewEx, uCPEx, pViewBase, cbSize, qwPos + CB_READ_CHUNK);
                             if (qwEnd > cbSize) qwEnd = cbSize;
                             if (qwEnd <= qwPos)
                             {
                                 qwEnd = qwPos + ((iViewEx == VIEW_UTF32 || iViewEx == VIEW_UTF32BE) ? 4 : (iViewEx == VIEW_UTF16 || iViewEx == VIEW_UTF16BE) ? 2 : 1);
                                 if (qwEnd > cbSize) qwEnd = cbSize;
                             }
-                            const BYTE* const pChunk = pView + qwPos;
                             // 8.11: decode under SEH (mapped view); take ownership of
                             // pText as soon as WfDecodeChunk succeeds so an exception
                             // after that cannot leave the allocation on the stack.
@@ -11684,8 +12028,7 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
                         delete[] pNormBuf;
                         delete[] pUtf8Buf;
                         delete[] pDecBufEx;   // 13.23: the grow-only decode buffer
-                        if (pView != nullptr) UnmapViewOfFile(pView);
-                        if (hMap != nullptr) CloseHandle(hMap);
+                        UnmapFileRange(&mvEx);   // 17.00: the windowed export view (idempotent)
                         CloseHandle(hSrc);
                     }
                 }
@@ -11757,7 +12100,7 @@ static void WfWorkerCancelAll(void)
 
 void ExportViewDialog(HWND hWnd, bool bPreferSel)
 {
-    if (g_tv.pText == nullptr || g_tv.cch <= 0)
+    if (g_tv->pText == nullptr || g_tv->cch <= 0)
     {
         AppMsgBox(hWndMain, L"Nothing to export.", L"Export", MB_OK | MB_ICONINFORMATION);
         return;
@@ -11826,13 +12169,13 @@ void ExportViewDialog(HWND hWnd, bool bPreferSel)
                 return;
             }
             if (dwS > dwE) { DWORD t = dwS; dwS = dwE; dwE = t; }
-            if (dwE > (DWORD)g_tv.cch) dwE = (DWORD)g_tv.cch;
-            if (!ExportSnapshotRange(g_tv.pText + dwS, (int)(dwE - dwS)))
+            if (dwE > (DWORD)g_tv->cch) dwE = (DWORD)g_tv->cch;
+            if (!ExportSnapshotRange(g_tv->pText + dwS, (int)(dwE - dwS)))
                 return;
         }
         else
         {
-            if (!ExportSnapshotRange(g_tv.pText, g_tv.cch))
+            if (!ExportSnapshotRange(g_tv->pText, g_tv->cch))
                 return;
         }
     }
@@ -12203,8 +12546,8 @@ static void TabDocDestroy(TabDoc& t)
 // delete). Save/restore around the struct copy; the tab's copies are never
 // dereferenced because every restore overwrites them again.
 struct TvBrushes { HBRUSH hbrGreen, hbrHilite, hbrBookmark, hbrBmDot; HPEN hpenBmDot; };
-static void TvBrushesPark(TvBrushes& b) { b.hbrGreen = g_tv.hbrGreen; b.hbrHilite = g_tv.hbrHilite; b.hbrBookmark = g_tv.hbrBookmark; b.hbrBmDot = g_tv.hbrBmDot; b.hpenBmDot = g_tv.hpenBmDot; }
-static void TvBrushesKeep(TvBrushes& b) { g_tv.hbrGreen = b.hbrGreen; g_tv.hbrHilite = b.hbrHilite; g_tv.hbrBookmark = b.hbrBookmark; g_tv.hbrBmDot = b.hbrBmDot; g_tv.hpenBmDot = b.hpenBmDot; }
+static void TvBrushesPark(TvBrushes& b) { b.hbrGreen = g_tv->hbrGreen; b.hbrHilite = g_tv->hbrHilite; b.hbrBookmark = g_tv->hbrBookmark; b.hbrBmDot = g_tv->hbrBmDot; b.hpenBmDot = g_tv->hpenBmDot; }
+static void TvBrushesKeep(TvBrushes& b) { g_tv->hbrGreen = b.hbrGreen; g_tv->hbrHilite = b.hbrHilite; g_tv->hbrBookmark = b.hbrBookmark; g_tv->hbrBmDot = b.hbrBmDot; g_tv->hpenBmDot = b.hpenBmDot; }
 
 // Move the LIVE document into a slot. Every pointer hands over ownership and
 // is nulled in the live globals; scalars reset to the empty-document values.
@@ -12212,10 +12555,10 @@ static void TabSaveLive(TabDoc& t)
 {
     TvBrushes b;
     TvBrushesPark(b);
-    t.tv = g_tv;                         // text + index + selection move to the slot
+    t.tv = *g_tv;                        // text + index + selection move to the slot (the ACTIVE pane)
     t.pViewText = g_pViewText;
-    g_tv.pText = nullptr;
-    g_tv.pLineStarts = nullptr;
+    g_tv->pText = nullptr;
+    g_tv->pLineStarts = nullptr;
     g_pViewText = nullptr;
     TvBrushesKeep(b);                    // the slot's brush copies are never read
 
@@ -12283,6 +12626,18 @@ static void TabSaveLive(TabDoc& t)
     t.csvW.swap(g_csvW);
     t.csvMinW.swap(g_csvMinW);
     t.csvNum.swap(g_csvNum);
+    // 17.11: pane B rode on the PREVIOUS document (the slot carries one
+    // TextViewState) — re-adopt the restored one, pane B's position resets.
+    // The restore lands in pane A (the frame's own pane): a focus left in
+    // pane B follows it, so the active pane and the focused pane agree.
+    if (g_bSplitView && g_hEditB != nullptr)
+    {
+        PaneBAdopt();
+        if (GetFocus() == g_hEditB && hEdit != nullptr)
+        {
+            SetFocus(hEdit);
+        }
+    }
 }
 
 // Move a slot's document back into the live globals. The slot returns to the
@@ -12291,7 +12646,7 @@ static void TabRestoreLive(TabDoc& t)
 {
     TvBrushes b;
     TvBrushesPark(b);
-    g_tv = t.tv;
+    g_tv = &g_tvPool[0]; *g_tv = t.tv;
     g_pViewText = t.pViewText;
     t.pViewText = nullptr;
     t.tv.pText = nullptr;
@@ -12502,11 +12857,11 @@ static void TabRefreshUI(void)
     g_iLineMemo0Char = -1; g_iLineMemo0Line = -1;
     g_iLineMemo1Char = -1; g_iLineMemo1Line = -1;
     WrapRowsMemoReset();
-    g_tv.bGutterDirty = true;
-    g_tv.iPaintedRulerX = -1;
-    g_tv.iPaintedCurLine = -1;
-    g_tv.iPaintedSelLo = -1;
-    g_tv.iPaintedSelHi = -1;
+    g_tv->bGutterDirty = true;
+    g_tv->iPaintedRulerX = -1;
+    g_tv->iPaintedCurLine = -1;
+    g_tv->iPaintedSelLo = -1;
+    g_tv->iPaintedSelHi = -1;
     // The compare hits belong to the page that left; Next/Previous Difference
     // re-runs Compare with... after a switch.
     g_cCmpHits = 0;
@@ -12515,13 +12870,13 @@ static void TabRefreshUI(void)
     LayoutEdit();                // the strip appears / disappears with the tab count —
                                  // BEFORE the first paint, so the control never paints
                                  // over the strip's band with its old rectangle
-    if (g_tv.hWnd != nullptr)
+    if (g_tv->hWnd != nullptr)
     {
-        SCROLLINFO si = {}; si.cbSize = sizeof(si); si.fMask = SIF_POS; si.nPos = g_tv.iFirstVisible;
-        SetScrollInfo(g_tv.hWnd, SB_VERT, &si, TRUE);
+        SCROLLINFO si = {}; si.cbSize = sizeof(si); si.fMask = SIF_POS; si.nPos = g_tv->iFirstVisible;
+        SetScrollInfo(g_tv->hWnd, SB_VERT, &si, TRUE);
         TV_PositionCaret();
-        InvalidateRect(g_tv.hWnd, nullptr, FALSE);
-        UpdateWindow(g_tv.hWnd);
+        InvalidateRect(g_tv->hWnd, nullptr, FALSE);
+        UpdateWindow(g_tv->hWnd);
     }
     if (hWndMain != nullptr)
     {
@@ -12962,9 +13317,9 @@ static INT_PTR CALLBACK PrefViewProc(HWND hDlg, UINT message, WPARAM wParam, LPA
         {
             // the same names the View > Syntax menu carries (minus the prefix)
             static const WCHAR* kSynNames[] = {
-                L"None", L"ASM", L"Basic/VB", L"C/C++", L"C#", L"Go", L"HTML / XML", L"Java",
-                L"JavaScript", L"JSON", L"Kotlin", L"Log", L"Pascal", L"PHP", L"Python",
-                L"Ruby", L"Rust", L"SQL", L"Swift"
+                L"None", L"ASM", L"Basic/VB", L"C/C++", L"C#", L"Go", L"HTML / XML", L"INI / Properties", L"Java",
+                L"JavaScript", L"JSON", L"Kotlin", L"Log", L"Markdown", L"Pascal", L"PHP", L"PowerShell", L"Python",
+                L"Ruby", L"Rust", L"Shell / Bash", L"SQL", L"Swift"
             };
             static_assert(_countof(kSynNames) == SYN_LANG_COUNT, "Preferences syntax list must match SYN_LANG_COUNT");
             for (int i = 0; i < (int)_countof(kSynNames); i++)
@@ -13080,6 +13435,25 @@ static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam,
             SendDlgItemMessageW(hDlg, ID_PREF_THEME, CB_SETCURSEL,
                 (g_iTheme >= 0 && g_iTheme <= 3) ? g_iTheme : 0, 0);
         }
+        {
+            // 17.10: the language combo — "Auto / English / <each lang_XX.ini
+            // found beside the exe>". The code IS the catalogue file's name.
+            SendDlgItemMessageW(hDlg, ID_PREF_LANG, CB_ADDSTRING, 0, (LPARAM)L"Auto");
+            SendDlgItemMessageW(hDlg, ID_PREF_LANG, CB_ADDSTRING, 0, (LPARAM)L"English");
+            std::vector<std::wstring> codes;
+            LangListCatalogs(codes);
+            int iSel = 0;                             // Auto
+            for (size_t k = 0; k < codes.size(); k++)
+            {
+                SendDlgItemMessageW(hDlg, ID_PREF_LANG, CB_ADDSTRING, 0, (LPARAM)codes[k].c_str());
+                if (lstrcmpiW(codes[k].c_str(), g_szLangPref) == 0) iSel = (int)k + 2;
+            }
+            if (iSel == 0 && g_szLangPref[0] != L'\0' && lstrcmpiW(g_szLangPref, L"en") == 0)
+            {
+                iSel = 1;                              // the INI said "en"
+            }
+            SendDlgItemMessageW(hDlg, ID_PREF_LANG, CB_SETCURSEL, iSel, 0);
+        }
         return TRUE;
     }
     case WM_APP_PREFAPPLY:
@@ -13105,6 +13479,31 @@ static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam,
         g_bRxCachedValid = false;
         const int iTheme = (int)SendDlgItemMessageW(hDlg, ID_PREF_THEME, CB_GETCURSEL, 0, 0);
         if (iTheme >= 0 && iTheme <= 3) g_iTheme = iTheme;
+        {
+            // 17.10: apply the language LIVE — the combo's code goes into
+            // g_szLangPref ("" = Auto), the catalogue reloads, the menus and
+            // the status bar re-render in the new language at once.
+            const int iLang = (int)SendDlgItemMessageW(hDlg, ID_PREF_LANG, CB_GETCURSEL, 0, 0);
+            WCHAR szNew[16] = {};
+            if (iLang == 1) lstrcpynW(szNew, L"en", 3);
+            else if (iLang >= 2)
+            {
+                WCHAR szItem[16] = {};
+                if (SendDlgItemMessageW(hDlg, ID_PREF_LANG, CB_GETLBTEXT, (WPARAM)iLang, (LPARAM)szItem) > 0)
+                {
+                    lstrcpynW(szNew, szItem, (int)_countof(szNew));
+                }
+            }
+            if (lstrcmpiW(szNew, g_szLangPref) != 0)
+            {
+                lstrcpynW(g_szLangPref, szNew, (int)_countof(g_szLangPref));
+                LangReload();
+                UpdateViewMenu();                   // the check labels/enable states translate
+                DrawMenuBar(hWndMain);              // the bar itself (menu items are English resources)
+                UpdateStatusBar(true);
+                StatusFlash(Tr(L"Language applied (menu bar captions follow in the i18n pass)."));
+            }
+        }
         return TRUE;
     }
     }
@@ -13220,6 +13619,13 @@ static void PrefApplyEffects(void)
     if (hEdit != nullptr)
     {
         InvalidateRect(hEdit, nullptr, FALSE);
+    }
+    // 17.12: the second pane repaints too (tab width / freeze / wrap reach
+    // pane B through the same globals; without this its paint went stale
+    // whenever ShowViewSafely was skipped — clipboard / STDIN documents).
+    if (g_hEditB != nullptr)
+    {
+        InvalidateRect(g_hEditB, nullptr, FALSE);
     }
 }
 
@@ -17374,33 +17780,45 @@ HWND CreateTextView(HWND hWndParent)
         0, 0, 0, 0, hWndParent, (HMENU)ID_EDITCHILD, hInst, nullptr);
     if (hWnd != nullptr)
     {
-        g_tv.hWnd = hWnd;
-        SetWindowLongPtrW(hWnd, GWLP_USERDATA, (LONG_PTR)&g_tv);
+        // 17.11: the MAIN pane is always pool slot 0 (not "whatever is
+        // active now" — EnsureEditControlType can run after a split focus
+        // switch, and the control's USERDATA must not follow the focus).
+        g_tvPool[0].hWnd = hWnd;
+        SetWindowLongPtrW(hWnd, GWLP_USERDATA, (LONG_PTR)&g_tvPool[0]);
+        if (g_tv == nullptr) g_tv = &g_tvPool[0];
     }
     return hWnd;
 }
 
 static void TV_ClearText(bool bUpdateScroll)
 {
-    if (g_tv.pLineStarts != nullptr) { delete[] g_tv.pLineStarts; g_tv.pLineStarts = nullptr; }
-    g_tv.pText = nullptr;   // V5: null to avoid dangling pointer (buffer owned by g_pViewText)
-    g_tv.cLines = 0; g_tv.cch = 0;
-    g_tv.iSelStart = 0; g_tv.iSelEnd = 0;
-    g_tv.iPaintedSelLo = 0; g_tv.iPaintedSelHi = 0;   // 5.5: nothing highlighted on screen
-    g_tv.iFirstVisible = 0; g_tv.iScrollX = 0;
-    g_tv.bGutterDirty = true;   // 5.6: the column must clear/repaint with the new state
-    g_tv.iPaintedRulerX = -1;   // 5.7: force one ruler repaint on the next control paint
-    g_tv.iPaintedCurLine = -1;  // 5.8: the band died with the old text
+    if (g_tv->pLineStarts != nullptr) { delete[] g_tv->pLineStarts; g_tv->pLineStarts = nullptr; }
+    g_tv->pText = nullptr;   // V5: null to avoid dangling pointer (buffer owned by g_pViewText)
+    g_tv->cLines = 0; g_tv->cch = 0;
+    g_tv->iSelStart = 0; g_tv->iSelEnd = 0;
+    g_tv->iPaintedSelLo = 0; g_tv->iPaintedSelHi = 0;   // 5.5: nothing highlighted on screen
+    g_tv->iFirstVisible = 0; g_tv->iScrollX = 0;
+    g_tv->bGutterDirty = true;   // 5.6: the column must clear/repaint with the new state
+    g_tv->iPaintedRulerX = -1;   // 5.7: force one ruler repaint on the next control paint
+    g_tv->iPaintedCurLine = -1;  // 5.8: the band died with the old text
     g_iLineMemo0Char = -1; g_iLineMemo0Line = -1;   // 5.6: the memos died with the old index
     g_iLineMemo1Char = -1; g_iLineMemo1Line = -1;
     WrapRowsMemoReset();   // 10.39: the wrap-row memo died with the old text too
     TvVisMemoReset();      // 11.00: the VisCol memo slots die with the text too (the
                            // allocator can hand the same address to another tab's document)
-    g_tv.iMaxLineChars = 0;   // 5.2: horizontal range dies with the text
-    g_tv.bTabs = false; g_tv.iMaxVisCols = 0;   // 6.08
+    g_tv->iMaxLineChars = 0;   // 5.2: horizontal range dies with the text
+    g_tv->bTabs = false; g_tv->iMaxVisCols = 0;   // 6.08
     // 13.08: skip when TV_SetText will TV_SyncState (one range update, not two).
     if (bUpdateScroll)
         TV_UpdateScrollRanges();
+    // 17.11: pane B points at the same buffer — it must not outlive the
+    // document (the next TV_SetText tail re-adopts it via PaneBAdopt).
+    if (g_bSplitView && g_hEditB != nullptr)
+    {
+        TextViewState* pB = &g_tvPool[1];
+        pB->pText = nullptr; pB->cch = 0; pB->cLines = 0;
+        InvalidateRect(pB->hWnd, nullptr, FALSE);      // background until the re-adopt
+    }
 }
 
 // 5.6: index builder split out of TV_SetText so the load WORKER can run it
@@ -17729,7 +18147,7 @@ static bool TV_BuildLineIndex(const WCHAR* RESTRICT pText, int cch, int** RESTRI
 // Wrap mode keeps one cell per tab (the wrap arithmetic is character based).
 static FORCEINLINE bool TV_TabsOn(void)
 {
-    return g_tv.bTabs && !g_tv.bWrap && g_iTabWidth > 0;
+    return g_tv->bTabs && !g_tv->bWrap && g_iTabWidth > 0;
 }
 
 // 8.06: single source for gutter / ruler label colour (INI ColorGutter or theme).
@@ -17768,8 +18186,8 @@ static void TvVisMemoReset(void) { s_visMemo0.pText = nullptr; s_visMemo1.pText 
 static int TV_VisCol(int iLS, int iChar)
 {
     const bool bTabs = TV_TabsOn();
-    const WCHAR* p = g_tv.pText;
-    const int cch = g_tv.cch;
+    const WCHAR* p = g_tv->pText;
+    const int cch = g_tv->cch;
     if (p == s_visMemo0.pText && cch == s_visMemo0.cch && bTabs == s_visMemo0.bTabs &&
         iLS == s_visMemo0.iLS && iChar == s_visMemo0.iChar)
     {
@@ -17841,7 +18259,7 @@ static int TV_CharOfCol(int iLS, int iDE, int iCol, bool bNearest = true)
         const int iPos = iLS + iCol;
         return (iPos > iDE) ? iDE : iPos;
     }
-    const WCHAR* p = g_tv.pText;
+    const WCHAR* p = g_tv->pText;
     int iAt = 0;
     int i = iLS;
     while (i < iDE)
@@ -17922,7 +18340,7 @@ static bool TV_HasWChar(const WCHAR* RESTRICT p, size_t n, WCHAR c)
 }
 
 // 10.37: the pure core of TV_ScanTabs, runnable on the LOAD WORKER: the
-// results come back by value instead of being written into g_tv. Same walk,
+// results come back by value instead of being written into g_tv-> Same walk,
 // same arithmetic, byte for byte: the probe (TV_HasWChar over the whole
 // text), then — only when a tab exists — every line's visual width with
 // the "cannot beat the best" skip. The UI-side TV_ScanTabs delegates here.
@@ -17971,32 +18389,40 @@ static int TV_ScanTabsCore(const WCHAR* RESTRICT pText, int cch, const int* REST
 static void TV_ScanTabs(void)
 {
     int iMaxVis = 0;
-    const int iScan = TV_ScanTabsCore(g_tv.pText, g_tv.cch, g_tv.pLineStarts, g_tv.cLines, g_tv.iMaxLineChars, &iMaxVis);
-    g_tv.bTabs = (iScan == 2);
-    g_tv.iMaxVisCols = (iScan == 2) ? iMaxVis : g_tv.iMaxLineChars;
+    const int iScan = TV_ScanTabsCore(g_tv->pText, g_tv->cch, g_tv->pLineStarts, g_tv->cLines, g_tv->iMaxLineChars, &iMaxVis);
+    g_tv->bTabs = (iScan == 2);
+    g_tv->iMaxVisCols = (iScan == 2) ? iMaxVis : g_tv->iMaxLineChars;
 }
 
 static void TV_UpdateScrollRanges(void)
 {
-    if (g_tv.hWnd == nullptr || iHexLineH <= 0 || iHexCharW <= 0) return;
+    TV_UpdateScrollRangesFor(g_tv);      // 17.11: the active pane (the only one before the split)
+}
+
+// 17.11: the ranges of ANY pane (the split's pane B refreshes its own on
+// adopt/resize; the active pane keeps the wrapper above).
+static void TV_UpdateScrollRangesFor(TextViewState* pS)
+{
+    if (pS->hWnd == nullptr || iHexLineH <= 0 || iHexCharW <= 0) return;
     RECT rc;
-    if (!GetClientRect(g_tv.hWnd, &rc)) return;
+    if (!GetClientRect(pS->hWnd, &rc)) return;
     SCROLLINFO si = {};
     si.cbSize = sizeof(si);
     si.fMask = SIF_RANGE | SIF_PAGE;
     si.nMin = 0;
-    si.nMax = g_tv.cLines > 0 ? g_tv.cLines - 1 : 0;
+    si.nMax = pS->cLines > 0 ? pS->cLines - 1 : 0;
     si.nPage = (UINT)(rc.bottom / iHexLineH);
-    SetScrollInfo(g_tv.hWnd, SB_VERT, &si, TRUE);
+    SetScrollInfo(pS->hWnd, SB_VERT, &si, TRUE);
     // 5.2: horizontal range (pixels) — without it WS_HSCROLL was a dead
     // bar: SB_PAGEUP/PAGEDOWN subtracted a zero page and long lines could
     // not be reached.
     {
-        const LONGLONG llMax = ((LONGLONG)(TV_TabsOn() ? g_tv.iMaxVisCols : g_tv.iMaxLineChars) + 1) * iHexCharW;   // 6.01: int overflow on a 100 MB line
+        const bool bTabs = (pS->bTabs && !pS->bWrap && g_iTabWidth > 0);   // 17.11: TV_TabsOn, pane-local
+        const LONGLONG llMax = ((LONGLONG)(bTabs ? pS->iMaxVisCols : pS->iMaxLineChars) + 1) * iHexCharW;   // 6.01: int overflow on a 100 MB line
         si.nMax = (llMax > 0x3FFFFFFF) ? 0x3FFFFFFF : (int)llMax;
     }
     si.nPage = (UINT)rc.right;
-    SetScrollInfo(g_tv.hWnd, SB_HORZ, &si, TRUE);
+    SetScrollInfo(pS->hWnd, SB_HORZ, &si, TRUE);
 }
 
 // 5.6: pLineStarts/cLines/iMaxLineChars optionally carry an index PREBUILT on
@@ -18020,26 +18446,26 @@ static void TV_SetText(WCHAR* pText, int cch, int* pLineStarts, int cLines, int 
     }
     g_pViewText = pText;
     TV_ClearText(false);           // 13.08: ranges refreshed once in TV_SyncState below
-    g_tv.pText = pText;
-    g_tv.cch = cch;
+    g_tv->pText = pText;
+    g_tv->cch = cch;
     if (pText == nullptr || cch <= 0) { delete[] pLineStarts; return; }   // adopt-or-free
     if (pLineStarts != nullptr && cLines > 0)
     {
-        g_tv.pLineStarts = pLineStarts;                 // worker prebuilt: O(1) adoption
-        g_tv.cLines = cLines;
-        g_tv.iMaxLineChars = (iMaxLineChars >= 0) ? iMaxLineChars : 0;
+        g_tv->pLineStarts = pLineStarts;                 // worker prebuilt: O(1) adoption
+        g_tv->cLines = cLines;
+        g_tv->iMaxLineChars = (iMaxLineChars >= 0) ? iMaxLineChars : 0;
     }
     else
     {
         int iMaxLine = 0;
         if (!TV_BuildLineIndex(pText, cch, &pLineStarts, &cLines, &iMaxLine))
         {
-            g_tv.cLines = 0;                            // OOM: view shows nothing, text freed by caller
+            g_tv->cLines = 0;                            // OOM: view shows nothing, text freed by caller
             return;
         }
-        g_tv.pLineStarts = pLineStarts;
-        g_tv.cLines = cLines;
-        g_tv.iMaxLineChars = iMaxLine;
+        g_tv->pLineStarts = pLineStarts;
+        g_tv->cLines = cLines;
+        g_tv->iMaxLineChars = iMaxLine;
     }
     // 6.08: tab stops / visual width (before the ranges are refreshed).
     // 10.37: the WORKER already scanned (iTabScan 1/2) — adopt its results
@@ -18049,10 +18475,10 @@ static void TV_SetText(WCHAR* pText, int cch, int* pLineStarts, int cLines, int 
     // inline the caller never carries a scan (the prebuilt pair travels
     // together, and DeliverTextToEdit drops both when normalization
     // invalidates the index).
-    if (iTabScan >= 1 && g_tv.pLineStarts != nullptr && g_tv.cLines > 0)
+    if (iTabScan >= 1 && g_tv->pLineStarts != nullptr && g_tv->cLines > 0)
     {
-        g_tv.bTabs = (iTabScan == 2);
-        g_tv.iMaxVisCols = (iTabScan == 2) ? iMaxVisCols : g_tv.iMaxLineChars;
+        g_tv->bTabs = (iTabScan == 2);
+        g_tv->iMaxVisCols = (iTabScan == 2) ? iMaxVisCols : g_tv->iMaxLineChars;
     }
     else
     {
@@ -18063,6 +18489,12 @@ static void TV_SetText(WCHAR* pText, int cch, int* pLineStarts, int cLines, int 
                                // ranges (the 5.9.9 fix), so the explicit
                                // TV_UpdateScrollRanges() call here was a
                                // redundant second pass on every delivery.
+    // 17.11: with the split on, pane B shows the SAME document — re-adopt
+    // it here (its pText pointed at the buffer this call just freed).
+    if (g_bSplitView && g_hEditB != nullptr)
+    {
+        PaneBAdopt();
+    }
 }
 
 // 5.9.13: the create/retire half of the two flag-tied brushes (greenbar,
@@ -18084,24 +18516,45 @@ static void TV_SyncBrush(bool bOn, HBRUSH& rhbr, COLORREF clr)
 
 static void TV_SyncState(void)
 {
+    TV_SyncStateFor(g_tv);      // 17.11: the active pane
+    // 17.11: with the split on, the style/brush flags apply to BOTH panes
+    if (g_bSplitView && g_hEditB != nullptr)
+    {
+        TV_SyncStateFor((g_tv == &g_tvPool[1]) ? &g_tvPool[0] : &g_tvPool[1]);
+    }
+}
+
+static void TvFreeFlagBrushes(TextViewState* pS)
+{
+    if (pS == nullptr) return;
+    if (pS->hbrGreen != nullptr) { DeleteObject(pS->hbrGreen); pS->hbrGreen = nullptr; }
+    if (pS->hbrHilite != nullptr) { DeleteObject(pS->hbrHilite); pS->hbrHilite = nullptr; }
+    if (pS->hbrBookmark != nullptr) { DeleteObject(pS->hbrBookmark); pS->hbrBookmark = nullptr; }
+}
+
+// 17.11: TV_SyncState, pane-local — the split's pane B syncs its own wrap
+// style, brushes and scroll ranges (TV_SetText adopts the document into the
+// active pane; PaneBAdopt calls this for pane B right after).
+static void TV_SyncStateFor(TextViewState* pS)
+{
     // 5.4: the hex dump has fixed lines — wrap never applies to it.
-    g_tv.bWrap = (iView != VIEW_HEX) && (g_bWrap || (g_iWrapWidth > 0));
-    g_tv.iWrapWidth = g_iWrapWidth;
-    if (g_tv.bWrap) g_tv.iScrollX = 0;   // wrap never scrolls horizontally
+    pS->bWrap = (iView != VIEW_HEX) && (g_bWrap || (g_iWrapWidth > 0));
+    pS->iWrapWidth = g_iWrapWidth;
+    if (pS->bWrap) pS->iScrollX = 0;   // wrap never scrolls horizontally
     // 5.4: keep the WS_HSCROLL style in step with the wrap state. The style
     // is chosen at creation (ToggleWrap used to RECREATE the control for
     // this); a view switch into hex now changes the effective wrap without
     // recreating, so the style follows here instead.
-    if (g_tv.hWnd != nullptr)
+    if (pS->hWnd != nullptr)
     {
-        DWORD dwStyle = (DWORD)GetWindowLongPtrW(g_tv.hWnd, GWL_STYLE);
-        DWORD dwWant = g_tv.bWrap ? (dwStyle & ~(DWORD)WS_HSCROLL) : (dwStyle | WS_HSCROLL);
+        DWORD dwStyle = (DWORD)GetWindowLongPtrW(pS->hWnd, GWL_STYLE);
+        DWORD dwWant = pS->bWrap ? (dwStyle & ~(DWORD)WS_HSCROLL) : (dwStyle | WS_HSCROLL);
         if (dwWant != dwStyle)
         {
-            SetWindowLongPtrW(g_tv.hWnd, GWL_STYLE, (LONG_PTR)dwWant);
+            SetWindowLongPtrW(pS->hWnd, GWL_STYLE, (LONG_PTR)dwWant);
             // SWP_FRAMECHANGED: the scrollbars are non-client area, the
             // style change alone does not re-measure the client rect.
-            SetWindowPos(g_tv.hWnd, nullptr, 0, 0, 0, 0,
+            SetWindowPos(pS->hWnd, nullptr, 0, 0, 0, 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         }
     }
@@ -18110,19 +18563,19 @@ static void TV_SyncState(void)
     // created it, so a Greenbar=1 restored from the INI painted the FIRST load
     // with no bands (hbrGreen stayed null) until the user toggled the option
     // twice.
-    g_tv.bGreenbar = g_bGreenbar;
-    TV_SyncBrush(g_tv.bGreenbar, g_tv.hbrGreen, ColorOrDefault(g_clrGreenbar, ThGreenbar()));
+    pS->bGreenbar = g_bGreenbar;
+    TV_SyncBrush(pS->bGreenbar, pS->hbrGreen, ColorOrDefault(g_clrGreenbar, ThGreenbar()));
     // 5.8: the current-line band brush lives and dies here too, with the
     // flag that uses it (same lifecycle as the greenbar brush).
-    g_tv.bHilite = g_bHiliteLine;
-    TV_SyncBrush(g_tv.bHilite, g_tv.hbrHilite, ThHilite());   // soft yellow: readable under both text colors
+    pS->bHilite = g_bHiliteLine;
+    TV_SyncBrush(pS->bHilite, pS->hbrHilite, ThHilite());   // soft yellow: readable under both text colors
     // 5.9: the bookmarked-line brush is created once and lives for the
     // session: bookmarks come and go OUTSIDE TV_SyncState (F2, page loads,
     // view switches), so unlike the greenbar brush it cannot be tied to a
     // flag here. One small GDI object, released by the OS at exit.
-    if (g_tv.hbrBookmark == nullptr)
+    if (pS->hbrBookmark == nullptr)
     {
-        g_tv.hbrBookmark = CreateSolidBrush(ThBookmark());   // soft blue, readable under black text
+        pS->hbrBookmark = CreateSolidBrush(ThBookmark());   // soft blue, readable under black text
     }
     // 5.9.9: the frame change above (SWP_FRAMECHANGED with SWP_NOSIZE) does
     // NOT fire WM_SIZE, so the SB_VERT page kept the client height measured
@@ -18130,14 +18583,171 @@ static void TV_SyncState(void)
     // was one line off until the next resize. Refresh the ranges here
     // (TV_SetText no longer calls this: its own delivery sync already
     // refreshed the ranges, so this call is the only one on this path).
-    TV_UpdateScrollRanges();
-    g_tv.iPaintedCurLine = -1;   // 5.8: no band on screen yet after any state sync
+    TV_UpdateScrollRangesFor(pS);   // 17.11: pane-local (was TV_UpdateScrollRanges)
+    pS->iPaintedCurLine = -1;   // 5.8: no band on screen yet after any state sync
 }
 
-static FORCEINLINE int TV_LineCount(void) { return g_tv.cLines; }
-static FORCEINLINE int TV_FirstVisibleLine(void) { return g_tv.iFirstVisible; }
-static FORCEINLINE int TV_GetTextLength(void) { return g_tv.cch; }
-static FORCEINLINE void TV_GetSel(int& riStart, int& riEnd) { riStart = g_tv.iSelStart; riEnd = g_tv.iSelEnd; }
+/* -------------------------------------------------------------------------------------------- */
+// 17.11: SPLIT VIEW PANES — the feature itself.
+//
+// Sharing contract (the one paragraph to read before touching this):
+//   - pText: pane B POINTS at the same view buffer. Ownership stays with
+//     g_pViewText (freed only by TV_SetText, whose tail re-adopts pane B
+//     right after — pane B never dangles across a delivery on the UI thread).
+//   - pLineStarts: pane B owns a COPY. Each state deletes its own; a shared
+//     allocation would double-free across tab switches (TabSaveLive hands
+//     the index to the slot) and reloads.
+//   - caret / scroll / selection: per pane. That is the point of a split.
+//   - horizontal scroll: SYNCED (TV_ScrollX mirrors to the other pane) —
+//     the one ruler at the top must stay honest for both panes.
+//   - the gutter hides while split is on (GutterWidth answers 0): the
+//     column paints the ACTIVE pane's numbers; a per-band painter is the
+//     next step. Everything the control paints per window (text, selection,
+//     greenbar, current-line band, scrollbars) already works per pane.
+static bool SplitIsAllowed(void)
+{
+    // text encodings only: hex, image, WordStar, Lister/ZIP, the CSV header
+    // and the structured tree take over the whole client (or paint the one
+    // gutter themselves). LayoutEdit self-heals: an impossible combo closes
+    // the split on the next layout pass.
+    return (hEdit != nullptr && hWndMain != nullptr
+        && iView != VIEW_HEX && iView != VIEW_IMAGE && iView != VIEW_WS7
+        && !g_bListerMode && !(g_bZipMode && !g_bZipReturn)
+        && !(g_bCsvMode && g_csvValid) && g_iTreeMode == TREE_NONE);
+}
+
+// The divider band in PARENT coordinates (the gap between the two panes).
+// false = no split on screen.
+static bool SplitDividerRect(RECT& rcDiv)
+{
+    if (!g_bSplitView || g_hEditB == nullptr || hEdit == nullptr || hWndMain == nullptr)
+    {
+        return false;
+    }
+    RECT rcA, rcB;
+    if (!GetClientRect(hEdit, &rcA) || !GetClientRect(g_hEditB, &rcB))
+    {
+        return false;
+    }
+    POINT ptA = { 0, 0 }, ptB = { 0, 0 };
+    MapWindowPoints(hEdit, hWndMain, &ptA, 1);
+    MapWindowPoints(g_hEditB, hWndMain, &ptB, 1);
+    rcDiv.left = rcA.left + ptA.x;
+    rcDiv.right = rcA.right + ptA.x;
+    rcDiv.top = rcA.bottom + ptA.y;
+    rcDiv.bottom = rcB.top + ptB.y;
+    return (rcDiv.bottom > rcDiv.top);
+}
+
+// Pane B re-adopts the document the ACTIVE pane shows: doc scalars copied,
+// a FRESH copy of the line index, and its own caret/scroll/selection reset
+// (the document itself changed in every path that reaches here: SplitCreate,
+// every TV_SetText delivery, every tab switch). 17.12: the bResetPos
+// parameter is gone — all three callers passed true.
+static void PaneBAdopt(void)
+{
+    TextViewState* pA = g_tv;
+    TextViewState* pB = &g_tvPool[1];
+    if (pB->pLineStarts != nullptr) { delete[] pB->pLineStarts; pB->pLineStarts = nullptr; }
+    pB->pText = pA->pText;
+    pB->cch = pA->cch;
+    pB->cLines = 0;
+    pB->iMaxLineChars = 0;
+    pB->bTabs = pA->bTabs;
+    pB->iMaxVisCols = pA->iMaxVisCols;
+    pB->iScrollX = pA->iScrollX;             // one honest ruler
+    if (pA->pLineStarts != nullptr && pA->cLines > 0 && pA->cch > 0)
+    {
+        pB->pLineStarts = new (std::nothrow) int[pA->cLines];
+        if (pB->pLineStarts != nullptr)
+        {
+            memcpy(pB->pLineStarts, pA->pLineStarts, (size_t)pA->cLines * sizeof(int));
+            pB->cLines = pA->cLines;
+            pB->iMaxLineChars = pA->iMaxLineChars;
+        }
+    }
+    pB->iSelStart = 0; pB->iSelEnd = 0;
+    pB->iFirstVisible = 0;
+    pB->iPaintedSelLo = 0; pB->iPaintedSelHi = 0;
+    pB->iPaintedCurLine = -1;
+    pB->iPaintedRulerX = -1;
+    pB->bGutterDirty = true;
+    TV_SyncStateFor(pB);                     // wrap style + brushes + ranges (its own)
+    if (pB->hWnd != nullptr)
+    {
+        SCROLLINFO siX = {}; siX.cbSize = sizeof(siX); siX.fMask = SIF_POS; siX.nPos = pB->iScrollX;
+        SetScrollInfo(pB->hWnd, SB_HORZ, &siX, TRUE);
+        InvalidateRect(pB->hWnd, nullptr, FALSE);
+    }
+}
+
+static void SplitCreate(void)
+{
+    if (g_hEditB != nullptr || !SplitIsAllowed())
+    {
+        return;
+    }
+    const DWORD dwStyle = WS_CHILD | WS_VISIBLE | WS_VSCROLL
+        | ((!g_bWrap && g_iWrapWidth == 0) ? WS_HSCROLL : 0);
+    g_hEditB = CreateWindowExW(0, V5_TEXTVIEW_CLASS, L"", dwStyle,
+        0, 0, 0, 0, hWndMain, (HMENU)ID_EDITCHILD, hInst, nullptr);
+    if (g_hEditB == nullptr)
+    {
+        return;
+    }
+    TextViewState* pB = &g_tvPool[1];
+    *pB = TextViewState{};                   // clean slate (brushes null, memos none)
+    pB->hWnd = g_hEditB;
+    SetWindowLongPtrW(g_hEditB, GWLP_USERDATA, (LONG_PTR)pB);
+    PaneBAdopt();                        // the document + pane B's own caret at the top
+    g_bSplitView = true;
+    LayoutEdit();                            // the split branch: two MoveWindows
+    UpdateViewMenu();
+    StatusFlash(Tr(L"Split view on: one document, two panes. Click a pane to focus it; drag the divider to resize."));
+}
+
+static void SplitClose(void)
+{
+    if (!g_bSplitView)
+    {
+        return;
+    }
+    g_bSplitView = false;
+    if (g_tv == &g_tvPool[1])
+    {
+        g_tv = &g_tvPool[0];                 // the focus returns with the active pane
+        if (hEdit != nullptr) SetFocus(hEdit);
+        UpdateStatusBar(true);
+    }
+    if (g_hEditB != nullptr)
+    {
+        DestroyWindow(g_hEditB);             // WM_DESTROY clears pool[1] (pState)
+        g_hEditB = nullptr;
+    }
+    LayoutEdit();                            // one pane again
+    UpdateViewMenu();
+}
+
+static void SplitToggle(void)
+{
+    if (g_bSplitView)
+    {
+        SplitClose();
+        StatusFlash(Tr(L"Split view off."));
+        return;
+    }
+    if (!SplitIsAllowed())
+    {
+        StatusFlash(Tr(L"Split view works on the text view (not hex/image/CSV/tree)."));
+        return;
+    }
+    SplitCreate();
+}
+
+static FORCEINLINE int TV_LineCount(void) { return g_tv->cLines; }
+static FORCEINLINE int TV_FirstVisibleLine(void) { return g_tv->iFirstVisible; }
+static FORCEINLINE int TV_GetTextLength(void) { return g_tv->cch; }
+static FORCEINLINE void TV_GetSel(int& riStart, int& riEnd) { riStart = g_tv->iSelStart; riEnd = g_tv->iSelEnd; }
 
 // 5.5: forward declaration (defined after TV_Copy, next to the scroll
 // helpers it shares the invalidation logic with).
@@ -18153,16 +18763,16 @@ static void TV_SetSel(int iStart, int iEnd)
 {
     if (iStart < 0) iStart = 0;
     if (iEnd < 0) iEnd = 0;
-    if (iStart > g_tv.cch) iStart = g_tv.cch;
-    if (iEnd > g_tv.cch) iEnd = g_tv.cch;
-    g_tv.iSelStart = iStart;
-    g_tv.iSelEnd = iEnd;
-    if (g_tv.hWnd != nullptr) TV_InvalidateSelPainted(g_tv.hWnd, &g_tv);   // 5.5: only what changed
+    if (iStart > g_tv->cch) iStart = g_tv->cch;
+    if (iEnd > g_tv->cch) iEnd = g_tv->cch;
+    g_tv->iSelStart = iStart;
+    g_tv->iSelEnd = iEnd;
+    if (g_tv->hWnd != nullptr) TV_InvalidateSelPainted(g_tv->hWnd, g_tv);   // 5.5: only what changed
 }
 
 static int TV_LineFromChar(int iChar)
 {
-    if (g_tv.cLines <= 0 || g_tv.pLineStarts == nullptr) return 0;
+    if (g_tv->cLines <= 0 || g_tv->pLineStarts == nullptr) return 0;
     if (iChar == g_iLineMemo0Char) return g_iLineMemo0Line;   // 5.7: memo hit (slot 0)
     if (iChar == g_iLineMemo1Char)                            // memo hit (slot 1): swap to front
     {
@@ -18170,8 +18780,8 @@ static int TV_LineFromChar(int iChar)
         iT = g_iLineMemo0Line; g_iLineMemo0Line = g_iLineMemo1Line; g_iLineMemo1Line = iT;
         return g_iLineMemo0Line;
     }
-    int lo = 0, hi = g_tv.cLines - 1;
-    while (lo < hi) { int mid = (lo + hi + 1) / 2; if (g_tv.pLineStarts[mid] <= iChar) lo = mid; else hi = mid - 1; }
+    int lo = 0, hi = g_tv->cLines - 1;
+    while (lo < hi) { int mid = (lo + hi + 1) / 2; if (g_tv->pLineStarts[mid] <= iChar) lo = mid; else hi = mid - 1; }
     g_iLineMemo1Char = g_iLineMemo0Char; g_iLineMemo1Line = g_iLineMemo0Line;   // LRU shift
     g_iLineMemo0Char = iChar;
     g_iLineMemo0Line = lo;
@@ -18180,8 +18790,8 @@ static int TV_LineFromChar(int iChar)
 
 static FORCEINLINE int TV_LineIndex(int iLine)
 {
-    if (iLine < 0 || iLine >= g_tv.cLines || g_tv.pLineStarts == nullptr) return -1;
-    return g_tv.pLineStarts[iLine];
+    if (iLine < 0 || iLine >= g_tv->cLines || g_tv->pLineStarts == nullptr) return -1;
+    return g_tv->pLineStarts[iLine];
 }
 
 // V5: compute the wrap break point for a run of text. Returns the offset
@@ -18271,20 +18881,20 @@ static int TV_WrapChars(int iWrapWidth, int iClientWidth)
 // the visible lines (handling wrap) and calls SetCaretPos.
 static void TV_PositionCaret(void)
 {
-    if (g_tv.hWnd == nullptr || iHexLineH <= 0 || iHexCharW <= 0 || g_tv.pText == nullptr || g_tv.cLines <= 0)
+    if (g_tv->hWnd == nullptr || iHexLineH <= 0 || iHexCharW <= 0 || g_tv->pText == nullptr || g_tv->cLines <= 0)
     {
         return;
     }
-    int iCaret = g_tv.iSelEnd;
+    int iCaret = g_tv->iSelEnd;
     int iCaretLine = TV_LineFromChar(iCaret);
     int iLineStart = TV_LineIndex(iCaretLine);
 
     RECT rc;
-    if (!GetClientRect(g_tv.hWnd, &rc)) return;
+    if (!GetClientRect(g_tv->hWnd, &rc)) return;
     int iMaxChars = 0;
-    if (g_tv.bWrap)
+    if (g_tv->bWrap)
     {
-        iMaxChars = TV_WrapChars(g_tv.iWrapWidth, rc.right);   // 5.9.10: one helper
+        iMaxChars = TV_WrapChars(g_tv->iWrapWidth, rc.right);   // 5.9.10: one helper
     }
 
     // Walk visible lines to find the visual row containing the caret.
@@ -18293,11 +18903,11 @@ static void TV_PositionCaret(void)
     // end of EVERY WM_PAINT, so removing the per-paint loop over all visible
     // lines removes the last per-paint hotspot in the common (no-wrap) case.
     int y = 0;
-    if (!g_tv.bWrap)
+    if (!g_tv->bWrap)
     {
-        if (iCaretLine >= g_tv.iFirstVisible)
+        if (iCaretLine >= g_tv->iFirstVisible)
         {
-            y = (iCaretLine - g_tv.iFirstVisible) * iHexLineH;
+            y = (iCaretLine - g_tv->iFirstVisible) * iHexLineH;
             if (y < rc.bottom)
             {
                 // 5.9.4: EXACT parity with the old walk. A caret sitting ON
@@ -18305,19 +18915,19 @@ static void TV_PositionCaret(void)
                 // fall through the sub-row loop to SetCaretPos(0, y): the
                 // 5.9.3 shortcut drew it past the last visible char instead.
                 // Same arithmetic as every other iDE in this file.
-                int iLE = (iCaretLine + 1 < g_tv.cLines) ? g_tv.pLineStarts[iCaretLine + 1] : g_tv.cch;
-                int iDE = TV_DispEnd(g_tv.pText, iLineStart, iLE);   // 5.9.10: one helper
+                int iLE = (iCaretLine + 1 < g_tv->cLines) ? g_tv->pLineStarts[iCaretLine + 1] : g_tv->cch;
+                int iDE = TV_DispEnd(g_tv->pText, iLineStart, iLE);   // 5.9.10: one helper
                 if (iCaret <= iDE)
                 {
                     const int iVisCol = TV_VisCol(iLineStart, iCaret);   // 6.08: tab stops
                     int xCaret = iVisCol * iHexCharW;
                     if (g_iFreezeCols <= 0)
                     {
-                        xCaret -= g_tv.iScrollX;
+                        xCaret -= g_tv->iScrollX;
                     }
                     else if (iVisCol >= g_iFreezeCols)
                     {
-                        xCaret -= g_tv.iScrollX;                        // 6.01: scrolled columns only
+                        xCaret -= g_tv->iScrollX;                        // 6.01: scrolled columns only
                         if (xCaret < g_iFreezeCols * iHexCharW)
                         {
                             xCaret = -4 * iHexCharW;                    // under the frozen strip: park it off-screen
@@ -18336,15 +18946,15 @@ static void TV_PositionCaret(void)
     // 5.9.4: the caret line scrolled ABOVE the view can never match inside
     // the walk: skip it instead of counting the rows of every visible line
     // for nothing (the old loop only noticed at the end).
-    if (iCaretLine < g_tv.iFirstVisible)
+    if (iCaretLine < g_tv->iFirstVisible)
     {
         return;
     }
-    for (int iLine = g_tv.iFirstVisible; iLine < g_tv.cLines && y < rc.bottom; iLine++)
+    for (int iLine = g_tv->iFirstVisible; iLine < g_tv->cLines && y < rc.bottom; iLine++)
     {
         int iLS = TV_LineIndex(iLine);
-        int iLE = (iLine + 1 < g_tv.cLines) ? g_tv.pLineStarts[iLine + 1] : g_tv.cch;
-        int iDE = TV_DispEnd(g_tv.pText, iLS, iLE);   // 5.9.10: one helper
+        int iLE = (iLine + 1 < g_tv->cLines) ? g_tv->pLineStarts[iLine + 1] : g_tv->cch;
+        int iDE = TV_DispEnd(g_tv->pText, iLS, iLE);   // 5.9.10: one helper
 
         if (iLine == iCaretLine)
         {
@@ -18352,11 +18962,11 @@ static void TV_PositionCaret(void)
             int iPos = iLS;
             while (iPos <= iDE && y < rc.bottom)
             {
-                int iCE = (g_tv.bWrap && iMaxChars > 0) ? TV_WrapBreak(g_tv.pText, iPos, iDE, iMaxChars) : iDE;
+                int iCE = (g_tv->bWrap && iMaxChars > 0) ? TV_WrapBreak(g_tv->pText, iPos, iDE, iMaxChars) : iDE;
                 if (iCE > iDE) iCE = iDE;
                 if (iCaret >= iPos && iCaret <= iCE)
                 {
-                    int x = (iCaret - iPos) * iHexCharW - g_tv.iScrollX;
+                    int x = (iCaret - iPos) * iHexCharW - g_tv->iScrollX;
                     SetCaretPos(x, y);
                     return;
                 }
@@ -18374,7 +18984,7 @@ static void TV_PositionCaret(void)
         // the next caret move reads. (The cap bound replaces the old
         // "past the window" early-out: the count only advances y here.)
         int cRows;
-        if (g_tv.bWrap && iMaxChars > 0)
+        if (g_tv->bWrap && iMaxChars > 0)
         {
             const int cVis = (iHexLineH > 0) ? (rc.bottom / iHexLineH + 1) : 1;
             cRows = TV_WrapRowsOfLine(iLine, iMaxChars, cVis);
@@ -18432,7 +19042,7 @@ static int TV_WrapRowsOfLine(int iLine, int iMaxChars, int iCap)
     if (s_iWrapRowsNext > 0)
     {
         const WrapRowsMemo& m = s_aWrapRowsMemo[s_iWrapRowsNext - 1];
-        if (m.pText == g_tv.pText && m.iLine == iLine && m.iMaxChars == iMaxChars && m.iHexLineH == iHexLineH)
+        if (m.pText == g_tv->pText && m.iLine == iLine && m.iMaxChars == iMaxChars && m.iHexLineH == iHexLineH)
         {
             if (m.cRows > 0 && m.cRows <= iCap) return m.cRows;
             if (m.cRows < 0 && -m.cRows > iCap) return -m.cRows;   // 13.41: capped = stored negative
@@ -18441,39 +19051,39 @@ static int TV_WrapRowsOfLine(int iLine, int iMaxChars, int iCap)
     for (int i = 0; i < 128; i++)
     {
         const WrapRowsMemo& m = s_aWrapRowsMemo[i];
-        if (m.pText == g_tv.pText && m.iLine == iLine && m.iMaxChars == iMaxChars && m.iHexLineH == iHexLineH)
+        if (m.pText == g_tv->pText && m.iLine == iLine && m.iMaxChars == iMaxChars && m.iHexLineH == iHexLineH)
         {
             if (m.cRows > 0 && m.cRows <= iCap) return m.cRows;
             if (m.cRows < 0 && -m.cRows > iCap) return -m.cRows;   // 13.41: capped = stored negative
         }
     }
-    const int iLS = g_tv.pLineStarts[iLine];
-    const int iLE = (iLine + 1 < g_tv.cLines) ? g_tv.pLineStarts[iLine + 1] : g_tv.cch;
-    const int iDE = TV_DispEnd(g_tv.pText, iLS, iLE);
+    const int iLS = g_tv->pLineStarts[iLine];
+    const int iLE = (iLine + 1 < g_tv->cLines) ? g_tv->pLineStarts[iLine + 1] : g_tv->cch;
+    const int iDE = TV_DispEnd(g_tv->pText, iLS, iLE);
     int n = 0;
     int iPos = iLS;
     for (; iPos < iDE && n <= iCap; n++)
     {
-        iPos = TV_WrapBreak(g_tv.pText, iPos, iDE, iMaxChars);
+        iPos = TV_WrapBreak(g_tv->pText, iPos, iDE, iMaxChars);
     }
     if (n < 1) n = 1;
     WrapRowsMemo& m = s_aWrapRowsMemo[s_iWrapRowsNext];
     s_iWrapRowsNext = (s_iWrapRowsNext + 1) & 127;
-    m.pText = g_tv.pText; m.iLine = iLine; m.iMaxChars = iMaxChars; m.iHexLineH = iHexLineH;
+    m.pText = g_tv->pText; m.iLine = iLine; m.iMaxChars = iMaxChars; m.iHexLineH = iHexLineH;
     m.cRows = (iPos < iDE) ? -n : n;    // 13.41: negative = capped walk ("at least n rows"), never served as exact
     return n;
 }
 
 static int TV_WrapCaretRow(int iLine, int iCaret, int iMaxChars, int iCap)
 {
-    const int iLS = g_tv.pLineStarts[iLine];
-    const int iLE = (iLine + 1 < g_tv.cLines) ? g_tv.pLineStarts[iLine + 1] : g_tv.cch;
-    const int iDE = TV_DispEnd(g_tv.pText, iLS, iLE);
+    const int iLS = g_tv->pLineStarts[iLine];
+    const int iLE = (iLine + 1 < g_tv->cLines) ? g_tv->pLineStarts[iLine + 1] : g_tv->cch;
+    const int iDE = TV_DispEnd(g_tv->pText, iLS, iLE);
     int iRow = 0;
     int iPos = iLS;
     while (iPos <= iDE && iRow <= iCap)
     {
-        int iCE = TV_WrapBreak(g_tv.pText, iPos, iDE, iMaxChars);
+        int iCE = TV_WrapBreak(g_tv->pText, iPos, iDE, iMaxChars);
         if (iCE > iDE) iCE = iDE;
         if (iCaret >= iPos && iCaret <= iCE) return iRow;
         iPos = iCE;
@@ -18518,9 +19128,9 @@ static int TV_ScrollFirstForLine(int iLine, int iFirst, int cVis, int cFull)
 // Wrap mode: the same three cases counted in VISUAL rows (a line may take several).
 static int TV_WrapFirstForCaret(int iCaretLine, int iClientW, int cVis, int cFull)
 {
-    const int iMaxChars = TV_WrapChars(g_tv.iWrapWidth, iClientW);
-    const int iFirst = g_tv.iFirstVisible;
-    const int iCaretRow = TV_WrapCaretRow(iCaretLine, g_tv.iSelEnd, iMaxChars, cVis);
+    const int iMaxChars = TV_WrapChars(g_tv->iWrapWidth, iClientW);
+    const int iFirst = g_tv->iFirstVisible;
+    const int iCaretRow = TV_WrapCaretRow(iCaretLine, g_tv->iSelEnd, iMaxChars, cVis);
     int iBudget;                          // rows of PREVIOUS lines kept above the caret's line
     if (iCaretLine >= iFirst)
     {
@@ -18557,10 +19167,10 @@ static int TV_WrapFirstForCaret(int iCaretLine, int iClientW, int cVis, int cFul
 
 static void TV_ScrollCaret(void)
 {
-    if (g_tv.cLines <= 0 || g_tv.hWnd == nullptr || iHexLineH <= 0) return;
-    int iCaretLine = TV_LineFromChar(g_tv.iSelEnd);
+    if (g_tv->cLines <= 0 || g_tv->hWnd == nullptr || iHexLineH <= 0) return;
+    int iCaretLine = TV_LineFromChar(g_tv->iSelEnd);
     RECT rc;
-    if (!GetClientRect(g_tv.hWnd, &rc)) return;
+    if (!GetClientRect(g_tv->hWnd, &rc)) return;
     // 5.9.8: ceil, the same count the paint loop, TV_UpdateCurLine and
     // TV_HitTest use. The floor here made a caret on the PARTIALLY visible
     // last row look "not visible": clicking that row (or arrowing onto it)
@@ -18571,8 +19181,8 @@ static void TV_ScrollCaret(void)
     if (cVis < 1) cVis = 1;
     int cFull = rc.bottom / iHexLineH;                    // 6.15: rows that show IN FULL (cVis counts the half row too)
     if (cFull < 1) cFull = 1;
-    int iFirst = g_tv.iFirstVisible;
-    if (g_tv.bWrap && g_tv.pLineStarts != nullptr && g_tv.pText != nullptr)
+    int iFirst = g_tv->iFirstVisible;
+    if (g_tv->bWrap && g_tv->pLineStarts != nullptr && g_tv->pText != nullptr)
     {
         iFirst = TV_WrapFirstForCaret(iCaretLine, rc.right, cVis, cFull);      // 6.05: rows, not lines
     }
@@ -18584,31 +19194,31 @@ static void TV_ScrollCaret(void)
     // can move; the selection delta below still repaints the rows the
     // highlight changes on (5.5: with both selections empty NOTHING is
     // invalidated — the old code repainted the whole control per key).
-    TV_ScrollRows(g_tv.hWnd, &g_tv, iFirst);
+    TV_ScrollRows(g_tv->hWnd, g_tv, iFirst);
     // 5.2: horizontal tracking — without it the caret walked off the right
     // edge on long lines and nothing brought it back. 5.5: through
     // TV_ScrollX, which blits the shift and syncs the thumb; the old inline
     // SetScrollInfo passed si.fMask = 0, so the thumb NEVER moved here.
-    if (!g_tv.bWrap && iHexCharW > 0)
+    if (!g_tv->bWrap && iHexCharW > 0)
     {
-        int iLS = TV_LineIndex(TV_LineFromChar(g_tv.iSelEnd));
+        int iLS = TV_LineIndex(TV_LineFromChar(g_tv->iSelEnd));
         if (iLS < 0) iLS = 0;
-        int x = TV_VisCol(iLS, g_tv.iSelEnd) * iHexCharW;   // 6.08: tab stops
+        int x = TV_VisCol(iLS, g_tv->iSelEnd) * iHexCharW;   // 6.08: tab stops
         const int iFreezePx = (g_iFreezeCols > 0) ? g_iFreezeCols * iHexCharW : 0;   // 6.01
         if (iFreezePx > 0 && x < iFreezePx)
         {
             // a frozen column is always on screen: no horizontal move
         }
-        else if (x < g_tv.iScrollX + iFreezePx)
+        else if (x < g_tv->iScrollX + iFreezePx)
         {
-            TV_ScrollX(g_tv.hWnd, &g_tv, x - iFreezePx);
+            TV_ScrollX(g_tv->hWnd, g_tv, x - iFreezePx);
         }
-        else if (x >= g_tv.iScrollX + rc.right && rc.right > iHexCharW)
+        else if (x >= g_tv->iScrollX + rc.right && rc.right > iHexCharW)
         {
-            TV_ScrollX(g_tv.hWnd, &g_tv, x - rc.right + iHexCharW);
+            TV_ScrollX(g_tv->hWnd, g_tv, x - rc.right + iHexCharW);
         }
     }
-    TV_InvalidateSelPainted(g_tv.hWnd, &g_tv);   // 5.5: only the rows the highlight moved
+    TV_InvalidateSelPainted(g_tv->hWnd, g_tv);   // 5.5: only the rows the highlight moved
     TV_PositionCaret();   // V5: position the caret after scrolling
     UpdateStatusBar();
 }
@@ -18734,7 +19344,7 @@ static bool ClipboardSetText(HWND hOwner, const WCHAR* psz, int cch, bool bAppen
 // clipboard, Append just chains onto what is already there and flashes.
 static void TV_CopySel(bool bAppend)
 {
-    if (g_tv.iSelStart == g_tv.iSelEnd || g_tv.pText == nullptr)
+    if (g_tv->iSelStart == g_tv->iSelEnd || g_tv->pText == nullptr)
     {
         if (bAppend) StatusFlash(L"Nothing selected to append.");
         return;
@@ -18742,8 +19352,8 @@ static void TV_CopySel(bool bAppend)
     // 12.01: CSV table → clipboard as real TSV (tabs between cells)
     if (!bAppend && g_bCsvMode && g_csvValid && !g_csvRows.empty() && g_csvNCols > 0)
     {
-        const int iStart = TV_LoI(g_tv.iSelStart, g_tv.iSelEnd);
-        const int iEnd = TV_HiI(g_tv.iSelStart, g_tv.iSelEnd);
+        const int iStart = TV_LoI(g_tv->iSelStart, g_tv->iSelEnd);
+        const int iEnd = TV_HiI(g_tv->iSelStart, g_tv->iSelEnd);
         int ln0 = TV_LineFromChar(iStart);
         int ln1 = TV_LineFromChar(iEnd > iStart ? iEnd - 1 : iEnd);
         const int body0 = 2;
@@ -18783,16 +19393,16 @@ static void TV_CopySel(bool bAppend)
                 }
                 if (!tsv.empty())
                 {
-                    const bool bOk = ClipboardSetText(g_tv.hWnd, tsv.c_str(), (int)tsv.size(), false);
+                    const bool bOk = ClipboardSetText(g_tv->hWnd, tsv.c_str(), (int)tsv.size(), false);
                     StatusFlash(bOk ? L"CSV: copied as TSV." : L"Could not copy — the clipboard may be in use.");
                     return;
                 }
             }
         }
     }
-    const int iStart = TV_LoI(g_tv.iSelStart, g_tv.iSelEnd);
-    const int iEnd = TV_HiI(g_tv.iSelStart, g_tv.iSelEnd);
-    const bool bOk = ClipboardSetText(g_tv.hWnd, g_tv.pText + iStart, iEnd - iStart, bAppend);
+    const int iStart = TV_LoI(g_tv->iSelStart, g_tv->iSelEnd);
+    const int iEnd = TV_HiI(g_tv->iSelStart, g_tv->iSelEnd);
+    const bool bOk = ClipboardSetText(g_tv->hWnd, g_tv->pText + iStart, iEnd - iStart, bAppend);
     if (bAppend && bOk)
     {
         StatusFlash(L"Appended to clipboard.");
@@ -18820,25 +19430,25 @@ static void TV_CopyAppend(void)
 // Copy the caret column across the selected lines (or the current line).
 static void TV_CopyColumn(void)
 {
-    if (g_tv.pText == nullptr || g_tv.cLines <= 0) return;
-    int iA = TV_LoI(g_tv.iSelStart, g_tv.iSelEnd);
-    int iB = TV_HiI(g_tv.iSelStart, g_tv.iSelEnd);
+    if (g_tv->pText == nullptr || g_tv->cLines <= 0) return;
+    int iA = TV_LoI(g_tv->iSelStart, g_tv->iSelEnd);
+    int iB = TV_HiI(g_tv->iSelStart, g_tv->iSelEnd);
     if (iA == iB)
     {
         // no selection: whole file is too much — use current line only
-        int line = TV_LineFromChar(g_tv.iSelEnd);
+        int line = TV_LineFromChar(g_tv->iSelEnd);
         iA = TV_LineIndex(line);
         int iN = TV_LineIndex(line + 1);
-        iB = (iN < 0) ? g_tv.cch : iN;
+        iB = (iN < 0) ? g_tv->cch : iN;
     }
     int iLine0 = TV_LineFromChar(iA);
     int iLine1 = TV_LineFromChar(iB > 0 ? iB - 1 : iB);
     if (iLine0 < 0) iLine0 = 0;
     if (iLine1 < iLine0) iLine1 = iLine0;
-    int iCaretLine = TV_LineFromChar(g_tv.iSelEnd);
+    int iCaretLine = TV_LineFromChar(g_tv->iSelEnd);
     int iLSCaret = TV_LineIndex(iCaretLine);
     if (iLSCaret < 0) iLSCaret = 0;
-    int iCol = TV_VisCol(iLSCaret, g_tv.iSelEnd);      // 6.09: the VISUAL column (tab stops)
+    int iCol = TV_VisCol(iLSCaret, g_tv->iSelEnd);      // 6.09: the VISUAL column (tab stops)
     if (iCol < 0) iCol = 0;
     std::wstring col;
     for (int ln = iLine0; ln <= iLine1; ln++)
@@ -18846,11 +19456,11 @@ static void TV_CopyColumn(void)
         int ls = TV_LineIndex(ln);
         int le = TV_LineIndex(ln + 1);
         if (ls < 0) continue;
-        if (le < 0) le = g_tv.cch;
-        int de = TV_DispEnd(g_tv.pText, ls, le);
+        if (le < 0) le = g_tv->cch;
+        int de = TV_DispEnd(g_tv->pText, ls, le);
         const int iAt = TV_CharOfCol(ls, de, iCol, false);   // 6.09: the character covering that column
         if (iAt < de)
-            col += g_tv.pText[iAt];
+            col += g_tv->pText[iAt];
         if (ln < iLine1) col += L"\r\n";
     }
     if (col.empty())
@@ -18858,7 +19468,7 @@ static void TV_CopyColumn(void)
         StatusFlash(L"Column is empty on the selected lines.");
         return;
     }
-    if (ClipboardSetText(g_tv.hWnd, col.c_str(), (int)col.size(), false))
+    if (ClipboardSetText(g_tv->hWnd, col.c_str(), (int)col.size(), false))
         StatusFlash(L"Column copied.");
 }
 
@@ -18913,7 +19523,7 @@ static void TV_ScrollRows(HWND hWnd, TextViewState* pState, int iNewFirst)
             return;
         }
         const int cVis = rcW.bottom / iHexLineH + 1;
-        const int iMaxChars = TV_WrapChars(g_tv.iWrapWidth, rcW.right);
+        const int iMaxChars = TV_WrapChars(g_tv->iWrapWidth, rcW.right);
         int cRows = 0;
         const int iFrom = (iNewFirst < pState->iFirstVisible) ? iNewFirst : pState->iFirstVisible;
         const int iTo   = (iNewFirst < pState->iFirstVisible) ? pState->iFirstVisible : iNewFirst;
@@ -18981,6 +19591,19 @@ static void TV_ScrollX(HWND hWnd, TextViewState* pState, int iNewX)
     if (si.nPos == pState->iScrollX) return;
     int dx = pState->iScrollX - si.nPos;   // scrolling right moves content left
     pState->iScrollX = si.nPos;
+    // 17.11: split panes share the horizontal position — the ONE ruler at
+    // the top paints both panes, so the other follows (scrollbar + pixels).
+    if (g_bSplitView)
+    {
+        TextViewState* pO = (pState == &g_tvPool[1]) ? &g_tvPool[0] : &g_tvPool[1];
+        if (pO->hWnd != nullptr && pO->iScrollX != si.nPos)
+        {
+            pO->iScrollX = si.nPos;
+            SCROLLINFO siX = {}; siX.cbSize = sizeof(siX); siX.fMask = SIF_POS; siX.nPos = si.nPos;
+            SetScrollInfo(pO->hWnd, SB_HORZ, &siX, TRUE);
+            InvalidateRect(pO->hWnd, nullptr, FALSE);
+        }
+    }
     RECT rc;
     if (g_iFreezeCols <= 0 && GetClientRect(hWnd, &rc) && dx >= -rc.right && dx <= rc.right &&   // 6.01: no blit while columns are frozen
         ScrollWindowEx(hWnd, dx, 0, &rc, nullptr, nullptr, nullptr, SW_INVALIDATE) != 0)
@@ -19354,6 +19977,31 @@ static const WCHAR* const kKwLog[] = {
     L"DEBUG",L"DBG",L"TRACE",L"NOTICE",L"VERBOSE",L"FAIL",L"FAILED",L"FAILURE",
     L"SUCCESS",L"OK",L"SEVERE",L"ALERT",L"EMERGENCY",L"EMERG"
 };
+// 17.00: INI keywords — nothing real to highlight as a keyword beyond the
+// tiny boolean set; sections and key= pairs are tokenized by the INI branch.
+static const WCHAR* const kKwIni[] = {
+    L"false",L"no",L"off",L"on",L"true",L"yes"
+};
+// 17.00: Markdown — the inline markup words the tokenizer treats as keywords.
+static const WCHAR* const kKwMarkdown[] = {
+    L"false",L"null",L"true"
+};
+// 17.00: PowerShell
+static const WCHAR* const kKwPowershell[] = {
+    L"begin",L"break",L"catch",L"class",L"continue",L"data",L"default",
+    L"define",L"do",L"dynamicparam",L"else",L"elseif",L"end",L"enum",
+    L"exit",L"filter",L"finally",L"for",L"foreach",L"forever",L"from",
+    L"function",L"hidden",L"if",L"in",L"param",L"process",L"return",
+    L"static",L"switch",L"throw",L"trap",L"try",L"until",L"using",
+    L"var",L"while",L"workflow",L"$false",L"$null",L"$true"
+};
+// 17.00: shell / Bash (fold table: the $-words too)
+static const WCHAR* const kKwShell[] = {
+    L"elif",L"else",L"esac",L"fi",L"for",L"function",L"if",L"in",
+    L"select",L"then",L"until",L"while",L"case",L"do",L"done",L"return",
+    L"break",L"continue",L"export",L"local",L"readonly",L"shift",
+    L"source",L"alias",L"set",L"unset",L"trap",L"time"
+};
 static const WCHAR* const kKwBasic[] = {
     L"AND",L"AS",L"BOOLEAN",L"BYTE",L"BYREF",L"BYVAL",L"CALL",L"CASE",L"CBOOL",L"CBYTE",
     L"CDBL",L"CINT",L"CLNG",L"CLOSE",L"CONST",L"CSNG",L"CSTR",L"CURRENCY",L"DATE",L"DIM",
@@ -19395,7 +20043,7 @@ static const WCHAR* const kKwKotlin[] = {
     L"value",L"var",L"vararg",L"when",L"where",L"while"
 };
 struct SynKwTable { const WCHAR* const* p; int c; bool bFold; };
-// Index matches SynLang: NONE, AUTO unused, then CPP..HTML
+// Index matches SynLang: NONE, AUTO unused, then the menu's alphabetical order
 static const SynKwTable kSynTables[] = {
     { nullptr, 0, false },  // NONE
     { kKwAsm, (int)(sizeof(kKwAsm)/sizeof(kKwAsm[0])), true },
@@ -19404,16 +20052,20 @@ static const SynKwTable kSynTables[] = {
     { kKwCSharp, (int)(sizeof(kKwCSharp)/sizeof(kKwCSharp[0])), false },
     { kKwGo, (int)(sizeof(kKwGo)/sizeof(kKwGo[0])), false },
     { nullptr, 0, false },  // HTML
+    { kKwIni, (int)(sizeof(kKwIni)/sizeof(kKwIni[0])), true },     // 17.00
     { kKwJava, (int)(sizeof(kKwJava)/sizeof(kKwJava[0])), false },
     { kKwJs, (int)(sizeof(kKwJs)/sizeof(kKwJs[0])), false },
     { kKwJson, (int)(sizeof(kKwJson)/sizeof(kKwJson[0])), false },
     { kKwKotlin, (int)(sizeof(kKwKotlin)/sizeof(kKwKotlin[0])), false },
     { kKwLog, (int)(sizeof(kKwLog)/sizeof(kKwLog[0])), true },
+    { kKwMarkdown, (int)(sizeof(kKwMarkdown)/sizeof(kKwMarkdown[0])), true },  // 17.00
     { kKwPascal, (int)(sizeof(kKwPascal)/sizeof(kKwPascal[0])), true },
     { kKwPhp, (int)(sizeof(kKwPhp)/sizeof(kKwPhp[0])), false },
+    { kKwPowershell, (int)(sizeof(kKwPowershell)/sizeof(kKwPowershell[0])), false },  // 17.00
     { kKwPython, (int)(sizeof(kKwPython)/sizeof(kKwPython[0])), false },
     { kKwRuby, (int)(sizeof(kKwRuby)/sizeof(kKwRuby[0])), false },
     { kKwRust, (int)(sizeof(kKwRust)/sizeof(kKwRust[0])), false },
+    { kKwShell, (int)(sizeof(kKwShell)/sizeof(kKwShell[0])), true },  // 17.00
     { kKwSql, (int)(sizeof(kKwSql)/sizeof(kKwSql[0])), true },
     { kKwSwift, (int)(sizeof(kKwSwift)/sizeof(kKwSwift[0])), false },
 };
@@ -19513,18 +20165,33 @@ static int SynLangFromExt(const WCHAR* pszPath)
         !lstrcmpW(e, L"ncx") || !lstrcmpW(e, L"ui") || !lstrcmpW(e, L"glade") ||
         !lstrcmpW(e, L"policy") || !lstrcmpW(e, L"manifest"))
         return SYN_LANG_HTML;
+    // 17.00: INI and friends (one tokenizer: [section] headers as keywords,
+    // key= names as numbers, ; and # line comments).
+    if (!lstrcmpW(e, L"ini") || !lstrcmpW(e, L"inf") || !lstrcmpW(e, L"cfg") ||
+        !lstrcmpW(e, L"conf") || !lstrcmpW(e, L"properties") || !lstrcmpW(e, L"props"))
+        return SYN_LANG_INI;
     if (!lstrcmpW(e, L"java")) return SYN_LANG_JAVA;
     if (!lstrcmpW(e, L"js") || !lstrcmpW(e, L"mjs") || !lstrcmpW(e, L"cjs") ||
         !lstrcmpW(e, L"ts") || !lstrcmpW(e, L"tsx") || !lstrcmpW(e, L"jsx")) return SYN_LANG_JS;
     if (!lstrcmpW(e, L"json")) return SYN_LANG_JSON;
     if (!lstrcmpW(e, L"kt") || !lstrcmpW(e, L"kts")) return SYN_LANG_KOTLIN;
     if (!lstrcmpW(e, L"log") || !lstrcmpW(e, L"out") || !lstrcmpW(e, L"err")) return SYN_LANG_LOG;
+    // 17.00: Markdown
+    if (!lstrcmpW(e, L"md") || !lstrcmpW(e, L"markdown") || !lstrcmpW(e, L"mdown") ||
+        !lstrcmpW(e, L"mkd") || !lstrcmpW(e, L"mdx")) return SYN_LANG_MARKDOWN;
     if (!lstrcmpW(e, L"pas") || !lstrcmpW(e, L"pp") || !lstrcmpW(e, L"dpr") || !lstrcmpW(e, L"lpr"))
         return SYN_LANG_PASCAL;
     if (!lstrcmpW(e, L"php") || !lstrcmpW(e, L"phtml")) return SYN_LANG_PHP;
+    // 17.00: PowerShell (also .psd1 / .psm1 modules)
+    if (!lstrcmpW(e, L"ps1") || !lstrcmpW(e, L"ps1xml") || !lstrcmpW(e, L"psd1") ||
+        !lstrcmpW(e, L"psm1")) return SYN_LANG_POWERSHELL;
     if (!lstrcmpW(e, L"py") || !lstrcmpW(e, L"pyw")) return SYN_LANG_PYTHON;
     if (!lstrcmpW(e, L"rb")) return SYN_LANG_RUBY;
     if (!lstrcmpW(e, L"rs")) return SYN_LANG_RUST;
+    // 17.00: shell / Bash (one tokenizer: # comments, strings, $vars)
+    if (!lstrcmpW(e, L"sh") || !lstrcmpW(e, L"bash") || !lstrcmpW(e, L"zsh") ||
+        !lstrcmpW(e, L"ksh") || !lstrcmpW(e, L"bat") || !lstrcmpW(e, L"cmd"))
+        return SYN_LANG_SHELL;
     if (!lstrcmpW(e, L"sql")) return SYN_LANG_SQL;
     if (!lstrcmpW(e, L"swift")) return SYN_LANG_SWIFT;
     return SYN_LANG_NONE;
@@ -19644,13 +20311,18 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
     // minus SQL, and the `(bCppStyle || bBlockSlash)` read of the two always
     // reduced to bBlockSlash alone.
     const bool bHash = (iLang == SYN_LANG_PYTHON || iLang == SYN_LANG_RUBY || iLang == SYN_LANG_PHP ||
-        iLang == SYN_LANG_LOG);
+        iLang == SYN_LANG_LOG || iLang == SYN_LANG_INI || iLang == SYN_LANG_POWERSHELL ||
+        iLang == SYN_LANG_SHELL || iLang == SYN_LANG_MARKDOWN);   // 17.00: the # comment family grows
     const bool bDash = (iLang == SYN_LANG_SQL);
     const bool bSemi = (iLang == SYN_LANG_ASM);
     const bool bPas = (iLang == SYN_LANG_PASCAL);
     const bool bHtml = (iLang == SYN_LANG_HTML);
     const bool bLog = (iLang == SYN_LANG_LOG);
     const bool bBasic = (iLang == SYN_LANG_BASIC);
+    const bool bIni = (iLang == SYN_LANG_INI);         // 17.00
+    const bool bMd = (iLang == SYN_LANG_MARKDOWN);      // 17.00
+    const bool bPs = (iLang == SYN_LANG_POWERSHELL);    // 17.00
+    const bool bSh = (iLang == SYN_LANG_SHELL);         // 17.00
     const bool bBlockSlash = SynHasBlockSlash(iLang);
     // 9.06: the preprocessor / directive line ("#include ...") of the C family
     // and its cousins paints like a comment to the end of the row. Python /
@@ -19810,6 +20482,16 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
         }
         if (bHash && ch == L'#')
         {
+            // 17.00: Markdown's # is NOT a comment — it is the ATX heading
+            // marker and paints as a keyword (the color the eye follows).
+            if (bMd)
+            {
+                const int a = i;
+                while (i < iHi && p[i] == L'#') i++;
+                pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_KW; c++;
+                while (i < iHi && p[i] != L'\r' && p[i] != L'\n') i++;   // the heading text paints plain
+                continue;
+            }
             pStart[c] = i; pEnd[c] = iHi; pKind[c] = SYN_COMMENT; c++; i = iHi; continue;
         }
         // 9.06: the C-family preprocessor (#include / #define / #pragma...):
@@ -19961,7 +20643,7 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
             while (i < iHi)
             {
                 const WCHAR s1 = p[i];
-                if (bPas || bBasic || bLog) break;        // none of those languages has a suffix
+                if (bPas || bBasic || bLog || bIni || bMd || bSh) break;        // none of those languages has a suffix (17.00: +INI/MD/Shell)
                 if ((s1 == L'i' || s1 == L'u' || s1 == L'f') && i + 1 < iHi &&
                     ((p[i + 1] >= L'0' && p[i + 1] <= L'9') || p[i + 1] == L's'))
                 {
@@ -20012,6 +20694,76 @@ static int SynTokenize(const WCHAR* p, int iLo, int iHi, int iLang, bool* pbInBl
             pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_NUM; c++; continue;
         }
 
+        // 17.00: INI / Properties — [section] headers as keywords, "key =" names
+        // as numbers (the same shape the HTML tokenizer gives attributes), the
+        // value after '=' as plain text; ';' AND '#' are line comments (the
+        // '#' arm above already covers the # one through bHash).
+        if (bIni && ch == L'[')
+        {
+            const int a = i++;
+            while (i < iHi && p[i] != L']' && p[i] != L'\r' && p[i] != L'\n') i++;
+            if (i < iHi && p[i] == L']') i++;
+            pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_KW; c++; continue;
+        }
+        if (bIni && ch == L';')
+        {
+            pStart[c] = i; pEnd[c] = iHi; pKind[c] = SYN_COMMENT; c++; i = iHi; continue;
+        }
+        // 17.00: Markdown — fenced code blocks (` ```, ```~), `` `code` `` runs
+        // and emphasis markers paint as strings; the leading list bullet and
+        // blockquote > stay plain (the eye already follows them).
+        if (bMd && ch == L'`')
+        {
+            const int a = i;
+            if (i + 2 < iHi && p[i + 1] == L'`' && p[i + 2] == L'`')
+            {
+                i += 3;
+                while (i + 2 < iHi && !(p[i] == L'`' && p[i + 1] == L'`' && p[i + 2] == L'`')) i++;
+                if (i + 2 < iHi) i += 3;
+                else i = iHi;   // unterminated fence: to end of row (a real fence spans rows)
+            }
+            else
+            {
+                i++;
+                while (i < iHi && p[i] != L'`' && p[i] != L'\r' && p[i] != L'\n') i++;
+                if (i < iHi && p[i] == L'`') i++;
+            }
+            pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_STR; c++; continue;
+        }
+        // 17.00: shell / PowerShell — $name variables (and $(...) expressions
+        // end at the space) paint as numbers; PowerShell's `backtick escapes
+        // live in the string branch below (bBlockSlash covers the backslash,
+        // a backtick inside "..." is the escape for both shells — treated as
+        // plain here, rare and harmless).
+        if ((bSh || bPs) && ch == L'$' && i + 1 < iHi && SynIsIdentStart(p[i + 1]))
+        {
+            const int a = ++i;
+            while (i < iHi && SynIsIdent(p[i])) i++;
+            pStart[c] = a; pEnd[c] = i; pKind[c] = SYN_NUM; c++; continue;
+        }
+        if (bPs && ch == L'@' && i + 1 < iHi && (p[i + 1] == L'"' || p[i + 1] == L'\''))
+        {
+            // 17.00: PowerShell here-string @"..."@ / @'...'@ — the opener
+            // paints like a string to the row's end (a real here-string spans
+            // rows; the color resume on the next row is acceptable, same shape
+            // as an unterminated string).
+            pStart[c] = i; pEnd[c] = iHi; pKind[c] = SYN_STR; c++; i = iHi; continue;
+        }
+        // 17.01 PERF: PowerShell named parameters (-Verb) — only at a TOKEN
+        // start (after whitespace / line start / a separator); the 17.00 form
+        // tested EVERY '-' of the file and could split identifiers ("foo-bar"
+        // of a filename) mid-word. Same paint (number token), cheaper gate:
+        // the check runs only when the previous byte is a boundary.
+        if (bPs && ch == L'-' && i + 1 < iHi && SynIsIdentStart(p[i + 1]) &&
+            (i == 0 || p[i - 1] == L' ' || p[i - 1] == L'\t' || p[i - 1] == L'\r' ||
+             p[i - 1] == L'\n' || p[i - 1] == L',' || p[i - 1] == L';' ||
+             p[i - 1] == L'(' || p[i - 1] == L'{' || p[i - 1] == L'[' || p[i - 1] == L'|'))
+        {
+            const int a = ++i;
+            while (i < iHi && SynIsIdent(p[i])) i++;
+            if (i - a >= 2) { pStart[c] = a - 1; pEnd[c] = i; pKind[c] = SYN_NUM; c++; continue; }
+            i = a;   // a lone -x stays text
+        }
         if (SynIsIdentStart(ch))
         {
             const int a = i++;
@@ -21577,11 +22329,11 @@ static void PosMruMerge(std::vector<std::wstring>& v, const std::wstring& entry,
 // asked (bWordFallback), the word under the caret. Fills szFind; false = nothing to search for.
 static bool TV_SelectionOrWordToFind(bool bWordFallback)
 {
-    if (g_tv.pText == nullptr || g_tv.cch <= 0)
+    if (g_tv->pText == nullptr || g_tv->cch <= 0)
     {
         return false;
     }
-    int iS = g_tv.iSelStart, iE = g_tv.iSelEnd;
+    int iS = g_tv->iSelStart, iE = g_tv->iSelEnd;
     if (iS > iE)
     {
         const int t = iS;
@@ -21589,15 +22341,15 @@ static bool TV_SelectionOrWordToFind(bool bWordFallback)
         iE = t;
     }
     if (iS < 0) iS = 0;
-    if (iE > g_tv.cch) iE = g_tv.cch;
+    if (iE > g_tv->cch) iE = g_tv->cch;
     if (iE == iS)
     {
         if (!bWordFallback)
         {
             return false;
         }
-        while (iS > 0 && TvCharClass(g_tv.pText[iS - 1]) == 1) iS--;
-        while (iE < g_tv.cch && TvCharClass(g_tv.pText[iE]) == 1) iE++;
+        while (iS > 0 && TvCharClass(g_tv->pText[iS - 1]) == 1) iS--;
+        while (iE < g_tv->cch && TvCharClass(g_tv->pText[iE]) == 1) iE++;
         if (iE == iS)
         {
             return false;
@@ -21606,7 +22358,7 @@ static bool TV_SelectionOrWordToFind(bool bWordFallback)
     int n = 0;
     for (int i = iS; i < iE && n < (int)_countof(szFind) - 1; i++)
     {
-        const WCHAR c = g_tv.pText[i];
+        const WCHAR c = g_tv->pText[i];
         if (c == L'\r' || c == L'\n')
         {
             break;                                   // a find is one line
@@ -22304,6 +23056,7 @@ static WCHAR* Build4MoreSection(WCHAR* p)
     p += wsprintfW(p, L"FontSize=%d", 0 - g_iFontSizes[g_iFontIndex]) + 1;
     p += wsprintfW(p, L"Scale=%u", g_uScale) + 1;
     p += wsprintfW(p, L"Theme=%d", g_iTheme) + 1;
+    p += wsprintfW(p, L"Language=%s", g_szLangPref) + 1;   // 17.00: "" = auto (OS), "en" = English, "es"/"it"/... = that catalogue
     p += wsprintfW(p, L"TopMost=%d", g_bTopMost ? 1 : 0) + 1;
     p += wsprintfW(p, L"LineNumbers=%d", g_bLineNums ? 1 : 0) + 1;
     p += wsprintfW(p, L"Ruler=%d", g_bRuler ? 1 : 0) + 1;
@@ -22364,6 +23117,307 @@ static void Stage4MoreNow(void)
     *p = L'\0';
     IniDocStageSection(L"4More", sec);
     IniDocCommit();
+}
+
+/* -------------------------------------------------------------------------------------------- */
+// 17.00: INTERNATIONALIZATION — external string catalogues (lang_XX.ini).
+// The mechanism reuses IniDoc's reader (one CreateFileW + ReadFile of a small
+// file at startup): a catalogue beside the executable ("lang_es.ini",
+// "lang_it.ini", ...) with ONE section [4More] whose KEYS are the program's
+// own English strings and whose VALUES are the translations. Tr() looks the
+// English text up and answers the translation when one exists (the fallback
+// is the English itself, so a missing or partial catalogue degrades to the
+// built-in language exactly as before).
+// Selection order: the INI's Language= key ("es", "it", ...; "en"/empty =
+// English, the default), then the OS UI language when the INI says nothing.
+// The UI strings translated in this pass are the visible one-shot texts
+// (StatusFlash / menu check labels / the Find dialog captions); the menu
+// resource stays English in this pass — the catalogue covers it next.
+static WCHAR g_szLangIni[MAX_PATH] = {};       // the active catalogue path ("" = none / English)
+static const WCHAR** g_pLangKeys = nullptr;    // key pointers (English text)
+static const WCHAR** g_pLangVals = nullptr;    // value pointers (translation)
+static int   g_cLang = 0;                      // pair count
+static bool  g_bLangLoaded = false;            // the load ran (success or not)
+static WCHAR* g_pLangDoc = nullptr;           // 17.10: the doc buffer (owned; the 17.00 form leaked it — the live reload needs the pointer to free it)
+// 17.01 PERF: first-character bucket index (A..Z, a..z fold) + intrusive next
+// chain — Tr() probes one bucket instead of the whole table
+static int   g_aLangBucket[26];
+static int*  g_pLangNext = nullptr;            // per-pair next index (-1 = tail)
+
+static int LangBucketOf(WCHAR c)
+{
+    if (c >= L'a' && c <= L'z') return (int)(c - L'a');
+    if (c >= L'A' && c <= L'Z') return (int)(c - L'A');
+    return -1;
+}
+
+// Parse "key=value" lines of a [4More] section straight out of the raw file
+// bytes (a standalone mini-IniDoc: the main IniDoc is 4More.ini's document;
+// a language file must not disturb it). UTF-16 LE with BOM like 4More.ini,
+// or plain ANSI/UTF-8 if no BOM (translated by the ANSI code page).
+static void LangCatalogUnload(void)
+{
+    delete[] g_pLangKeys; g_pLangKeys = nullptr;
+    delete[] g_pLangVals; g_pLangVals = nullptr;
+    delete[] g_pLangNext;  g_pLangNext = nullptr;
+    delete[] g_pLangDoc;   g_pLangDoc = nullptr;    // the buffer the pairs point into
+    g_cLang = 0;
+}
+
+static bool LangCatalogLoad(const WCHAR* pszPath)
+{
+    g_bLangLoaded = true;
+    LangCatalogUnload();                 // 17.10: a reload frees the previous catalogue
+    g_cLang = 0;
+    if (pszPath == nullptr || pszPath[0] == L'\0') return false;
+    HANDLE h = CreateFileW(pszPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER sz = {};
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart > (LONGLONG)(1024 * 1024))
+    {
+        CloseHandle(h);        // empty or >1 MB: not a catalogue we know how to use
+        return false;
+    }
+    const size_t n = (size_t)sz.QuadPart;
+    BYTE* pRaw = new (std::nothrow) BYTE[n + 2];
+    if (pRaw == nullptr) { CloseHandle(h); return false; }
+    DWORD got = 0;
+    const bool bRead = ReadFile(h, pRaw, (DWORD)n, &got, nullptr) && got == n;
+    CloseHandle(h);
+    if (!bRead) { delete[] pRaw; return false; }
+    // decode: UTF-16 LE BOM → WCHAR*; else ANSI → WCHAR via the code page
+    WCHAR* pDoc = nullptr;
+    size_t cch = 0;
+    if (n >= 2 && pRaw[0] == 0xFF && pRaw[1] == 0xFE)
+    {
+        cch = (n - 2) / 2;
+        pDoc = new (std::nothrow) WCHAR[cch + 1];
+        if (pDoc != nullptr)
+        {
+            memcpy(pDoc, pRaw + 2, cch * sizeof(WCHAR));
+            pDoc[cch] = L'\0';
+        }
+    }
+    else
+    {
+        int cw = MultiByteToWideChar(CP_UTF8, 0, (LPCCH)pRaw, (int)n, nullptr, 0);
+        if (cw <= 0) { cw = (int)n + 1; }   // try as ANSI below on failure
+        pDoc = new (std::nothrow) WCHAR[cw + 1];
+        if (pDoc != nullptr)
+        {
+            int cw2 = MultiByteToWideChar(CP_UTF8, 0, (LPCCH)pRaw, (int)n, pDoc, cw + 1);
+            if (cw2 <= 0)
+            {
+                cw2 = MultiByteToWideChar(CP_ACP, 0, (LPCCH)pRaw, (int)n, pDoc, cw + 1);
+            }
+            cch = (cw2 > 0) ? (size_t)cw2 : 0;
+            pDoc[cch] = L'\0';
+        }
+    }
+    delete[] pRaw;
+    if (pDoc == nullptr || cch == 0)
+    {
+        delete[] pDoc;
+        return false;
+    }
+    // 17.01: ONE pass — 17.00 walked the text twice (count the pairs, then
+    // re-split the same lines into a fixed allocation). A std::vector of
+    // key/value pointer pairs grows as it goes; the arrays the probe reads
+    // are the vector's own storage.
+    std::vector<std::pair<const WCHAR*, const WCHAR*>> vec;
+    vec.reserve(512);
+    for (size_t k = 0; k < cch; )
+    {
+        size_t e = k;
+        while (e < cch && pDoc[e] != L'\n') e++;
+        size_t b = e;
+        if (b > k && pDoc[b - 1] == L'\r') b--;
+        WCHAR* line = pDoc + k;
+        const size_t len = b - k;
+        if (len > 0 && line[0] != L'[' && line[0] != L';' && line[0] != L'#')
+        {
+            for (size_t q = 0; q < len; q++)
+            {
+                if (line[q] == L'=')
+                {
+                    line[q] = L'\0';                 // the key ends here
+                    WCHAR* pKey = line;
+                    WCHAR* pVal = line + q + 1;
+                    WCHAR* pKE = pKey + q;
+                    while (pKE > pKey && pKE[-1] == L' ') { pKE--; }
+                    *pKE = L'\0';
+                    while (*pVal == L' ') pVal++;
+                    // 17.01 FIX: terminate the VALUE at the line end — the 17.00
+                    // form never wrote a NUL after it, so the value ran on into
+                    // the NEXT line's text until some other key's NUL stopped it:
+                    // every multi-pair catalogue read garbage past the first '='
+                    // of each line. The NUL lands at line+len = the '\r'/'\n'
+                    // separator (or the doc's final NUL): the outer walk already
+                    // computed the NEXT line's start (e), so overwriting the
+                    // separator is free; the value's own characters all survive.
+                    WCHAR* pVE = line + len;
+                    while (pVE > pVal && pVE[-1] == L' ') { pVE--; }   // rtrim
+                    *pVE = L'\0';
+                    if (*pKey != L'\0' && *pVal != L'\0')           // skip degenerate pairs
+                        vec.push_back({ pKey, pVal });
+                    break;
+                }
+            }
+        }
+        k = e + 1;
+    }
+    if (vec.empty()) { delete[] pDoc; return false; }
+    g_cLang = (int)vec.size();
+    g_pLangKeys = new (std::nothrow) const WCHAR*[g_cLang];
+    g_pLangVals = new (std::nothrow) const WCHAR*[g_cLang];
+    if (g_pLangKeys == nullptr || g_pLangVals == nullptr)
+    {
+        delete[] pDoc;
+        g_cLang = 0;
+        return false;
+    }
+    for (int i = 0; i < g_cLang; i++)
+    {
+        g_pLangKeys[i] = vec[(size_t)i].first;
+        g_pLangVals[i] = vec[(size_t)i].second;
+    }
+    // 17.10: the doc buffer is OWNED now (g_pLangDoc) — the live language
+    // switch frees it; exit frees the last one through LangCatalogUnload.
+    g_pLangDoc = pDoc;
+    // 17.01 PERF: build the first-character buckets once here
+    if (g_cLang > 0)
+    {
+        g_pLangNext = new (std::nothrow) int[g_cLang];
+        if (g_pLangNext != nullptr)
+        {
+            for (int b = 0; b < 26; b++) g_aLangBucket[b] = -1;
+            for (int k = 0; k < g_cLang; k++)
+            {
+                const int b = LangBucketOf(g_pLangKeys[k][0]);
+                g_pLangNext[k] = (b >= 0) ? g_aLangBucket[b] : -1;
+                if (b >= 0) g_aLangBucket[b] = k;
+            }
+        }
+    }
+    return g_cLang > 0;
+}
+
+// 17.10: enumerate lang_XX.ini beside the executable (FindFirstFileW) —
+// the combo shows "Auto / English / <each catalogue>"; the code IS the file
+// name, so the combo drives both the INI key and the reload.
+static void LangListCatalogs(std::vector<std::wstring>& codes)
+{
+    codes.clear();
+    if (g_szIniPath[0] == L'\0') return;    // no INI directory = nowhere to look
+    WCHAR szDir[MAX_PATH] = {};
+    lstrcpynW(szDir, g_szIniPath, MAX_PATH);
+    LPWSTR pszSlash = (LPWSTR)wcsrchr(szDir, L'\\');
+    if (pszSlash == nullptr) return;
+    *pszSlash = L'\0';
+    WCHAR szPat[MAX_PATH];
+    wnsprintfW(szPat, (int)_countof(szPat), L"%s\\lang_??.ini", szDir);
+    WIN32_FIND_DATAW fd;
+    HANDLE hFind = FindFirstFileW(szPat, &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return;
+    std::vector<std::wstring> v;
+    do
+    {
+        // "lang_es.ini" → "es"
+        const WCHAR* pName = fd.cFileName;
+        if (lstrlenW(pName) == 11 && pName[0] == L'l' && pName[1] == L'a' && pName[2] == L'n' && pName[3] == L'g' && pName[4] == L'_' &&
+            pName[7] == L'.' && pName[8] == L'i' && pName[9] == L'n' && pName[10] == L'i')
+        {
+            v.push_back(std::wstring(pName + 5, pName + 7));
+        }
+    } while (FindNextFileW(hFind, &fd));
+    FindClose(hFind);
+    std::sort(v.begin(), v.end());            // stable menu order
+    codes.swap(v);
+}
+
+// 17.10: switch the active language LIVE (Preferences > Behavior > Language).
+// The whole Tr() call graph is UI-thread (verified call site by call site), so
+// a swap between catalogues needs no locks: park the old doc, load the new
+// selection, refresh the menus and the status bar.
+static void LangReload(void)
+{
+    LangCatalogUnload();
+    g_bLangLoaded = false;
+    g_szLangIni[0] = L'\0';
+    LangInit();                 // reads g_szLangPref → loads (or not) the catalogue
+}
+
+// Pick and load the catalogue: the INI's Language= key first ("es", "it"...),
+// else the OS UI language. "en", empty or unknown = English (no catalogue).
+// 17.10: g_szLangPref is the live source (the Preferences combo writes it
+// before calling LangReload); the INI is read only on startup.
+static void LangInit(void)
+{
+    if (g_bLangLoaded) return;      // once per run
+    g_bLangLoaded = true;
+    if (g_szIniPath[0] == L'\0') return;    // no INI directory = nowhere to look
+    WCHAR szCode[16] = {};
+    // 17.10: g_szLangPref is the ONE live source — LoadSettings filled it
+    // from the INI at startup, the Preferences combo updates it at runtime.
+    // (The old IniDocPeekKey re-read reloaded the STARTUP value on a reload.)
+    if (g_szLangPref[0] != L'\0' && lstrcmpiW(g_szLangPref, L"auto") != 0)
+    {
+        lstrcpynW(szCode, g_szLangPref, (int)_countof(szCode));
+    }
+    else
+    {
+        // "auto"/empty: the OS UI language (LANGID → ISO-ish two letters)
+        const LANGID lid = GetUserDefaultUILanguage();
+        const WORD pri = PRIMARYLANGID(lid);
+        if (pri == LANG_SPANISH) lstrcpynW(szCode, L"es", 3);
+        else if (pri == LANG_ITALIAN) lstrcpynW(szCode, L"it", 3);
+        else if (pri == LANG_FRENCH) lstrcpynW(szCode, L"fr", 3);
+        else if (pri == LANG_GERMAN) lstrcpynW(szCode, L"de", 3);
+        else if (pri == LANG_PORTUGUESE) lstrcpynW(szCode, L"pt", 3);
+        else return;   // no mapping for this language: English
+    }
+    if (szCode[0] == L'\0' || !lstrcmpiW(szCode, L"en")) return;   // explicit English
+    // lang_XX.ini beside the executable (same directory as 4More.ini)
+    WCHAR szDir[MAX_PATH] = {};
+    lstrcpynW(szDir, g_szIniPath, MAX_PATH);
+    LPWSTR pszSlash = (LPWSTR)wcsrchr(szDir, L'\\');
+    if (pszSlash == nullptr) return;
+    *pszSlash = L'\0';
+    WCHAR szFile[MAX_PATH];
+    wnsprintfW(szFile, (int)_countof(szFile), L"%s\\lang_%s.ini", szDir, szCode);
+    if (GetFileAttributesW(szFile) == INVALID_FILE_ATTRIBUTES) return;   // no catalogue: English
+    if (LangCatalogLoad(szFile))
+    {
+        lstrcpynW(g_szLangIni, szFile, MAX_PATH);
+    }
+}
+
+// Translate ONE literal: the English text is the KEY. Returns the parameter
+// itself when no catalogue is active or the key is missing (the program's
+// English is the identity translation — a partial catalogue is legal).
+LPCWSTR Tr(LPCWSTR pszEnglish)
+{
+    if (pszEnglish == nullptr || g_cLang <= 0) return pszEnglish;
+    // 17.01 PERF: bucket hash on the first character + a length gate — the
+    // 17.00 linear scan walked every pair (lstrcmpW per entry; ~600 calls on
+    // a translated status update). The buckets are built at load
+    // (LangBucketOf); a probe touches only its own bucket, and inside it the
+    // length kills the string compare for near-misses.
+    const int iBucket = LangBucketOf(pszEnglish[0]);
+    if (iBucket < 0) return pszEnglish;   // not a letter: no key can hash there
+    const int cchKey = lstrlenW(pszEnglish);
+    for (int i = g_aLangBucket[iBucket]; i >= 0; i = g_pLangNext[i])
+    {
+        const WCHAR* k = g_pLangKeys[i];
+        if (k[0] != pszEnglish[0]) continue;      // hash collision: skip
+        if (lstrlenW(k) != cchKey) continue;       // length gate
+        if (lstrcmpW(k, pszEnglish) == 0)
+        {
+            const WCHAR* v = g_pLangVals[i];
+            return (v != nullptr && v[0] != L'\0') ? v : pszEnglish;
+        }
+    }
+    return pszEnglish;
 }
 static bool PosLookup(const WCHAR* pszPath, PosEntry* pE)
 {
@@ -22556,7 +23610,7 @@ static void PosStore(const WCHAR* pszPath, const PosEntry* pE)
 static void SaveFilePosition(void)
 {
     if (!g_bRememberPos || g_szIniPath[0] == L'\0' || g_szCurrentFile[0] == L'\0' || g_cbFileTotal == 0 ||
-        g_tv.pText == nullptr || g_tv.cLines <= 0 || g_bTail)
+        g_tv->pText == nullptr || g_tv->cLines <= 0 || g_bTail)
     {
         return;
     }
@@ -22565,7 +23619,7 @@ static void SaveFilePosition(void)
         return;
     }
     ULONGLONG qwOff = 0;
-    if (g_tv.iFirstVisible > 0 && !OffsetOfLine((DWORD)g_tv.iFirstVisible, qwOff))
+    if (g_tv->iFirstVisible > 0 && !OffsetOfLine((DWORD)g_tv->iFirstVisible, qwOff))
     {
         return;
     }
@@ -22769,8 +23823,8 @@ static void TV_ShowContextMenu(HWND hWnd, int x, int y)
         }
         return;
     }
-    const bool bContent = (g_tv.pText != nullptr && g_tv.cch > 0);
-    const bool bSel = (bContent && g_tv.iSelStart != g_tv.iSelEnd);
+    const bool bContent = (g_tv->pText != nullptr && g_tv->cch > 0);
+    const bool bSel = (bContent && g_tv->iSelStart != g_tv->iSelEnd);
     const bool bHex = (iView == VIEW_HEX);
     AppendMenuW(hMenu, MF_STRING | (bSel ? 0 : MF_GRAYED), ID_COPY, L"&Copy\tCtrl+C");
     if (bHex)
@@ -22832,9 +23886,29 @@ static void TV_ShowContextMenu(HWND hWnd, int x, int y)
     AppendMenuW(hMenu, MF_STRING | (bContent ? 0 : MF_GRAYED), ID_SEARCH_GOTO, L"&Go To...\tCtrl+G");
     AppendMenuW(hMenu, MF_STRING | (bContent ? 0 : MF_GRAYED), ID_EDIT_BOOKMARK, L"Toggle &Bookmark\tF2");
     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(hMenu, MF_STRING | (bHex ? MF_GRAYED : 0) | (g_tv.bWrap ? MF_CHECKED : 0), ID_VIEW_WRAP, L"&Word Wrap");
+    AppendMenuW(hMenu, MF_STRING | (bHex ? MF_GRAYED : 0) | (g_tv->bWrap ? MF_CHECKED : 0), ID_VIEW_WRAP, L"&Word Wrap");
     AppendMenuW(hMenu, MF_STRING | (g_bLineNums ? MF_CHECKED : 0), ID_VIEW_LINENUMS, L"&Line Numbers");
     AppendMenuW(hMenu, MF_STRING | (bHex ? MF_GRAYED : 0) | (g_bShowWS ? MF_CHECKED : 0), ID_VIEW_WHITESPACE, L"Show White&space");      // 6.18
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    // 17.01: the 17.00 features reach the context menu too (F11 presentation
+    // and the CSV block; the JSON tree rides the View menu — a tree right-click
+    // has its own focus needs and is not a text-selection command)
+    if (g_bCsvMode && g_csvValid)
+    {
+        AppendMenuW(hMenu, MF_STRING, ID_CSV_SORT, L"&Sort Column\tF6");
+        AppendMenuW(hMenu, MF_STRING, ID_CSV_FILTER, L"&Filter Column...\tF7");
+        AppendMenuW(hMenu, MF_STRING, ID_CSV_NUMFMT, L"Number &Format\tF9");
+        AppendMenuW(hMenu, MF_STRING, ID_CSV_CLEAR, L"&Clear Sort and Filter\tF8");
+        AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    }
+    AppendMenuW(hMenu, MF_STRING | (g_present.bOn ? MF_CHECKED : 0), ID_VIEW_PRESENT, L"&Presentation Mode\tF11");
+    if (!bHex && g_iTreeMode != TREE_NONE)
+    {
+        // 17.02: the leave item carries the ACTIVE tree's command id so the
+        // toggle in WM_COMMAND leaves instead of switching format
+        AppendMenuW(hMenu, MF_STRING, (g_iTreeMode == TREE_XML) ? ID_VIEW_XMLTREE : ID_VIEW_JSONTREE,
+                    L"Leave &Structured Tree");
+    }
     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
     TV_AppendFileItems(hMenu, bFile);
     const int iCmd = (int)TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, hWnd, nullptr);
@@ -23735,7 +24809,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                             }
                             else
                             {
-                                const int iMaxCharsW = TV_WrapChars(g_tv.iWrapWidth, rc.right);
+                                const int iMaxCharsW = TV_WrapChars(g_tv->iWrapWidth, rc.right);
                                 int cRowsBelow = 0;
                                 for (int l = pState->iFirstVisible; l < pState->cLines && cRowsBelow < cVis; l++)
                                 {
@@ -24093,6 +25167,15 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
     case WM_SETFOCUS:
         if (iView == VIEW_IMAGE && g_img.active)
             return 0;   // 13.00: no text caret over an image
+        // 17.11: the pane taking focus BECOMES the active pane — every
+        // frame helper (find, goto, copy, bookmarks, the status bar) then
+        // operates on it. Before the caret moves: TV_PositionCaret reads
+        // the ACTIVE state.
+        if (pState != nullptr && pState != g_tv)
+        {
+            g_tv = pState;
+            UpdateStatusBar(true);      // the caret/size parts speak for the focused pane
+        }
         CreateCaret(hWnd, nullptr, 2, iHexLineH); ShowCaret(hWnd); TV_PositionCaret(); return 0;
     case WM_KILLFOCUS: HideCaret(hWnd); DestroyCaret(); return 0;
     case WM_GETDLGCODE: return DLGC_WANTALLKEYS;
@@ -24118,16 +25201,28 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         InvalidateRect(hWnd, nullptr, FALSE);
         return 0;
     case WM_DESTROY:
-        TV_ClearText();
-        // Flag-driven brushes from TV_SyncState + lazy bookmark/dot GDI.
-        if (g_tv.hbrGreen != nullptr) { DeleteObject(g_tv.hbrGreen); g_tv.hbrGreen = nullptr; }
-        if (g_tv.hbrHilite != nullptr) { DeleteObject(g_tv.hbrHilite); g_tv.hbrHilite = nullptr; }
-        if (g_tv.hbrBookmark != nullptr) { DeleteObject(g_tv.hbrBookmark); g_tv.hbrBookmark = nullptr; }
-        if (g_tv.hbrBmDot != nullptr) { DeleteObject(g_tv.hbrBmDot); g_tv.hbrBmDot = nullptr; }
-        if (g_tv.hpenBmDot != nullptr) { DeleteObject(g_tv.hpenBmDot); g_tv.hpenBmDot = nullptr; }
+        // 17.11: clear THIS pane's state only. The old form called
+        // TV_ClearText() and deleted g_tv's brushes — correct for the one
+        // pane it was written for, but pane B's destroy would have freed
+        // the ACTIVE pane's line index and brushes (the document the other
+        // pane still shows). The memos stay too: they belong to the
+        // document, which the other pane (or the next TV_SetText) references.
+        if (pState != nullptr)
+        {
+            delete[] pState->pLineStarts; pState->pLineStarts = nullptr;
+            pState->pText = nullptr; pState->cch = 0; pState->cLines = 0;   // V5: null to avoid dangling pointer (buffer owned by g_pViewText)
+            pState->iSelStart = 0; pState->iSelEnd = 0;
+            pState->iPaintedSelLo = 0; pState->iPaintedSelHi = 0;
+            pState->iFirstVisible = 0; pState->iScrollX = 0;
+            pState->bGutterDirty = true; pState->iPaintedRulerX = -1; pState->iPaintedCurLine = -1;
+            // Flag-driven brushes (one helper, 17.12) + lazy bookmark/dot GDI.
+            TvFreeFlagBrushes(pState);
+            if (pState->hbrBmDot != nullptr) { DeleteObject(pState->hbrBmDot); pState->hbrBmDot = nullptr; }
+            if (pState->hpenBmDot != nullptr) { DeleteObject(pState->hpenBmDot); pState->hpenBmDot = nullptr; }
+            pState->hWnd = nullptr;   // V5: clear the dangling window handle
+        }
         if (s_hpenCsvBand != nullptr) { DeleteObject(s_hpenCsvBand); s_hpenCsvBand = nullptr; }   // 14.08
         if (s_hbmPaintBuf != nullptr) { DeleteObject(s_hbmPaintBuf); s_hbmPaintBuf = nullptr; s_cxPaintBuf = s_cyPaintBuf = 0; }   // 6.04
-        g_tv.hWnd = nullptr;   // V5: clear the dangling window handle
         return 0;
     }
     return DefWindowProcW(hWnd, message, wParam, lParam);
@@ -24212,9 +25307,9 @@ void DeliverTextToEdit(WCHAR* pText, int cch, bool bPreNormalized, int cExpandKn
     // queued (the mouse activity of the click that triggered this among
     // it). One synchronous paint shows the new content immediately; the
     // frame's own paint brings the gutter and the ruler with it.
-    if (g_tv.hWnd != nullptr)
+    if (g_tv->hWnd != nullptr)
     {
-        UpdateWindow(g_tv.hWnd);
+        UpdateWindow(g_tv->hWnd);
     }
     if (hWndMain != nullptr)
     {
@@ -24321,10 +25416,14 @@ void UpdateViewMenu(void)
     HMENU hBar = GetMenu(hWndMain);
     if (hBar != nullptr)
     {
-        // Mode: Text / Hex / Image / CSV (mutually exclusive marks)
+        // Mode: Text / Hex / Image / CSV / Structured (mutually exclusive marks)
         UINT idMode = ID_VIEW_MODE_TEXT;
         if (g_bCsvMode)
             idMode = ID_VIEW_CSV;
+        else if (g_iTreeMode == TREE_JSON)
+            idMode = ID_VIEW_JSONTREE;         // 17.00
+        else if (g_iTreeMode == TREE_XML)
+            idMode = ID_VIEW_XMLTREE;          // 17.02
         else if (iView == VIEW_HEX)
             idMode = ID_VIEW_HEX;
         else if (iView == VIEW_IMAGE)
@@ -24333,6 +25432,18 @@ void UpdateViewMenu(void)
         CheckMenuItem(hBar, ID_VIEW_HEX, MF_BYCOMMAND | (idMode == ID_VIEW_HEX ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(hBar, ID_VIEW_IMAGE, MF_BYCOMMAND | (idMode == ID_VIEW_IMAGE ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(hBar, ID_VIEW_CSV, MF_BYCOMMAND | (idMode == ID_VIEW_CSV ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(hBar, ID_VIEW_JSONTREE, MF_BYCOMMAND | (idMode == ID_VIEW_JSONTREE ? MF_CHECKED : MF_UNCHECKED));   // 17.00
+        CheckMenuItem(hBar, ID_VIEW_XMLTREE, MF_BYCOMMAND | (idMode == ID_VIEW_XMLTREE ? MF_CHECKED : MF_UNCHECKED));     // 17.02
+        CheckMenuItem(hBar, ID_VIEW_SPLIT, MF_BYCOMMAND | (g_bSplitView ? MF_CHECKED : MF_UNCHECKED));                    // 17.11
+        // 17.02: "no Structured when the format does not allow it" — the items
+        // light up only on a page that even looks like the format (the parse
+        // still gates the switch itself); an active tree stays enabled so the
+        // item can also leave the mode.
+        const bool bTreePage = (g_tv->pText != nullptr && g_tv->cch > 0 && iView != VIEW_HEX && iView != VIEW_IMAGE);
+        EnableMenuItem(hBar, ID_VIEW_JSONTREE, MF_BYCOMMAND |
+            ((bTreePage && (g_iTreeMode == TREE_JSON || TreeSniffJson())) ? MF_ENABLED : MF_GRAYED));
+        EnableMenuItem(hBar, ID_VIEW_XMLTREE, MF_BYCOMMAND |
+            ((bTreePage && (g_iTreeMode == TREE_XML || TreeSniffXml())) ? MF_ENABLED : MF_GRAYED));
 
         // Options (commands live on the Options popup; MF_BYCOMMAND walks the bar)
         CheckMenuItem(hBar, ID_VIEW_LINENUMS, MF_BYCOMMAND | (g_bLineNums ? MF_CHECKED : MF_UNCHECKED));
@@ -24341,6 +25452,7 @@ void UpdateViewMenu(void)
         CheckMenuItem(hBar, ID_VIEW_RULER, MF_BYCOMMAND | (g_bRuler ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(hBar, ID_VIEW_HILITE, MF_BYCOMMAND | (g_bHiliteLine ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(hBar, ID_VIEW_ESCEXIT, MF_BYCOMMAND | (g_bEscExit ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(hBar, ID_VIEW_PRESENT, MF_BYCOMMAND | (g_present.bOn ? MF_CHECKED : MF_UNCHECKED));   // 17.00
         CheckMenuItem(hBar, ID_VIEW_TOPMOST, MF_BYCOMMAND | (g_bTopMost ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(hBar, ID_OPTIONS_NOIFILTER, MF_BYCOMMAND | (g_bIFilterDisable ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(hBar, ID_VIEW_DOCXML, MF_BYCOMMAND | ((g_bDocMode && g_bDocText) ? MF_CHECKED : MF_UNCHECKED));
@@ -24455,9 +25567,9 @@ void UpdateMenuEnable(void)
         return;
     }
     const bool bBytes = (pFileBytes != nullptr && cbFile > 0);                          // something is loaded (a file or the clipboard)
-    const bool bContent = (bBytes && g_tv.pText != nullptr && g_tv.cch > 0);            // ...and it is on screen
+    const bool bContent = (bBytes && g_tv->pText != nullptr && g_tv->cch > 0);            // ...and it is on screen
     const bool bFile = (bBytes && g_szCurrentFile[0] != L'\0');                          // it comes from a file on disk
-    const bool bSel = (bContent && g_tv.iSelStart != g_tv.iSelEnd);
+    const bool bSel = (bContent && g_tv->iSelStart != g_tv->iSelEnd);
     const bool bHex = (iView == VIEW_HEX);
 
     // File
@@ -24580,6 +25692,10 @@ void SetView(int iNewView)
     {
         return;
     }
+    if (g_iTreeMode != TREE_NONE)
+    {
+        TreeReturn();          // 17.02: any view switch leaves the structured tree —
+    }                          // its char offsets belong to the page that was on screen
     if (iNewView == VIEW_HEX || iNewView == VIEW_IMAGE)
     {
         g_bCsvMode = false;                     // 6.16: hex/image are never a CSV table
@@ -25000,7 +26116,7 @@ void ApplyEditorFont(void)
     hFont = hNew;
     hFontHexBold = hNewBold;
     UpdateHexMetrics();
-    g_tv.bGutterDirty = true;   // 5.6: label metrics changed, the column repaints too
+    g_tv->bGutterDirty = true;   // 5.6: label metrics changed, the column repaints too
     // The column width may have changed with the font: place the control
     // BEFORE handing over the new font, so it repaints once, at its final
     // geometry.
@@ -25022,6 +26138,23 @@ void ApplyEditorFont(void)
             DestroyCaret();
             CreateCaret(hEdit, nullptr, 2, iHexLineH);
             ShowCaret(hEdit);
+            TV_PositionCaret();
+        }
+    }
+    // 17.12: the split's pane B follows the font too — it kept the OLD font,
+    // the old scrollbar ranges and the old caret until the next re-delivery
+    // (a very visible 17.11 gap: change the font size with the split on and
+    // the two panes rendered in two different sizes).
+    if (g_hEditB != nullptr)
+    {
+        SendMessage(g_hEditB, WM_SETFONT, (WPARAM)hFont, MAKELPARAM(TRUE, 0));
+        TV_UpdateScrollRangesFor(&g_tvPool[1]);
+        InvalidateRect(g_hEditB, nullptr, FALSE);
+        if (GetFocus() == g_hEditB)
+        {
+            DestroyCaret();
+            CreateCaret(g_hEditB, nullptr, 2, iHexLineH);
+            ShowCaret(g_hEditB);
             TV_PositionCaret();
         }
     }
@@ -25271,6 +26404,36 @@ void LayoutEdit(void)
     {
         iHeight = yEdit;                        // never a negative height
     }
+    // 17.11: the split's geometry — two panes stacked, one draggable divider.
+    // Self-heal: a mode that takes over the client (hex, image, tree, CSV,
+    // Lister/ZIP) retires the split here, on the layout pass it causes.
+    if (g_bSplitView)
+    {
+        const bool bSplitOk = (g_hEditB != nullptr && !bListUI && iView != VIEW_HEX
+            && iView != VIEW_IMAGE && iView != VIEW_WS7
+            && !(g_bCsvMode && g_csvValid) && g_iTreeMode == TREE_NONE);
+        if (!bSplitOk)
+        {
+            SplitClose();                       // re-lays the single pane out
+            return;
+        }
+        const int iDiv = (iHexLineH > 12) ? (iHexLineH / 3) : 4;   // the divider band
+        if (iHeight - yEdit < 3 * iHexLineH + iDiv)      // no room for two panes + divider
+        {
+            SplitClose();                                // degenerate split: one pane reads better
+            return;
+        }
+        int iSplit = yEdit + (int)((LONGLONG)(iHeight - yEdit) * g_iSplitRatio / 1000);
+        // both panes keep at least one text row; clamp around the drag limits
+        const int iMin = yEdit + iHexLineH;
+        const int iMax = yEdit + (iHeight - yEdit) - iDiv - iHexLineH;
+        if (iSplit < iMin) iSplit = iMin;
+        if (iSplit > iMax) iSplit = iMax;
+        MoveWindow(hEdit, x, yEdit, iWidth - x, iSplit - yEdit, TRUE);
+        MoveWindow(g_hEditB, x, iSplit + iDiv, iWidth - x, iHeight - iSplit - iDiv, TRUE);
+        return;      // the panes replace the single MoveWindow; the LV block below
+                     // is Lister/ZIP territory and the split never runs there
+    }
     MoveWindow(hEdit, x, yEdit, iWidth - x, iHeight - yEdit, TRUE);
     // 11.07: ListView covers the same client area in Lister / ZIP list modes
     if (g_hLv != nullptr)
@@ -25503,7 +26666,7 @@ void UpdateStatusBar(bool bForce)
     if (iVisCol < 0) iVisCol = 0;
     FormatU64Locale(szCol, _countof(szCol), (ULONGLONG)iVisCol + 1);
     WCHAR szPos[200];
-    const int iPct = StatusPercent(g_qwBase, cbFile, (int)dwSelEnd, g_tv.cch, g_cbFileTotal);
+    const int iPct = StatusPercent(g_qwBase, cbFile, (int)dwSelEnd, g_tv->cch, g_cbFileTotal);
     if (iView == VIEW_HEX)
     {
         // 6.17: the FILE offset of the byte under the caret (the dump's own line / column say nothing about the file)
@@ -25575,7 +26738,10 @@ void UpdateStatusBar(bool bForce)
 
 
 /* -------------------------------------------------------------------------------------------- */
-static LRESULT CALLBACK FindDlgSubclassProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR uId, DWORD_PTR dwRef);
+static INT_PTR CALLBACK FindDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam);   // 17.00: the own IDD_FIND dialog
+// 17.00: the Find engine pieces the dialog calls (defined with the engine below)
+#define FINDDLG_TIMER_ID  0x4D46      // big texts: search 200 ms after the last keystroke
+static void IncrementalFind(void);
 
 void OpenFindDialog(HWND hWnd)
 {
@@ -25584,6 +26750,12 @@ void OpenFindDialog(HWND hWnd)
         SetFocus(hDlgFind);
         return;
     }
+    // 17.00: our own modeless dialog (IDD_FIND). The system FindTextW dialog
+    // cannot show the [FindHistory] the program has kept since 6.22 — the
+    // combobox here does. The FINDREPLACEW struct stays the shared state:
+    // F3 / Shift+F3 / the incremental engine read fr.Flags exactly as
+    // before, and the old WM_APP_FINDMSG message is no longer needed (the
+    // dialog's own buttons drive the search directly).
     DWORD dwKeepCase = fr.Flags & (FR_MATCHCASE | FR_WHOLEWORD);    // 5.9.14: reopening the dialog no longer forgets "Match case" (6.22: nor "Whole word")
     ZeroMemory(&fr, sizeof(FINDREPLACEW));
     fr.lStructSize = sizeof(FINDREPLACEW);
@@ -25593,11 +26765,124 @@ void OpenFindDialog(HWND hWnd)
     TV_SelectionOrWordToFind(false);                // 6.17: Ctrl+F with a selection searches for it
     fr.lpstrFindWhat = szFind;
     fr.wFindWhatLen = _countof(szFind);
-    hDlgFind = FindTextW(&fr);
+    hDlgFind = CreateDialogParamW(hInst, MAKEINTRESOURCEW(IDD_FIND), hWnd, FindDlgProc, 0);
     if (hDlgFind != nullptr)
     {
-        SetWindowSubclass(hDlgFind, FindDlgSubclassProc, 1, 0);        // 6.14: incremental find (hears the edit box)
+        ShowWindow(hDlgFind, SW_SHOW);
+        SetFocus(GetDlgItem(hDlgFind, IDC_FIND_COMBO));
     }
+}
+
+// 17.00: the dialog procedure of IDD_FIND. Modeless, like the system one was:
+// Enter = Find Next, Shift+Enter = Find Previous, ESC closes (through the
+// frame's ESC chain — the dialog is destroyed there). The combobox edits
+// szFind live (EN_CHANGE / CBN_EDITUPDATE) so the incremental engine and
+// the F3 keys see the pattern exactly as the old edit control did.
+static INT_PTR CALLBACK FindDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    UNREFERENCED_PARAMETER(lParam);
+    switch (message)
+    {
+    case WM_INITDIALOG:
+    {
+        ScaleDialog(hDlg);
+        // seed the combobox with the persisted history (most recent first)
+        HWND hCombo = GetDlgItem(hDlg, IDC_FIND_COMBO);
+        for (int i = 0; i < g_cFindHist && i < kHistMax; i++)
+        {
+            if (g_szFindHist[i][0] != L'\0')
+                ComboBox_AddString(hCombo, g_szFindHist[i]);
+        }
+        // the CURRENT pattern sits in the edit field, preselected (like the old dialog)
+        SetWindowTextW(hCombo, szFind);
+        SendMessageW(hCombo, CB_SETEDITSEL, 0, MAKELPARAM(0, -1));
+        CheckDlgButton(hDlg, IDC_FIND_CASE, (fr.Flags & FR_MATCHCASE) ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, IDC_FIND_WORD, (fr.Flags & FR_WHOLEWORD) ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, IDC_FIND_REGEX, g_bRegexFind ? BST_CHECKED : BST_UNCHECKED);
+        SetFocus(hCombo);
+        return FALSE;   // we set the focus ourselves
+    }
+    case WM_COMMAND:
+    {
+        const WORD id = LOWORD(wParam);
+        const WORD code = HIWORD(wParam);
+        // 17.01: ONE flag-sync helper — the three checkboxes appeared in both
+        // arms with the same IsDlgButtonChecked triple (drift-prone twins)
+        auto fnSyncFlags = [&]()
+        {
+            if (IsDlgButtonChecked(hDlg, IDC_FIND_CASE) == BST_CHECKED) fr.Flags |= FR_MATCHCASE;
+            else fr.Flags &= ~(DWORD)FR_MATCHCASE;
+            if (IsDlgButtonChecked(hDlg, IDC_FIND_WORD) == BST_CHECKED) fr.Flags |= FR_WHOLEWORD;
+            else fr.Flags &= ~(DWORD)FR_WHOLEWORD;
+            g_bRegexFind = (IsDlgButtonChecked(hDlg, IDC_FIND_REGEX) == BST_CHECKED);
+        };
+        if (id == IDC_FIND_COMBO && (code == CBN_EDITUPDATE || code == CBN_SELCHANGE))
+        {
+            // the pattern changed: mirror it into szFind exactly like the old EN_CHANGE arm
+            GetDlgItemTextW(hDlg, IDC_FIND_COMBO, szFind, _countof(szFind));
+            fnSyncFlags();
+            if (hEdit != nullptr)
+            {
+                InvalidateRect(hEdit, nullptr, FALSE);
+            }
+            if (g_tv->cch > (2 << 20))
+            {
+                SetTimer(hDlg, FINDDLG_TIMER_ID, 200, nullptr);       // 6.17: do not search on every key of a fast typist
+            }
+            else
+            {
+                IncrementalFind();
+            }
+            return TRUE;
+        }
+        if (id == IDC_FIND_CASE || id == IDC_FIND_WORD || id == IDC_FIND_REGEX)
+        {
+            // a checkbox flips: sync fr.Flags / g_bRegexFind and repaint the highlights
+            fnSyncFlags();
+            if (hEdit != nullptr)
+            {
+                InvalidateRect(hEdit, nullptr, FALSE);
+            }
+            return TRUE;
+        }
+        if (id == IDOK)   // Find Next (Shift+Enter = Previous through the button's shift state)
+        {
+            GetDlgItemTextW(hDlg, IDC_FIND_COMBO, szFind, _countof(szFind));
+            if (szFind[0] != L'\0')
+            {
+                HistPushW(&g_szFindHist[0][0], 128, &g_cFindHist, 128, szFind);   // 17.00: visible history, pushed here too
+                // refresh the combobox so the new head shows
+                HWND hCombo = GetDlgItem(hDlg, IDC_FIND_COMBO);
+                ComboBox_ResetContent(hCombo);
+                for (int i = 0; i < g_cFindHist && i < kHistMax; i++)
+                    if (g_szFindHist[i][0] != L'\0') ComboBox_AddString(hCombo, g_szFindHist[i]);
+                SetWindowTextW(hCombo, szFind);
+                const bool bPrev = (GetKeyState(VK_SHIFT) < 0);
+                if (bPrev) SearchPrev(false);
+                else SearchNext(hWndMain, false);
+            }
+            return TRUE;
+        }
+        if (id == IDCANCEL)
+        {
+            DestroyWindow(hDlg);
+            return TRUE;
+        }
+        break;
+    }
+    case WM_TIMER:
+        if (wParam == FINDDLG_TIMER_ID)
+        {
+            KillTimer(hDlg, FINDDLG_TIMER_ID);
+            IncrementalFind();
+            return 0;
+        }
+        break;
+    case WM_NCDESTROY:
+        hDlgFind = nullptr;
+        return 0;
+    }
+    return DefWindowProcW(hDlg, message, wParam, lParam);
 }
 
 
@@ -25710,7 +26995,7 @@ static const WCHAR* FindPatternFrom(const WCHAR* pszText, DWORD dwFrom)
     // 5.9.14: text may hold embedded NULs. Plain and regex walks walk NUL-free
     // segments so a match never spans a NUL (same rule as before for plain find).
     const WCHAR* p = pszText + dwFrom;
-    const WCHAR* pEnd = pszText + g_tv.cch;
+    const WCHAR* pEnd = pszText + g_tv->cch;
     if (g_bRegexFind && szFind[0] != 0)
     {
         const std::wregex* pre = GetCachedRegex();
@@ -25898,8 +27183,8 @@ void SearchNext(HWND hWnd, bool bShowError)
 
     // 5.4: one path — search the custom control's text pointer directly (the
     // EDIT's EM_GETHANDLE/LocalLock dance is gone with the EDIT itself).
-    const WCHAR* pText = g_tv.pText;
-    int cch = g_tv.cch;
+    const WCHAR* pText = g_tv->pText;
+    int cch = g_tv->cch;
     if (pText == nullptr || cch <= 0) return;   // no text loaded — safe exit
 
     DWORD dwSelStart, dwSelEnd;
@@ -25954,7 +27239,7 @@ void SearchPrev(bool bShowError)
         OpenFindDialog(hWndMain);
         return;
     }
-    if (g_tv.pText == nullptr || g_tv.cch <= 0)
+    if (g_tv->pText == nullptr || g_tv->cch <= 0)
     {
         return;
     }
@@ -25979,8 +27264,8 @@ void SearchPrev(bool bShowError)
             StatusFlash(L"Invalid regular expression.");
             return;
         }
-        const WCHAR* pSeg = g_tv.pText;
-        const WCHAR* pEnd = g_tv.pText + g_tv.cch;
+        const WCHAR* pSeg = g_tv->pText;
+        const WCHAR* pEnd = g_tv->pText + g_tv->cch;
         int cGuard = 4000000;
         bool bDone = false;                           // 9.07: leave BOTH loops once the answer cannot change
         try
@@ -25992,9 +27277,9 @@ void SearchPrev(bool bShowError)
                 const WCHAR* segEnd = (zSeg != nullptr) ? zSeg : pEnd;
                 const WCHAR* cur = pSeg;
                 std::wcmatch m;
-                while (cur < segEnd && cGuard > 0 && RegexSearchSeg(*pre, cur, segEnd, g_tv.pText, m))
+                while (cur < segEnd && cGuard > 0 && RegexSearchSeg(*pre, cur, segEnd, g_tv->pText, m))
                 {
-                    const int iPos = (int)(m[0].first - g_tv.pText);
+                    const int iPos = (int)(m[0].first - g_tv->pText);
                     const int c = (m.length(0) > 0) ? (int)m.length(0) : 1;
                     iAny = iPos;
                     cAny = c;
@@ -26039,10 +27324,10 @@ void SearchPrev(bool bShowError)
     {
         cchHit = lstrlenW(szFind);
         const bool bCase = (fr.Flags & FR_MATCHCASE) != 0;
-        iHit = FindPlainBefore(g_tv.pText, g_tv.cch, szFind, cchHit, iFrom, bCase);
+        iHit = FindPlainBefore(g_tv->pText, g_tv->cch, szFind, cchHit, iFrom, bCase);
         if (iHit < 0)
         {
-            iHit = FindPlainBefore(g_tv.pText, g_tv.cch, szFind, cchHit, g_tv.cch, bCase);
+            iHit = FindPlainBefore(g_tv->pText, g_tv->cch, szFind, cchHit, g_tv->cch, bCase);
         }
     }
     if (iHit < 0)
@@ -26070,97 +27355,34 @@ void SearchPrev(bool bShowError)
 // scrolls to the hit without taking the focus away from the box. No message boxes while typing (an unfinished
 // regex or an absent word is not an error); texts over 32 M characters skip it (a keystroke must not stall the
 // window): Find Next / Enter still search there.
-#define FINDDLG_EDIT_ID   0x0480      // edt1
-#define FINDDLG_CASE_ID   0x0410      // chx1
-#define FINDDLG_WORD_ID   0x0411      // chx2: 6.22, the Whole-word checkbox
+// 17.01: FINDDLG_EDIT/CASE/WORD_ID died with the FindTextW subclass — the
+// own IDD_FIND dialog uses its control ids from resource.h.
 #define FINDDLG_TIMER_ID  0x4D46      // big texts: search 200 ms after the last keystroke
 
 static void IncrementalFind(void)
 {
-    if (szFind[0] == L'\0' || g_tv.pText == nullptr || g_tv.cch <= 0 || g_tv.cch > (32 << 20))
+    if (szFind[0] == L'\0' || g_tv->pText == nullptr || g_tv->cch <= 0 || g_tv->cch > (32 << 20))
     {
         return;
     }
     DWORD dwSelStart, dwSelEnd;
     EditGetSel(dwSelStart, dwSelEnd);
     DWORD dwFrom = (dwSelStart < dwSelEnd) ? dwSelStart : dwSelEnd;
-    if (dwFrom > (DWORD)g_tv.cch)
+    if (dwFrom > (DWORD)g_tv->cch)
     {
-        dwFrom = (DWORD)g_tv.cch;
+        dwFrom = (DWORD)g_tv->cch;
     }
-    const WCHAR* pFound = FindPatternFrom(g_tv.pText, dwFrom);
+    const WCHAR* pFound = FindPatternFrom(g_tv->pText, dwFrom);
     if (pFound == nullptr && dwFrom > 0)
     {
-        pFound = FindPatternFrom(g_tv.pText, 0);
+        pFound = FindPatternFrom(g_tv->pText, 0);
     }
     if (pFound == nullptr)
     {
         return;
     }
-    const int iPos = (int)(pFound - g_tv.pText);
+    const int iPos = (int)(pFound - g_tv->pText);
     SelectHit(iPos, false);                 // 6.21: same tail as SearchNext (no focus move: the box keeps typing)
-}
-
-static LRESULT CALLBACK FindDlgSubclassProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR uId, DWORD_PTR)
-{
-    // 16.00: the Find dialog is created by FindTextW (no WM_INITDIALOG of our
-    // own); scale it the first time it is about to show.
-    // 16.00 fix: the local #ifndef WM_SHOWWINDOW was dead — WM_SHOWWINDOW is
-    // in winuser.h since Windows 1.0, so the block was always skipped.
-    if (message == WM_SHOWWINDOW && wParam != 0)
-    {
-        static HWND s_hDlgScaled = nullptr;
-        if (s_hDlgScaled != hDlg)
-        {
-            s_hDlgScaled = hDlg;
-            ScaleDialog(hDlg);
-        }
-    }
-    if (message == WM_COMMAND && LOWORD(wParam) == FINDDLG_EDIT_ID && HIWORD(wParam) == EN_CHANGE)
-    {
-        GetDlgItemTextW(hDlg, FINDDLG_EDIT_ID, szFind, _countof(szFind));
-        if (IsDlgButtonChecked(hDlg, FINDDLG_CASE_ID) == BST_CHECKED)
-        {
-            fr.Flags |= FR_MATCHCASE;                 // the dialog reports its flags only at Find Next
-        }
-        else
-        {
-            fr.Flags &= ~(DWORD)FR_MATCHCASE;
-        }
-        // 6.22: the Whole-word checkbox syncs too (chx2), and the highlight
-        // overlay of the visible rows follows the new pattern at once.
-        if (IsDlgButtonChecked(hDlg, FINDDLG_WORD_ID) == BST_CHECKED)
-        {
-            fr.Flags |= FR_WHOLEWORD;
-        }
-        else
-        {
-            fr.Flags &= ~(DWORD)FR_WHOLEWORD;
-        }
-        if (hEdit != nullptr)
-        {
-            InvalidateRect(hEdit, nullptr, FALSE);
-        }
-        if (g_tv.cch > (2 << 20))
-        {
-            SetTimer(hDlg, FINDDLG_TIMER_ID, 200, nullptr);       // 6.17: do not search on every key of a fast typist
-        }
-        else
-        {
-            IncrementalFind();
-        }
-    }
-    else if (message == WM_TIMER && wParam == FINDDLG_TIMER_ID)
-    {
-        KillTimer(hDlg, FINDDLG_TIMER_ID);
-        IncrementalFind();
-        return 0;
-    }
-    else if (message == WM_NCDESTROY)
-    {
-        RemoveWindowSubclass(hDlg, FindDlgSubclassProc, uId);
-    }
-    return DefSubclassProc(hDlg, message, wParam, lParam);
 }
 
 void FindAllMatches(void)
@@ -26181,7 +27403,7 @@ void FindAllMatches(void)
         OpenFindDialog(hWndMain);
         return;
     }
-    if (g_tv.pText == nullptr || g_tv.cch <= 0)
+    if (g_tv->pText == nullptr || g_tv->cch <= 0)
     {
         StatusFlash(L"No text to search.");
         return;
@@ -26203,8 +27425,8 @@ void FindAllMatches(void)
             AppMsgBox(hWndMain, L"Invalid regular expression.", L"Find All", MB_OK | MB_ICONWARNING);
             return;
         }
-        const WCHAR* p = g_tv.pText;
-        const WCHAR* pEnd = g_tv.pText + g_tv.cch;
+        const WCHAR* p = g_tv->pText;
+        const WCHAR* pEnd = g_tv->pText + g_tv->cch;
         try
         {
             while (p < pEnd && !bCapped)
@@ -26214,11 +27436,11 @@ void FindAllMatches(void)
                 const WCHAR* segEnd = (zSeg != nullptr) ? zSeg : pEnd;
                 std::wcmatch m;
                 const WCHAR* cur = p;
-                while (cur < segEnd && cHits < kMaxCount && RegexSearchSeg(*pre, cur, segEnd, g_tv.pText, m))
+                while (cur < segEnd && cHits < kMaxCount && RegexSearchSeg(*pre, cur, segEnd, g_tv->pText, m))
                 {
                     if (iFirst < 0)
                     {
-                        iFirst = (int)(m[0].first - g_tv.pText);
+                        iFirst = (int)(m[0].first - g_tv->pText);
                         cchFirst = (int)m.length(0);
                     }
                     cHits++;
@@ -26241,7 +27463,7 @@ void FindAllMatches(void)
                         if (q < segQ)
                         {
                             std::wcmatch m2;
-                            if (RegexSearchSeg(*pre, q, segQ, g_tv.pText, m2))
+                            if (RegexSearchSeg(*pre, q, segQ, g_tv->pText, m2))
                             {
                                 bCapped = true;
                                 break;
@@ -26279,15 +27501,15 @@ void FindAllMatches(void)
         int cchPat = lstrlenW(szFind);
         while (cHits < kMaxCount)
         {
-            const WCHAR* hit = FindPatternFrom(g_tv.pText, from);
+            const WCHAR* hit = FindPatternFrom(g_tv->pText, from);
             if (hit == nullptr) break;
-            int pos = (int)(hit - g_tv.pText);
+            int pos = (int)(hit - g_tv->pText);
             if (iFirst < 0) iFirst = pos;
             cHits++;
             from = (DWORD)pos + (DWORD)cchPat;
-            if (from >= (DWORD)g_tv.cch) break;
+            if (from >= (DWORD)g_tv->cch) break;
         }
-        if (cHits >= kMaxCount && FindPatternFrom(g_tv.pText, from) != nullptr)
+        if (cHits >= kMaxCount && FindPatternFrom(g_tv->pText, from) != nullptr)
         {
             bCapped = true;                 // one extra probe: "4,000,000+" only when more really follow
         }
@@ -26315,7 +27537,7 @@ void FindAllMatches(void)
 
 void PrintCurrentView(void)
 {
-    if (g_tv.pText == nullptr || g_tv.cch <= 0 || g_tv.pLineStarts == nullptr)
+    if (g_tv->pText == nullptr || g_tv->cch <= 0 || g_tv->pLineStarts == nullptr)
     {
         AppMsgBox(hWndMain, L"Nothing to print.", szTitle, MB_OK | MB_ICONINFORMATION);
         return;
@@ -26371,7 +27593,7 @@ void PrintCurrentView(void)
         int y = yBottom;                    // forces the first StartPage
         bool bPageOpen = false;
         bool bStop = false;
-        for (int iLine = 0; iLine < g_tv.cLines && !bStop; iLine++)
+        for (int iLine = 0; iLine < g_tv->cLines && !bStop; iLine++)
         {
             // 9.06: ESC cancels the job. The loop owns the UI thread (no message
             // pump runs here), so the key never arrives as WM_KEYDOWN: only the
@@ -26384,9 +27606,9 @@ void PrintCurrentView(void)
                 bCancel = true;
                 break;
             }
-            const int iLS = g_tv.pLineStarts[iLine];
-            const int iLE = (iLine + 1 < g_tv.cLines) ? g_tv.pLineStarts[iLine + 1] : g_tv.cch;
-            const int iDE = TV_DispEnd(g_tv.pText, iLS, iLE);
+            const int iLS = g_tv->pLineStarts[iLine];
+            const int iLE = (iLine + 1 < g_tv->cLines) ? g_tv->pLineStarts[iLine + 1] : g_tv->cch;
+            const int iDE = TV_DispEnd(g_tv->pText, iLS, iLE);
             int iPos = iLS;
             do
             {
@@ -26432,7 +27654,7 @@ void PrintCurrentView(void)
                 int iColP = 0;
                 while (iPos + n < iDE && iColP < cCols)
                 {
-                    if (g_tv.pText[iPos + n] == L'\t')
+                    if (g_tv->pText[iPos + n] == L'\t')
                     {
                         const int iNextP = iColP + g_iTabWidth - (iColP % g_iTabWidth);
                         if (iNextP > cCols && n > 0) break;
@@ -26447,7 +27669,7 @@ void PrintCurrentView(void)
                 if (n > 0)
                 {
                     INT iTabStop = g_iTabWidth * cxChar;
-                    TabbedTextOutW(pd.hDC, xLeft, y, g_tv.pText + iPos, n, 1, &iTabStop, xLeft);
+                    TabbedTextOutW(pd.hDC, xLeft, y, g_tv->pText + iPos, n, 1, &iTabStop, xLeft);
                 }
                 y += cyLine;
                 iPos += n;
@@ -26542,8 +27764,8 @@ void OpenFreezeColsDialog(HWND hWnd)
         // the view scrolled sideways left the OLD ruler on screen until the
         // next scroll: mark the gutter dirty so the control's paint refreshes
         // both the labels and the ruler (same hook ThemeApply uses).
-        g_tv.bGutterDirty = true;
-        if (g_tv.hWnd) InvalidateRect(g_tv.hWnd, nullptr, FALSE);
+        g_tv->bGutterDirty = true;
+        if (g_tv->hWnd) InvalidateRect(g_tv->hWnd, nullptr, FALSE);
         WCHAR sz[64];
         if (g_iFreezeCols > 0)
             wnsprintfW(sz, (int)_countof(sz), L"Frozen columns: %d", g_iFreezeCols);
@@ -26679,7 +27901,7 @@ static void NdjsonParse(const WCHAR* p, int cch);
 
 // ---------- 10.00: JSON flatten (path notation) + dBase DBF/DBK ----------
 
-static void JsonSkipWs(const WCHAR* p, int cch, int* pi)
+static void TreeSkipWs(const WCHAR* p, int cch, int* pi)
 {
     int i = *pi;
     while (i < cch)
@@ -26795,19 +28017,19 @@ static bool JsonParseObject(const WCHAR* p, int cch, int* pi,
     int i = *pi;
     if (i >= cch || p[i] != L'{') return false;
     i++;
-    JsonSkipWs(p, cch, &i);
+    TreeSkipWs(p, cch, &i);
     if (i < cch && p[i] == L'}') { i++; *pi = i; return true; }
     for (;;)
     {
-        JsonSkipWs(p, cch, &i);
+        TreeSkipWs(p, cch, &i);
         std::wstring key;
         if (!JsonParseString(p, cch, &i, &key)) return false;
-        JsonSkipWs(p, cch, &i);
+        TreeSkipWs(p, cch, &i);
         if (i >= cch || p[i] != L':') return false;
         i++;
         std::wstring child = path.empty() ? key : (path + L"." + key);
         if (!JsonParseValue(p, cch, &i, child, keys, vals, depth + 1)) return false;
-        JsonSkipWs(p, cch, &i);
+        TreeSkipWs(p, cch, &i);
         if (i < cch && p[i] == L',') { i++; continue; }
         if (i < cch && p[i] == L'}') { i++; *pi = i; return true; }
         return false;
@@ -26823,7 +28045,7 @@ static bool JsonParseArray(const WCHAR* p, int cch, int* pi,
     int i = *pi;
     if (i >= cch || p[i] != L'[') return false;
     i++;
-    JsonSkipWs(p, cch, &i);
+    TreeSkipWs(p, cch, &i);
     if (i < cch && p[i] == L']') { i++; *pi = i; return true; }
     int idx = 0;
     for (;;)
@@ -26833,8 +28055,8 @@ static bool JsonParseArray(const WCHAR* p, int cch, int* pi,
         std::wstring child = path + L"[" + num + L"]";
         if (!JsonParseValue(p, cch, &i, child, keys, vals, depth + 1)) return false;
         idx++;
-        JsonSkipWs(p, cch, &i);
-        if (i < cch && p[i] == L',') { i++; JsonSkipWs(p, cch, &i); continue; }
+        TreeSkipWs(p, cch, &i);
+        if (i < cch && p[i] == L',') { i++; TreeSkipWs(p, cch, &i); continue; }
         if (i < cch && p[i] == L']') { i++; *pi = i; return true; }
         return false;
     }
@@ -26846,7 +28068,7 @@ static bool JsonParseValue(const WCHAR* p, int cch, int* pi,
     std::vector<std::wstring>& vals, int depth)
 {
     if (depth > 32) return false;
-    JsonSkipWs(p, cch, pi);
+    TreeSkipWs(p, cch, pi);
     int i = *pi;
     if (i >= cch) return false;
     if (p[i] == L'{') return JsonParseObject(p, cch, pi, path, keys, vals, depth);
@@ -26889,7 +28111,7 @@ static void JsonFlattenParse(const WCHAR* p, int cch)
     g_bCsvHeader = true;
 
     int i = 0;
-    JsonSkipWs(p, cch, &i);
+    TreeSkipWs(p, cch, &i);
     if (i >= cch) return;
 
     std::vector<std::wstring> keys;
@@ -26900,13 +28122,13 @@ static void JsonFlattenParse(const WCHAR* p, int cch)
     {
         // Array: each element → row (if object, paths from its keys; else path "")
         i++;
-        JsonSkipWs(p, cch, &i);
+        TreeSkipWs(p, cch, &i);
         if (i < cch && p[i] == L']') return;
         for (;;)
         {
             if ((int)g_csvRows.size() + 1 >= kCsvMaxRows) { g_csvCut = true; break; }
             std::vector<std::wstring> vals(keys.size());
-            JsonSkipWs(p, cch, &i);
+            TreeSkipWs(p, cch, &i);
             if (i < cch && p[i] == L'{')
             {
                 // object element: paths relative to element root (no [n] prefix)
@@ -26920,7 +28142,7 @@ static void JsonFlattenParse(const WCHAR* p, int cch)
             if (vals.size() < keys.size()) vals.resize(keys.size());
             JsonPadRows(keys.size());           // 11.04: pad earlier rows only when this element introduced new keys
             g_csvRows.push_back(std::move(vals));
-            JsonSkipWs(p, cch, &i);
+            TreeSkipWs(p, cch, &i);
             if (i < cch && p[i] == L',') { i++; continue; }
             break;
         }
@@ -26982,6 +28204,465 @@ static void NdjsonParse(const WCHAR* p, int cch)
     }
     if (!keys.empty())
         g_csvRows.insert(g_csvRows.begin(), std::move(keys));
+}
+
+/* -------------------------------------------------------------------------------------------- */
+// 17.00/17.02: STRUCTURED TREE — a collapsible outline of the document
+// (View > Mode > Structured > JSON Tree / XML Tree). Both parsers fill ONE
+// node pool: a node per container/leaf, each remembering the CHARACTER
+// offset of its value inside the page text (the double-click jump lands the
+// user at the exact spot). The control is the common WC_TREEVIEW shown
+// full-client like the Lister's ListView (the precedent for an alternative
+// full-screen control inside the same frame); ESC or the menu item again
+// returns to the text view. Default expand = depth 2.
+struct TreeNode
+{
+    std::wstring label;      // "key: value" / "{object}" / "tag attr=..." / text
+    int         iChar;      // character offset of the value inside the page text
+    int         iClose;     // container close offset (-1 for leaves)
+    bool        bContainer; // object/array (JSON) / element with children (XML)
+    bool        bTextLeaf;  // XML: a flushed text run (folds into "tag: text")
+};
+enum { kTreeMaxNodes = 100000 };        // the outline cap (both formats)
+// (g_hJsonTree / g_iTreeMode are declared with the frame helpers above)
+static std::vector<TreeNode> g_treeNodes;       // flat pool; the tree's lParam indexes it
+
+// the frame's WM_NOTIFY double-click asks the node's char offset through
+// this (the pool is private to this block)
+int TreeCharAt(LPARAM idx)
+{
+    if (idx < 0 || (size_t)idx >= g_treeNodes.size()) return -1;
+    return g_treeNodes[(size_t)idx].iChar;
+}
+
+// 17.02: cheap menu sniffs — the Structured items only light up when the
+// page even LOOKS like the format; the real parse gates the switch itself.
+static bool TreeSniffJson(void)
+{
+    if (g_tv->pText == nullptr || g_tv->cch <= 0) return false;
+    int i = 0;
+    TreeSkipWs(g_tv->pText, g_tv->cch, &i);
+    return (i < g_tv->cch && (g_tv->pText[i] == L'{' || g_tv->pText[i] == L'['));
+}
+static bool TreeSniffXml(void)
+{
+    if (g_tv->pText == nullptr || g_tv->cch <= 0) return false;
+    int i = 0;
+    TreeSkipWs(g_tv->pText, g_tv->cch, &i);
+    return (i < g_tv->cch && g_tv->pText[i] == L'<');
+}
+
+static void TreeNodeTrimLabel(std::wstring& s)
+{
+    if (s.size() > 120)
+    {
+        s.resize(120);
+        s += L"...";
+    }
+}
+
+// Parse the JSON shape into g_treeNodes (document order). ONE pass with an
+// explicit open-container stack: each container's iClose lands when its
+// close bracket is reached — the 17.00 form re-scanned every container's
+// whole span to count brackets (O(n*depth) on nested documents; a single
+// stack walk is O(n)). Returns false when the document does not even start
+// like a JSON object/array.
+static bool JsonTreeParse(const WCHAR* p, int cch)
+{
+    g_treeNodes.clear();
+    g_treeNodes.reserve(256);
+    int i = 0;
+    TreeSkipWs(p, cch, &i);
+    if (i >= cch || (p[i] != L'{' && p[i] != L'[')) return false;
+
+    std::vector<int> openIdx;                       // pool indices of open containers
+    std::wstring pendingKey;                        // the key waiting for its value
+    while (i < cch && g_treeNodes.size() < kTreeMaxNodes)
+    {
+        const WCHAR ch = p[i];
+        if (ch == L'{' || ch == L'[')
+        {
+            TreeNode n;
+            n.label = pendingKey.empty() ? std::wstring((ch == L'{') ? L"{object}" : L"[array]")
+                                         : (pendingKey + ((ch == L'{') ? L" {object}" : L" [array]"));
+            pendingKey.clear();
+            n.iChar = i;
+            n.iClose = -1;                          // lands when the close arrives
+            n.bContainer = true;
+            n.bTextLeaf = false;
+            g_treeNodes.push_back(n);
+            openIdx.push_back((int)g_treeNodes.size() - 1);
+            i++;
+            continue;
+        }
+        if (ch == L'}' || ch == L']')
+        {
+            // tolerant like 17.00: either bracket closes the innermost open
+            if (!openIdx.empty())
+            {
+                g_treeNodes[(size_t)openIdx.back()].iClose = i;
+                openIdx.pop_back();
+            }
+            i++;
+            continue;
+        }
+        if (ch == L'"')
+        {
+            std::wstring s;
+            const int iStr = i;
+            if (!JsonParseString(p, cch, &i, &s)) { i++; continue; }
+            TreeSkipWs(p, cch, &i);
+            if (i < cch && p[i] == L':')
+            {
+                i++;
+                pendingKey = s;
+                continue;
+            }
+            TreeNode n;
+            n.label = pendingKey.empty() ? (L"\"" + s + L"\"") : (pendingKey + L": \"" + s + L"\"");
+            pendingKey.clear();
+            n.iChar = iStr;
+            n.iClose = -1;
+            n.bContainer = false;
+            n.bTextLeaf = false;
+            g_treeNodes.push_back(n);
+            continue;
+        }
+        if (ch == L',' || ch == L':' || ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n')
+        {
+            i++;
+            continue;
+        }
+        // literal (number / true / false / null)
+        {
+            const int iStart = i;
+            std::wstring s;
+            if (!JsonParseLiteral(p, cch, &i, &s)) { i++; continue; }
+            TreeNode n;
+            n.label = pendingKey.empty() ? s : (pendingKey + L": " + s);
+            pendingKey.clear();
+            n.iChar = iStart;
+            n.iClose = -1;
+            n.bContainer = false;
+            n.bTextLeaf = false;
+            g_treeNodes.push_back(n);
+            continue;
+        }
+    }
+    // EOF with containers still open (a truncated page): give them the page
+    // end as their close so the hierarchy still rebuilds exactly (17.00 did
+    // the same with its clamped bracket scan).
+    for (const int k : openIdx) g_treeNodes[(size_t)k].iClose = cch;
+    return !g_treeNodes.empty();
+}
+
+// 17.02: parse the XML shape into g_treeNodes — same pool, same offsets
+// contract, ONE pass with the same open-element stack. Well-formedness is
+// the switch gate the user asked for: valid names, matched end tags, ONE
+// root, nothing left open — a plain-text file that merely contains '<'
+// fails fast and stays in the text view.
+static bool XmlTreeParse(const WCHAR* p, int cch)
+{
+    g_treeNodes.clear();
+    g_treeNodes.reserve(256);
+    struct OpenElem { int iNode; std::wstring name; };
+    std::vector<OpenElem> openIdx;                  // pool indices + names of open elements
+    std::wstring pendingText;                       // the text run since the last tag
+    int iTextStart = -1;                            // offset of the run's first non-ws char
+    int i = 0;
+    int cRoots = 0;
+    // XML name charset (loose but real: NCName-ish, ':' for namespaces,
+    // anything non-ASCII counts — the file may be UTF-16/UTF-8 decoded text)
+    auto fnNameStart = [](WCHAR c)
+    { return (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z') || c == L'_' || c == L':' || c > 0x7F; };
+    auto fnNameChar = [&](WCHAR c)
+    { return fnNameStart(c) || (c >= L'0' && c <= L'9') || c == L'.' || c == L'-'; };
+    // flush the pending text run (trimmed) as a text leaf of the innermost
+    // element; whitespace between tags is dropped, stray text outside any
+    // element too (not well-formed XML, but harmless to skip)
+    auto fnFlushText = [&]()
+    {
+        size_t a = 0, b = pendingText.size();
+        while (a < b && (pendingText[a] == L' ' || pendingText[a] == L'\t' || pendingText[a] == L'\r' || pendingText[a] == L'\n')) a++;
+        while (b > a && (pendingText[b-1] == L' ' || pendingText[b-1] == L'\t' || pendingText[b-1] == L'\r' || pendingText[b-1] == L'\n')) b--;
+        if (b > a && !openIdx.empty())
+        {
+            TreeNode n;
+            n.label.assign(pendingText, a, b - a);
+            TreeNodeTrimLabel(n.label);
+            n.iChar = iTextStart;
+            n.iClose = -1;
+            n.bContainer = false;
+            n.bTextLeaf = true;
+            g_treeNodes.push_back(n);
+        }
+        pendingText.clear();
+        iTextStart = -1;
+    };
+
+    while (i < cch && g_treeNodes.size() < kTreeMaxNodes)
+    {
+        const WCHAR ch = p[i];
+        if (ch != L'<')
+        {
+            if (iTextStart < 0 && ch != L' ' && ch != L'\t' && ch != L'\r' && ch != L'\n') iTextStart = i;
+            pendingText += ch;
+            i++;
+            continue;
+        }
+        // --- a markup position: the text run (if any) ends here ---
+        fnFlushText();
+        if (p[i+1] == L'!' && i + 3 < cch && p[i+2] == L'-' && p[i+3] == L'-')
+        {
+            int j = i + 4;                          // comment: skip to '-->'
+            while (j + 2 < cch && !(p[j] == L'-' && p[j+1] == L'-' && p[j+2] == L'>')) j++;
+            if (j + 2 >= cch) return false;         // unterminated comment
+            i = j + 3;
+            continue;
+        }
+        // 17.02 fix: the '[' sits after '<!' — the first cut compared from
+        // '!' (p+i+1) and the branch never matched (the g++ harness caught it)
+        if (p[i+1] == L'!' && i + 2 < cch && p[i+2] == L'[' && i + 9 < cch &&
+            wmemcmp(p + i + 2, L"[CDATA[", 7) == 0)
+        {
+            int j = i + 9;                          // CDATA: tags inside are TEXT
+            const int iData = j;
+            while (j + 2 < cch && !(p[j] == L']' && p[j+1] == L']' && p[j+2] == L'>')) j++;
+            if (j + 2 >= cch) return false;         // unterminated CDATA
+            TreeNode n;
+            n.label = L"[CDATA] ";
+            n.label.append(p + iData, (size_t)((j - iData > 100) ? 100 : j - iData));
+            if (j - iData > 100) n.label += L"...";
+            n.iChar = iData;
+            n.iClose = -1;
+            n.bContainer = false;
+            n.bTextLeaf = false;
+            g_treeNodes.push_back(n);
+            i = j + 3;
+            continue;
+        }
+        if (p[i+1] == L'?')
+        {
+            int j = i + 2;                          // PI / XML declaration: skip to '?>'
+            while (j + 1 < cch && !(p[j] == L'?' && p[j+1] == L'>')) j++;
+            if (j + 1 >= cch) return false;
+            i = j + 2;
+            continue;
+        }
+        if (p[i+1] == L'!')
+        {
+            int j = i + 2;                          // DOCTYPE: skip '>', tracking the
+            int br = 0;                             // internal subset's [ ] nesting
+            while (j < cch)
+            {
+                if (p[j] == L'[') br++;
+                else if (p[j] == L']') { if (br > 0) br--; }
+                else if (p[j] == L'>' && br == 0) break;
+                j++;
+            }
+            if (j >= cch) return false;
+            i = j + 1;
+            continue;
+        }
+        if (p[i+1] == L'/')
+        {
+            int j = i + 2;                          // end tag: match the innermost open
+            while (j < cch && fnNameChar(p[j])) j++;
+            if (j == i + 2) return false;           // '</>' or a bad name
+            const int iNameEnd = j;
+            while (j < cch && p[j] != L'>') j++;    // tolerate '</name >'
+            if (j >= cch) return false;
+            if (openIdx.empty()) return false;      // close with nothing open
+            if (openIdx.back().name.compare(0, std::wstring::npos, p + i + 2, (size_t)(iNameEnd - i - 2)) != 0)
+                return false;                       // mismatched end tag
+            const int iNode = openIdx.back().iNode;
+            TreeNode& node = g_treeNodes[(size_t)iNode];
+            node.iClose = i;
+            if ((int)g_treeNodes.size() == iNode + 2 && g_treeNodes[(size_t)iNode + 1].bTextLeaf)
+            {
+                // exactly one child and it is the flushed text: fold into a
+                // single "name: text" leaf (the common <tag>value</tag>)
+                std::wstring text = g_treeNodes[(size_t)iNode + 1].label;
+                node.label += L": " + text;
+                TreeNodeTrimLabel(node.label);
+                node.iChar = g_treeNodes[(size_t)iNode + 1].iChar;
+                node.iClose = -1;
+                node.bContainer = false;
+                node.bTextLeaf = false;   // 17.02 fix: no longer a raw text run —
+                                          // otherwise <a><b>x</b></a> would fold a
+                                          // too ("a: b: x"), losing b's level
+                g_treeNodes.pop_back();
+            }
+            else if ((int)g_treeNodes.size() == iNode + 1)
+            {
+                // empty element <a></a>: no expand arrow
+                node.bContainer = false;
+                node.iClose = -1;
+            }
+            openIdx.pop_back();
+            i = j + 1;
+            continue;
+        }
+        // start tag
+        {
+            int j = i + 1;
+            if (j >= cch || !fnNameStart(p[j])) return false;    // "a < b" fails right here
+            while (j < cch && fnNameChar(p[j])) j++;
+            const int iNameEnd = j;
+            bool bSelf = false;                     // attributes: quote-aware scan to '>'
+            while (j < cch)
+            {
+                if (p[j] == L'>') break;
+                if (p[j] == L'/' && j + 1 < cch && p[j+1] == L'>') { bSelf = true; break; }
+                if (p[j] == L'"') { j++; while (j < cch && p[j] != L'"') j++; if (j >= cch) return false; }
+                else if (p[j] == L'\'') { j++; while (j < cch && p[j] != L'\'') j++; if (j >= cch) return false; }
+                j++;
+            }
+            if (j >= cch) return false;             // unterminated tag
+            const int iTagEnd = j;
+            TreeNode n;
+            n.label.assign(p + i + 1, (size_t)(iNameEnd - (i + 1)));
+            if (iTagEnd > iNameEnd) n.label.append(p + iNameEnd, (size_t)(iTagEnd - iNameEnd));
+            TreeNodeTrimLabel(n.label);
+            n.iChar = i;
+            if (bSelf)
+            {
+                n.iClose = -1;
+                n.bContainer = false;
+                n.bTextLeaf = false;
+                g_treeNodes.push_back(n);
+                if (openIdx.empty())
+                {
+                    cRoots++;                       // 17.02 fix: a self-closing root
+                    if (cRoots > 1) return false;   // counts too (<a/><b/> is not one document)
+                }
+                i = iTagEnd + 2;                    // past '/>'
+            }
+            else
+            {
+                n.iClose = -1;
+                n.bContainer = true;
+                n.bTextLeaf = false;
+                g_treeNodes.push_back(n);
+                if (openIdx.empty())
+                {
+                    cRoots++;                       // a second root = not well-formed
+                    if (cRoots > 1) return false;
+                }
+                openIdx.push_back({ (int)g_treeNodes.size() - 1, std::wstring(p + i + 1, (size_t)(iNameEnd - (i + 1))) });
+                i = iTagEnd + 1;                    // past '>'
+            }
+            continue;
+        }
+    }
+    fnFlushText();
+    if (!openIdx.empty()) return false;             // unclosed element(s) at EOF
+    return !g_treeNodes.empty();
+}
+
+// Build the TreeView from g_treeNodes. The pool is in DOCUMENT ORDER and
+// every container carries [iChar, iClose]: a node's parent is the innermost
+// open container whose span still contains it — the stack pops exactly the
+// containers whose close the node has passed.
+static void TreeBuild(HWND hTree)
+{
+    TreeView_DeleteAllItems(hTree);
+    struct Open { HTREEITEM hItem; int iClose; };
+    std::vector<Open> open;
+    for (size_t k = 0; k < g_treeNodes.size(); k++)
+    {
+        const TreeNode& n = g_treeNodes[k];
+        while (!open.empty() && n.iChar >= open.back().iClose)
+        {
+            open.pop_back();      // this node starts past the container's close
+        }
+        TVINSERTSTRUCTW is = {};
+        is.hParent = open.empty() ? TVI_ROOT : open.back().hItem;
+        is.hInsertAfter = TVI_LAST;
+        is.item.mask = TVIF_TEXT | TVIF_PARAM | TVIF_CHILDREN;
+        is.item.pszText = (LPWSTR)n.label.c_str();
+        is.item.cchTextMax = (int)n.label.size() + 1;
+        is.item.lParam = (LPARAM)k;
+        is.item.cChildren = n.bContainer ? 1 : 0;
+        HTREEITEM h = TreeView_InsertItem(hTree, &is);
+        if (h != nullptr && n.bContainer)
+        {
+            open.push_back({ h, n.iClose });
+        }
+    }
+    // expand to depth 2 (roots and their children)
+    HTREEITEM hItem = TreeView_GetRoot(hTree);
+    while (hItem != nullptr)
+    {
+        TreeView_Expand(hTree, hItem, TVE_EXPAND);
+        HTREEITEM hChild = TreeView_GetChild(hTree, hItem);
+        while (hChild != nullptr)
+        {
+            TreeView_Expand(hTree, hChild, TVE_EXPAND);
+            hChild = TreeView_GetNextSibling(hTree, hChild);
+        }
+        hItem = TreeView_GetNextSibling(hTree, hItem);
+    }
+}
+
+// 17.02: enter / leave the structured tree (JSON or XML — same control, same
+// pool). The TreeView is created on first use (full-client like the Lister's
+// ListView) and merely shown/hidden after. The parse gates the switch: a
+// document that fails its parser flashes and the view stays text — the menu
+// only ever offered the item, this is the hard check.
+void ApplyTreeMode(int iMode)
+{
+    if (iMode == g_iTreeMode) return;
+    if (iMode != TREE_NONE)
+    {
+        if (g_tv->pText == nullptr || g_tv->cch <= 0)
+        {
+            StatusFlash(Tr(L"Nothing to tree."));
+            return;
+        }
+        const bool bJson = (iMode == TREE_JSON);
+        if (!(bJson ? JsonTreeParse(g_tv->pText, g_tv->cch) : XmlTreeParse(g_tv->pText, g_tv->cch)))
+        {
+            StatusFlash(bJson ? Tr(L"Not a JSON document (View > Mode > Text for the raw view).")
+                              : Tr(L"Not well-formed XML (View > Mode > Text for the raw view)."));
+            return;
+        }
+        if (g_hJsonTree == nullptr)
+        {
+            g_hJsonTree = CreateWindowExW(0, WC_TREEVIEWW, nullptr,
+                WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP |
+                TVS_HASLINES | TVS_LINESATROOT | TVS_HASBUTTONS | TVS_SHOWSELALWAYS,
+                0, 0, 0, 0, hWndMain, (HMENU)IDC_JSONTREE, hInst, nullptr);
+            if (g_hJsonTree == nullptr)
+            {
+                g_iTreeMode = TREE_NONE;
+                StatusFlash(Tr(L"Could not create the structured tree."));
+                return;
+            }
+            SendMessageW(g_hJsonTree, WM_SETFONT, (WPARAM)hFont, TRUE);
+        }
+        // leave any competing full-client mode first
+        if (g_bCsvMode) ApplyCsvMode(false);
+        TreeBuild(g_hJsonTree);
+        ShowWindow(hEdit, SW_HIDE);
+        ShowWindow(g_hJsonTree, SW_SHOW);
+        g_iTreeMode = iMode;
+        StatusFlash(Tr(L"Structured tree: double-click a node to jump; ESC or the menu item to return."));
+    }
+    else
+    {
+        if (g_hJsonTree != nullptr) ShowWindow(g_hJsonTree, SW_HIDE);
+        ShowWindow(hEdit, SW_SHOW);
+        g_iTreeMode = TREE_NONE;
+    }
+    UpdateViewMenu();
+}
+
+// 17.02: the mode's keyboard owner: ESC returns to the text (the frame's
+// ESC chain calls this before the idle-exit when the mode is on).
+void TreeReturn(void)
+{
+    ApplyTreeMode(TREE_NONE);
 }
 
 // ---- dBase III+/Clipper/FoxPro DBF (+ optional .dbt / .fpt memo) ----
@@ -27606,8 +29287,11 @@ static void CsvRender(int iKeepLine, int iKeepCol)
             // 9.05: the cell is appended straight from the model (same cut rule as CsvFit: a too-long cell
             // keeps w-1 characters and an ellipsis): no temporary string per cell.
             const std::wstring& src = ((size_t)c < cells.size()) ? cells[(size_t)c] : kEmpty;
+            std::wstring fmtBuf;                        // 17.00: the formatted cell (number formats)
+            const bool bFmt = (g_csvFmtCol == c && g_iCsvFmt > 0 && CsvFormatCell(src, fmtBuf));
+            const std::wstring& use = bFmt ? fmtBuf : src;
             const int wc = w[(size_t)c];
-            int len = (int)src.size();
+            int len = (int)use.size();
             bool bEll = false;
             if (len > wc)
             {
@@ -27617,7 +29301,7 @@ static void CsvRender(int iKeepLine, int iKeepCol)
             const int pad = wc - len - (bEll ? 1 : 0);
             const bool bRight = g_csvNum[(size_t)c] != 0;
             if (bRight) out.append((size_t)pad, L' ');
-            out.append(src, 0, (size_t)len);
+            out.append(use, 0, (size_t)len);
             if (bEll) out += L'\x2026';
             if (!bRight) out.append((size_t)pad, L' ');
             if (c + 1 < nc) out += L" \x2502 ";
@@ -27639,14 +29323,14 @@ static void CsvRender(int iKeepLine, int iKeepCol)
     pNew[out.size()] = L'\0';
     DeliverTextSafely(pNew, (int)out.size(), true, 0, nullptr, 0, 0);
 
-    if (iKeepLine >= 0 && g_tv.pLineStarts != nullptr && g_tv.cLines > 0)
+    if (iKeepLine >= 0 && g_tv->pLineStarts != nullptr && g_tv->cLines > 0)
     {
         int ln = iKeepLine;
-        if (ln > g_tv.cLines - 1) ln = g_tv.cLines - 1;
+        if (ln > g_tv->cLines - 1) ln = g_tv->cLines - 1;
         int off = (iKeepCol >= 0) ? (iGutW + 3) : 0;    // 11.06: the caret restore skips the record-number gutter
         for (int c = 0; c < iKeepCol && c < nc; c++) off += w[(size_t)c] + 3;
-        int pos = g_tv.pLineStarts[ln] + off;
-        if (pos > g_tv.cch) pos = g_tv.cch;
+        int pos = g_tv->pLineStarts[ln] + off;
+        if (pos > g_tv->cch) pos = g_tv->cch;
         TV_SetSel(pos, pos);
         TV_ScrollCaret();
     }
@@ -27689,8 +29373,8 @@ static void CsvRender(int iKeepLine, int iKeepCol)
         const int nS = swprintf_s(msg + k, (size_t)(_countof(msg) - k), L" | sum col %d = %g", iSumCol + 1, sum);
         if (nS > 0) k += nS;
     }
-    lstrcpynW(msg + k, L" | F6 sort  F7 filter  F8 clear", (int)_countof(msg) - k);
-    StatusFlash(msg);
+    lstrcpynW(msg + k, L" | F6 sort  F7 filter  F8 clear  F9 number format", (int)_countof(msg) - k);
+    StatusFlash(Tr(msg));
     LayoutEdit(); // 12.04: size native header to columns
 
 
@@ -27699,13 +29383,13 @@ static void CsvRender(int iKeepLine, int iKeepCol)
 // The table column under the caret (counts the column separators left of it); *pLine = the caret line.
 static int CsvCaretCol(int* pLine)
 {
-    if (g_tv.pText == nullptr || g_tv.pLineStarts == nullptr || g_tv.cLines <= 0 || g_csvNCols <= 0)
+    if (g_tv->pText == nullptr || g_tv->pLineStarts == nullptr || g_tv->cLines <= 0 || g_csvNCols <= 0)
         return -1;
-    const int iL = TV_LineFromChar(g_tv.iSelEnd);
+    const int iL = TV_LineFromChar(g_tv->iSelEnd);
     if (pLine) *pLine = iL;
     int c = 0;
-    for (int i = g_tv.pLineStarts[iL]; i < g_tv.iSelEnd && i < g_tv.cch; i++)
-        if (g_tv.pText[i] == 0x2502 || g_tv.pText[i] == 0x253C) c++;
+    for (int i = g_tv->pLineStarts[iL]; i < g_tv->iSelEnd && i < g_tv->cch; i++)
+        if (g_tv->pText[i] == 0x2502 || g_tv->pText[i] == 0x253C) c++;
     // 11.06: column 0 of the count is the record-number GUTTER — a caret
     // there names no data column (F6 / F7 answer "no column" for it).
     c--;
@@ -27823,6 +29507,95 @@ static void CsvClearCmd(void)                   // F8: drop sort and filter
     CsvRender(ln, c < 0 ? 0 : c);
 }
 
+// 17.00: format ONE number cell for the active column format. Formats at
+// render time only — the model keeps the raw text (sort/filter/sum/CSV all
+// still read the raw cell). Returns false when the cell is not a number
+// (the caller emits it raw).
+static void CsvGroupInt(ULONGLONG ip, std::wstring& s)   // grouped integer part, '.' separators
+{
+    WCHAR ipbuf[24];
+    swprintf_s(ipbuf, _countof(ipbuf), L"%llu", ip);
+    const int n = lstrlenW(ipbuf);
+    for (int k = 0; k < n; k++)
+    {
+        s += ipbuf[k];
+        if (k + 1 < n && (n - k - 1) % 3 == 0) s += L'.';
+    }
+}
+static bool CsvFormatCell(const std::wstring& src, std::wstring& out)
+{
+    double v = 0;
+    if (!CsvNum(src, &v)) return false;
+    WCHAR buf[64] = {};
+    switch (g_iCsvFmt)
+    {
+    case 1:   // thousands separators
+    case 2:   // money: same grouped shape + two decimals
+    {
+        if (v > 1e15 || v < -1e15) { swprintf_s(buf, _countof(buf), L"%.6g", v); break; }
+        const double a = (v < 0) ? -v : v;
+        ULONGLONG ip = (ULONGLONG)a;
+        std::wstring s;
+        CsvGroupInt(ip, s);
+        swprintf_s(buf, _countof(buf), L"%s%s%c%.2f", (v < 0 ? L"-" : L""),
+            s.c_str(), ((g_iCsvFmt == 2) ? L',' : L'.'), a - (double)ip);
+        break;
+    }
+    case 3:   // scientific
+        swprintf_s(buf, _countof(buf), L"%.4e", v);
+        break;
+    case 4:   // hexadecimal (integers)
+    {
+        if (v < 0 || v > 1.8e19) return false;
+        swprintf_s(buf, _countof(buf), L"0x%llX", (unsigned long long)(ULONGLONG)v);
+        break;
+    }
+    case 5:   // percentage
+        swprintf_s(buf, _countof(buf), L"%.2f%%", v * 100.0);
+        break;
+    default:
+        return false;
+    }
+    out = buf;
+    return true;
+}
+
+// 17.00: F9 — cycle the CARET column's number format (raw > grouped > money
+// > scientific > hex > percent > raw). Non-numeric columns answer "no
+// numbers" on the status bar. The render repaints the table immediately.
+static void CsvNumFmtCmd(void)
+{
+    if (!CsvReady()) return;
+    int ln = 0;
+    const int c = CsvCaretCol(&ln);
+    if (c < 0) return;
+    if (g_csvFmtCol != c)
+    {
+        if (g_csvNum.empty() || (size_t)c >= g_csvNum.size() || g_csvNum[(size_t)c] == 0)
+        {
+            WCHAR msgN[96];
+            wsprintfW(msgN, L"Column %d holds no numbers to format.", c + 1);
+            StatusFlash(Tr(msgN));
+            return;
+        }
+        g_csvFmtCol = c;
+        g_iCsvFmt = 1;     // start at the first real format
+    }
+    else
+    {
+        g_iCsvFmt = (g_iCsvFmt + 1) % 6;   // 5 formats then back to raw (0)
+        if (g_iCsvFmt == 0) g_csvFmtCol = -1;
+    }
+    static const WCHAR* const kFmtNames[6] = { L"raw", L"grouped", L"money", L"scientific", L"hexadecimal", L"percentage" };
+    WCHAR msg[96];
+    if (g_csvFmtCol >= 0)
+        wsprintfW(msg, L"Column %d format: %s (F9 next).", g_csvFmtCol + 1, kFmtNames[g_iCsvFmt]);
+    else
+        wsprintfW(msg, L"Column formats off.");
+    StatusFlash(Tr(msg));
+    CsvRender(ln, c);
+}
+
 static void CsvHeaderCmd(void)                  // View > CSV Columns > First Row is Header
 {
     g_bCsvHeader = !g_bCsvHeader;
@@ -27850,6 +29623,10 @@ void ApplyCsvMode(bool bOn)
         StatusFlash(L"Turn the filter off first (Ctrl+Shift+G), then CSV.");
         return;
     }
+    if (bOn && g_iTreeMode != TREE_NONE)
+    {
+        TreeReturn();          // 17.02: one full-client mode at a time (SetView below
+    }                          // would leave it anyway; be explicit about the order)
     const int extKind = CsvExtKindAny(g_szCurrentFile);   // 10.07: path or leaf (archive\\member)
     if (bOn && iView == VIEW_HEX && extKind != 6)
     {
@@ -27913,15 +29690,15 @@ void ApplyCsvMode(bool bOn)
     }
     else
     {
-        if (g_tv.pText == nullptr || g_tv.cch <= 0)
+        if (g_tv->pText == nullptr || g_tv->cch <= 0)
         {
             g_bCsvMode = false;
             g_csvValid = false;
             StatusFlash(L"No text to format as CSV.");
             return;
         }
-        const WCHAR* pText = g_tv.pText;
-        const int cch = g_tv.cch;
+        const WCHAR* pText = g_tv->pText;
+        const int cch = g_tv->cch;
         // 6.03: TAB wins when the first line has one; otherwise the more frequent of ',' and ';'
         // (semicolon CSVs are the norm in es/de/fr locales). 9.01: a .tsv file is always tab-separated.
         // 9.19: .prn → space columns; .ndjson/.jsonl → keys; 10.00: .json → path-flattened.
@@ -28433,8 +30210,8 @@ static bool TailAppend(ULONGLONG cbSize)
         return false;                     // 6.22: the on-screen text is the filtered subset — the splice would corrupt it; the full reload re-applies the filter
     }
     if (g_szCurrentFile[0] == L'\0' || g_bCsvMode || (iView != VIEW_ANSI && iView != VIEW_UTF8) || hEdit == nullptr ||
-        pFileBytes == nullptr || cbFile == 0 || g_tv.pText == nullptr || g_tv.pText != g_pViewText ||
-        g_tv.pLineStarts == nullptr || g_tv.cLines <= 0 || g_tv.cch <= 0 || g_tv.bTabs)
+        pFileBytes == nullptr || cbFile == 0 || g_tv->pText == nullptr || g_tv->pText != g_pViewText ||
+        g_tv->pLineStarts == nullptr || g_tv->cLines <= 0 || g_tv->cch <= 0 || g_tv->bTabs)
     {
         return false;
     }
@@ -28449,12 +30226,12 @@ static bool TailAppend(ULONGLONG cbSize)
     }
     const DWORD cbDelta = (DWORD)qwDelta;
     const DWORD cbNew = cbFile + cbDelta;
-    const int cch0 = g_tv.cch;
+    const int cch0 = g_tv->cch;
     const DWORD srcOff = (iView == VIEW_UTF8 && g_qwBase == 0 && cbFile >= 3 &&
         pFileBytes[0] == 0xEF && pFileBytes[1] == 0xBB && pFileBytes[2] == 0xBF) ? 3 : 0;
     DWORD r = 0;
     int k = 0, cLinesBase = 0;
-    if (!TailLocate(pFileBytes, cbFile, srcOff, g_tv.pText, cch0, g_tv.pLineStarts, g_tv.cLines, &r, &k, &cLinesBase))
+    if (!TailLocate(pFileBytes, cbFile, srcOff, g_tv->pText, cch0, g_tv->pLineStarts, g_tv->cLines, &r, &k, &cLinesBase))
     {
         return false;
     }
@@ -28564,11 +30341,11 @@ static bool TailAppend(ULONGLONG cbSize)
     const int cIdxNeed = cLinesBase + nNew + 1;
     int* pIdx = nullptr;
     bool bIdxReused = false;
-    const SIZE_T cbHeapIdx = (g_pIdxSlack == g_tv.pLineStarts) ? HeapSize(GetProcessHeap(), 0, g_tv.pLineStarts) : (SIZE_T)-1;
-    if (g_pIdxSlack == g_tv.pLineStarts && g_cIdxSlack >= cIdxNeed &&
+    const SIZE_T cbHeapIdx = (g_pIdxSlack == g_tv->pLineStarts) ? HeapSize(GetProcessHeap(), 0, g_tv->pLineStarts) : (SIZE_T)-1;
+    if (g_pIdxSlack == g_tv->pLineStarts && g_cIdxSlack >= cIdxNeed &&
         cbHeapIdx != (SIZE_T)-1 && cbHeapIdx >= (SIZE_T)cIdxNeed * sizeof(int))
     {
-        pIdx = g_tv.pLineStarts;            // reuse in place: TailIndexExtend writes past cLinesBase
+        pIdx = g_tv->pLineStarts;            // reuse in place: TailIndexExtend writes past cLinesBase
         bIdxReused = true;
     }
     else
@@ -28604,31 +30381,31 @@ static bool TailAppend(ULONGLONG cbSize)
     }
     if (!bIdxReused)
     {
-        CopyMemory(pIdx, g_tv.pLineStarts, (size_t)cLinesBase * sizeof(int));
+        CopyMemory(pIdx, g_tv->pLineStarts, (size_t)cLinesBase * sizeof(int));
     }
     int cLinesNew = 0;
-    const int iMaxNew = TailIndexExtend(pTmp, cchTmp, k, cchTotal, pIdx, cLinesBase, g_tv.iMaxLineChars, &cLinesNew);
+    const int iMaxNew = TailIndexExtend(pTmp, cchTmp, k, cchTotal, pIdx, cLinesBase, g_tv->iMaxLineChars, &cLinesNew);
 
     // 4) commit: nothing below can fail
     const int iGutterBefore = GutterWidth();
     if (pBigText != nullptr)
     {
-        CopyMemory(pBigText, g_tv.pText, (size_t)k * sizeof(WCHAR));
+        CopyMemory(pBigText, g_tv->pText, (size_t)k * sizeof(WCHAR));
         FreeViewText(g_pViewText);
         g_pViewText = pBigText;
-        g_tv.pText = pBigText;
+        g_tv->pText = pBigText;
     }
-    CopyMemory(g_tv.pText + k, pTmp, (size_t)cchTmp * sizeof(WCHAR));
-    g_tv.pText[cchTotal] = L'\0';
+    CopyMemory(g_tv->pText + k, pTmp, (size_t)cchTmp * sizeof(WCHAR));
+    g_tv->pText[cchTotal] = L'\0';
     if (!bIdxReused)
     {
-        delete[] g_tv.pLineStarts;
-        g_tv.pLineStarts = pIdx;
+        delete[] g_tv->pLineStarts;
+        g_tv->pLineStarts = pIdx;
     }
-    g_tv.cLines = cLinesNew;
-    g_tv.cch = cchTotal;
-    g_tv.iMaxLineChars = iMaxNew;
-    g_tv.iMaxVisCols = iMaxNew;
+    g_tv->cLines = cLinesNew;
+    g_tv->cch = cchTotal;
+    g_tv->iMaxLineChars = iMaxNew;
+    g_tv->iMaxVisCols = iMaxNew;
     g_iLineMemo0Char = -1; g_iLineMemo0Line = -1;      // the memos pointed into the old index
     g_iLineMemo1Char = -1; g_iLineMemo1Line = -1;
     WrapRowsMemoReset();   // 10.39: the wrap-row memo pointed into the old index too
@@ -28641,7 +30418,7 @@ static bool TailAppend(ULONGLONG cbSize)
     g_cbFileTotal = g_qwBase + (ULONGLONG)cbNew;
     delete[] pTmp;
 
-    g_tv.bGutterDirty = true;
+    g_tv->bGutterDirty = true;
     TV_UpdateScrollRanges();
     if (GutterWidth() != iGutterBefore)
     {
@@ -28981,10 +30758,10 @@ void RebindBookmarksToView(void)
 // invalidates the control so the dots appear or vanish at once.
 static void TV_GutterRepaint(void)
 {
-    g_tv.bGutterDirty = true;
-    if (g_tv.hWnd != nullptr)
+    g_tv->bGutterDirty = true;
+    if (g_tv->hWnd != nullptr)
     {
-        InvalidateRect(g_tv.hWnd, nullptr, FALSE);
+        InvalidateRect(g_tv->hWnd, nullptr, FALSE);
     }
 }
 
@@ -29005,16 +30782,16 @@ static INT_PTR CALLBACK BookmarksProc(HWND hDlg, UINT message, WPARAM wParam, LP
             const DWORD ln = g_pBookmarks[i];
             const ULONGLONG off = (g_pBookmarkOffs != nullptr) ? g_pBookmarkOffs[i] : 0;
             WCHAR prev[48] = L"";
-            if (g_tv.pText != nullptr && g_tv.pLineStarts != nullptr && (int)ln < g_tv.cLines)
+            if (g_tv->pText != nullptr && g_tv->pLineStarts != nullptr && (int)ln < g_tv->cLines)
             {
-                const int a = g_tv.pLineStarts[ln];
-                const int b = (ln + 1 < (DWORD)g_tv.cLines) ? g_tv.pLineStarts[ln + 1] : g_tv.cch;
+                const int a = g_tv->pLineStarts[ln];
+                const int b = (ln + 1 < (DWORD)g_tv->cLines) ? g_tv->pLineStarts[ln + 1] : g_tv->cch;
                 int n = b - a;
                 if (n > 40) n = 40;
                 int k = 0;
                 for (int j = 0; j < n && k < 46; j++)
                 {
-                    WCHAR c = g_tv.pText[a + j];
+                    WCHAR c = g_tv->pText[a + j];
                     if (c == L'\r' || c == L'\n') break;
                     if (c == L'\t') c = L' ';
                     prev[k++] = c;
@@ -29640,13 +31417,13 @@ void PositionAtOffset(ULONGLONG qwOff)
                 lrIdx = 0;      // defensive: the line does not exist
             }
             TV_SetSel((int)lrIdx, (int)lrIdx);   // V5
-            if (bTop && !g_tv.bWrap && !g_bFilter)
+            if (bTop && !g_tv->bWrap && !g_bFilter)
             {
                 // 16.02: a position RESTORE puts the saved line on the TOP row — ONE scroll (centre-then-top
                 // issued two back-to-back scrolls with no paint between, and the gutter labels of the first
                 // were blitted from a never-painted state: the numbers lagged the text). iLine is a LINE
                 // number here; lrIdx is a char index. The caret sits at column 0: no horizontal move.
-                TV_ScrollRows(g_tv.hWnd, &g_tv, iLine);
+                TV_ScrollRows(g_tv->hWnd, g_tv, iLine);
             }
             else
             {
@@ -30032,37 +31809,61 @@ unsigned __stdcall SearchThreadProc(void* pParameter)
     // refused mapping) falls back to the chunked ReadFile loop, unchanged.
     // Cancel latency and progress cadence are the same in both loops: one
     // check and one ~10 Hz post per CB_CHUNK slice.
-    HANDLE hMap = CreateFileMappingW(hFile, nullptr, PAGE_READONLY, 0, 0, nullptr);
-    const BYTE* pView = nullptr;
+    // 17.00 >4GB: the byte scan's view is a CB_CHUNK-sized WINDOW now, not
+    // the whole file — a 40 GB file no longer pins 40 GB of address space
+    // (and x86 stops failing the map outright). The loop shape is unchanged:
+    // qwPos advances by CB_CHUNK and the window follows it; the straddle
+    // (cbOverlap) is inside every window; the prefetch reads ahead INSIDE
+    // the mapped span only. A refused window falls to the ReadFile loop for
+    // the REST of the scan (pView = nullptr below, exactly the old path).
+    TVMappedView mvBs = {};
+    const BYTE* pView = nullptr;        // VIRTUAL base (window bytes - qwMapBaseBs): pView[absolute offset]
+    bool bMapped = false;               // 17.01 FIX: the mapped path is live (the const-null pView of 17.00 dead-branch wired everything to ReadFile)
     ULONGLONG cbSearch = 0;
-    if (hMap != nullptr)
+    ULONGLONG qwMapBaseBs = 0;
+    ULONGLONG mvSpanBs = 0;             // the current window's span (bytes)
+    SYSTEM_INFO siBs = {};
+    GetSystemInfo(&siBs);
+    const DWORD dwGranBs = (siBs.dwAllocationGranularity != 0) ? siBs.dwAllocationGranularity : 65536;
     {
         LARGE_INTEGER liSize;
         if (GetFileSizeEx(hFile, &liSize) && liSize.QuadPart > 0)
         {
-            pView = (const BYTE*)MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, 0);
-            if (pView != nullptr)
-            {
-                cbSearch = (ULONGLONG)liSize.QuadPart;
-            }
+            cbSearch = (ULONGLONG)liSize.QuadPart;
         }
     }
+    auto fnWindowBs = [&](ULONGLONG qwPos, ULONGLONG cbNeed) -> const BYTE*
+    {
+        UnmapFileRange(&mvBs);
+        ULONGLONG cbWant = cbNeed;
+        if (qwPos + cbWant > cbSearch) cbWant = (qwPos < cbSearch) ? (cbSearch - qwPos) : 0;
+        if (cbWant == 0 || cbWant > 0xFFFFFFFFULL || !MapFileRange(hFile, qwPos, (DWORD)cbWant, dwGranBs, &mvBs))
+        {
+            return nullptr;
+        }
+        qwMapBaseBs = mvBs.qwStart;
+        mvSpanBs = cbWant + (qwPos - mvBs.qwStart);   // 17.01: the span rides the window itself
+        return (const BYTE*)mvBs.pView + (qwPos - qwMapBaseBs);
+    };
     BYTE* pBuf = nullptr;                          // ReadFile fallback only
     DWORD cbKeep = 0;                              // valid bytes kept at the head of pBuf
     ULONGLONG qwBase = 0;                         // file offset of pBuf[0]
-    if (pView == nullptr)
+    // 17.01: try the window FIRST; only a refused first window buys the buffer
+    if (cbSearch == 0 || fnWindowBs(0, (ULONGLONG)CB_CHUNK + cbOverlap) == nullptr)
     {
         pBuf = new (std::nothrow) BYTE[CB_CHUNK + cbOverlap];
         if (pBuf == nullptr)
         {
-            if (hMap != nullptr)
-            {
-                CloseHandle(hMap);
-            }
+            UnmapFileRange(&mvBs);   // idempotent
             CloseHandle(hFile);
             PostSearchDone(2, uGen);   // 3.07: OOM: NOT "not found"
             return(0);
         }
+    }
+    else
+    {
+        bMapped = true;
+        pView = (const BYTE*)mvBs.pView - qwMapBaseBs;   // the virtual base
     }
     bool bFound = false, bCancel = false;
     bool bScanError = false;               // 5.9.13: the scan raised an exception mid-way
@@ -30087,10 +31888,10 @@ unsigned __stdcall SearchThreadProc(void* pParameter)
     {
         break;
     }
-    if (pView != nullptr)
+    ULONGLONG qwPos = qwFrom;                      // file offset of the slice being scanned
+    if (bMapped)
     {
         const ULONGLONG qwLim = (qwTo < cbSearch) ? qwTo : cbSearch;
-        ULONGLONG qwPos = qwFrom;                      // file offset of the slice being scanned
         while (!bFound && !bCancel)
         {
             if (qwPos >= qwLim)
@@ -30098,12 +31899,19 @@ unsigned __stdcall SearchThreadProc(void* pParameter)
                 break;                            // EOF: the whole view is scanned
             }
             ULONGLONG cbRest = qwLim - qwPos;
-            if (cbRest > (ULONGLONG)CB_CHUNK)
-            {
-                const ULONGLONG cbAhead = cbRest - CB_CHUNK;                              // 6.14: read-ahead of the NEXT window while this one is scanned
-                PrefetchRange(pView + qwPos + CB_CHUNK, (SIZE_T)((cbAhead > (ULONGLONG)CB_CHUNK) ? CB_CHUNK : cbAhead));
-            }
             DWORD cbWindow = (cbRest < (ULONGLONG)(CB_CHUNK + cbOverlap)) ? (DWORD)cbRest : (DWORD)(CB_CHUNK + cbOverlap);
+            // 17.01: the slice must live inside the mapped window — when the
+            // scan advanced past it, the window moves (the virtual base pView
+            // follows, so ScanForPattern's absolute offsets stay valid).
+            if (qwPos < qwMapBaseBs || qwPos + cbWindow > qwMapBaseBs + mvSpanBs)
+            {
+                if (fnWindowBs(qwPos, cbWindow) == nullptr)
+                {
+                    bMapped = false;    // fall to ReadFile for the rest
+                    break;
+                }
+                pView = (const BYTE*)mvBs.pView - qwMapBaseBs;
+            }
             ULONGLONG qwHit = 0;
             if (ScanForPattern(pView + qwPos, cbWindow, qwPos, &qwHit))
             {
@@ -30126,20 +31934,30 @@ unsigned __stdcall SearchThreadProc(void* pParameter)
             bCancel = (InterlockedCompareExchange(&g_bSearchCancel, 0, 0) != 0);  // 8.06: peek
         }
     }
-    else
-    {
-    {
+    if (!bMapped)          // 17.02 FIX: sequential, not else — a mid-scan window
+    {                      // refusal resumes THIS pass at qwPos (ReadFile below);
+                           // 17.01 landed here with pBuf == nullptr (the buffer
+                           // was only bought when the FIRST window was refused)
+                           // and restarted at qwFrom, skipping the refused gap.
+        if (pBuf == nullptr)
+        {
+            pBuf = new (std::nothrow) BYTE[CB_CHUNK + cbOverlap];
+            if (pBuf == nullptr)
+            {
+                bScanError = true;            // OOM: report "could not scan", never "not found"
+                break;
+            }
+        }
         LARGE_INTEGER liFrom;
-        liFrom.QuadPart = (LONGLONG)qwFrom;
+        liFrom.QuadPart = (LONGLONG)qwPos;    // resume where the mapped loop stopped
         if (!SetFilePointerEx(hFile, liFrom, nullptr, FILE_BEGIN))
         {
             break;                        // cannot position: the scan is over (not found)
         }
         cbKeep = 0;
-        qwBase = qwFrom;
-    }
-    while (!bFound && !bCancel)
-    {
+        qwBase = qwPos;
+        while (!bFound && !bCancel)   // inside the if(!bMapped): the ReadFile fallback
+        {
         DWORD cbRead = 0;
         if (!ReadFile(hFile, pBuf + cbKeep, CB_CHUNK, &cbRead, nullptr) || cbRead == 0)
         {
@@ -30198,14 +32016,7 @@ unsigned __stdcall SearchThreadProc(void* pParameter)
         bScanError = true;
     }
     delete[] pBuf;
-    if (pView != nullptr)
-    {
-        UnmapViewOfFile(pView);
-    }
-    if (hMap != nullptr)
-    {
-        CloseHandle(hMap);
-    }
+    UnmapFileRange(&mvBs);    // 17.00: the windowed byte-scan view (idempotent)
     CloseHandle(hFile);
     // 5.2: PostSearchDone retries the post; if it still fails, the ESC
     // handlers reap the finished worker and re-open the gate.
@@ -30499,7 +32310,7 @@ void ToggleLineNums(void)
     g_bLineNums = !g_bLineNums;
     UpdateViewMenu();                       // paints the check mark
     LayoutEdit();                           // the control shifts right of the column
-    g_tv.bGutterDirty = true;               // 5.6: the column appears or disappears
+    g_tv->bGutterDirty = true;               // 5.6: the column appears or disappears
     if (hEdit != nullptr)
     {
         InvalidateRect(hEdit, nullptr, TRUE);   // its WM_PAINT repaints the column
@@ -30525,6 +32336,12 @@ int GutterWidth(void)
     if (g_bListerMode)
     {
         return(0);                              // 9.01: the Lister never has a line-number / offset column
+    }
+    if (g_bSplitView)
+    {
+        return(0);      // 17.11: the column paints the ACTIVE pane's numbers — a per-band
+                        // painter (one band per pane) is the next step; the ruler, the
+                        // panes' own scrollbars and every per-window paint work unchanged
     }
     if (iView == VIEW_HEX)
     {
@@ -30601,7 +32418,7 @@ int GutterWidth(void)
 // from the first visible one. -1 = the point is not on a labelled row of the column.
 static int GutterLineAt(int x, int y)
 {
-    if (hEdit == nullptr || cbFile == 0 || iHexLineH <= 0 || g_tv.pText == nullptr || g_tv.cLines <= 0 || g_bListerMode)
+    if (hEdit == nullptr || cbFile == 0 || iHexLineH <= 0 || g_tv->pText == nullptr || g_tv->cLines <= 0 || g_bListerMode)
     {
         return -1;
     }
@@ -30628,7 +32445,7 @@ static int GutterLineAt(int x, int y)
     {
         return -1;
     }
-    int cLines = g_tv.cLines;
+    int cLines = g_tv->cLines;
     if (bHex)
     {
         const DWORD cbUse = (cbFile > (DWORD)CB_HEX_MAX) ? (DWORD)CB_HEX_MAX : cbFile;
@@ -30637,12 +32454,12 @@ static int GutterLineAt(int x, int y)
     }
     const int iRow = yRel / iHexLineH;
     int iLine = -1;
-    if (!bHex && g_tv.bWrap)
+    if (!bHex && g_tv->bWrap)
     {
-        const int iMaxChars = TV_WrapChars(g_tv.iWrapWidth, rcEdit.right);
+        const int iMaxChars = TV_WrapChars(g_tv->iWrapWidth, rcEdit.right);
         const int cVisRows = (rcEdit.bottom + iHexLineH - 1) / iHexLineH;
         int iRowTop = 0;
-        for (int l = g_tv.iFirstVisible; l < cLines && iRowTop <= iRow; l++)
+        for (int l = g_tv->iFirstVisible; l < cLines && iRowTop <= iRow; l++)
         {
             const int r = TV_WrapRowsOfLine(l, iMaxChars, cVisRows);
             if (iRow < iRowTop + r)
@@ -30655,7 +32472,7 @@ static int GutterLineAt(int x, int y)
     }
     else
     {
-        iLine = g_tv.iFirstVisible + iRow;
+        iLine = g_tv->iFirstVisible + iRow;
     }
     return (iLine >= 0 && iLine < cLines) ? iLine : -1;
 }
@@ -30672,7 +32489,7 @@ static bool GutterClick(int x, int y, bool bShift)
     {
         return false;
     }
-    TV_SetSel(bShift ? g_tv.iSelStart : iPos, iPos);
+    TV_SetSel(bShift ? g_tv->iSelStart : iPos, iPos);
     g_iCaretCol = -1;
     TV_ScrollCaret();
     SetFocus(hEdit);
@@ -30796,11 +32613,11 @@ void PaintGutter(HDC hdcOpt)
     // label sits at the y of its line's FIRST visual row and the cursor jumps
     // the line's full row count (TV_WrapBreak, minimum one row, empty line =
     // one row). No-wrap and hex keep the 1:1 walk (identical output).
-    const bool bWrapGut = (!bHex) && g_tv.bWrap && g_tv.pText != nullptr;
+    const bool bWrapGut = (!bHex) && g_tv->bWrap && g_tv->pText != nullptr;
     int iMaxCharsGut = 0;
     if (bWrapGut)
     {
-        iMaxCharsGut = TV_WrapChars(g_tv.iWrapWidth, rcEdit.right);   // 5.9.10: one helper
+        iMaxCharsGut = TV_WrapChars(g_tv->iWrapWidth, rcEdit.right);   // 5.9.10: one helper
         if (iMaxCharsGut < 1) iMaxCharsGut = 1;
     }
     // 5.8: bookmark dots. g_pBookmarks is page-relative and SORTED and the
@@ -30819,13 +32636,13 @@ void PaintGutter(HDC hdcOpt)
         // state (they used to be created and deleted on EVERY repaint:
         // two GDI object round trips per paint). Like hbrBookmark, they
         // live for the session; the OS reclaims them at exit.
-        if (g_tv.hbrBmDot == nullptr)
+        if (g_tv->hbrBmDot == nullptr)
         {
-            g_tv.hbrBmDot = CreateSolidBrush(RGB(0x1E, 0x66, 0xD6));   // the blue dot
-            g_tv.hpenBmDot = CreatePen(PS_NULL, 0, 0);                 // fill only, no outline
+            g_tv->hbrBmDot = CreateSolidBrush(RGB(0x1E, 0x66, 0xD6));   // the blue dot
+            g_tv->hpenBmDot = CreatePen(PS_NULL, 0, 0);                 // fill only, no outline
         }
-        hbrBm = g_tv.hbrBmDot;
-        hpenBm = g_tv.hpenBmDot;
+        hbrBm = g_tv->hbrBmDot;
+        hpenBm = g_tv->hpenBmDot;
         if (hbrBm != nullptr && hpenBm != nullptr)
         {
             SelectObject(hdc, hbrBm);      // selected once for the whole column
@@ -30866,7 +32683,7 @@ void PaintGutter(HDC hdcOpt)
     // 9.11: the caret row's label gets an accent colour after the batch paint
     // (the column is chrome — muted gray-blue, 5.9.6 — but the row the
     // inspector/status bar is reading should be findable at a glance).
-    const int iCaretLine = TV_LineFromChar(g_tv.iSelEnd);
+    const int iCaretLine = TV_LineFromChar(g_tv->iSelEnd);
     int iCaretTxt = -1;
     for (int iLine = iFirst; iLine < cLines && y < yGutBottom && ctxt < 512; iLine++)
     {
@@ -31003,9 +32820,9 @@ void ToggleWrap(void)
     // (which also retires/restores WS_HSCROLL) plus one invalidate is the
     // whole toggle. The old path re-decoded the whole page.
     TV_SyncState();
-    if (g_tv.hWnd != nullptr)
+    if (g_tv->hWnd != nullptr)
     {
-        InvalidateRect(g_tv.hWnd, nullptr, FALSE);
+        InvalidateRect(g_tv->hWnd, nullptr, FALSE);
     }
 }
 
@@ -32331,7 +34148,7 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
                     WCHAR msg[160];
                     wsprintfW(msg, L"Nested archive (%u entries). Esc returns one level.",
                               (unsigned)ZipCount(g_pZip));
-                    StatusFlash(msg);
+                    StatusFlash(Tr(msg));
                 }
                 delete pJob;
                 return;
@@ -32633,7 +34450,7 @@ static int ListerFindName(const WCHAR* pszName)
 static int ListerPageRows(void)
 {
     RECT rc;
-    if (g_tv.hWnd == nullptr || iHexLineH <= 0 || !GetClientRect(g_tv.hWnd, &rc)) return 20;
+    if (g_tv->hWnd == nullptr || iHexLineH <= 0 || !GetClientRect(g_tv->hWnd, &rc)) return 20;
     const int n = rc.bottom / iHexLineH - 1;
     return (n < 1) ? 1 : n;
 }
@@ -35106,8 +36923,8 @@ static void CsvHdrLayout(int x, int y, int cx)
     if (g_hCsvHdr == nullptr || !IsWindowVisible(g_hCsvHdr))
         return;
     if (g_csvHdrH <= 0) g_csvHdrH = 22;
-    // Horizontal scroll: shift header left with the text (g_tv.iScrollX)
-    const int sx = (g_bCsvMode && g_csvValid) ? g_tv.iScrollX : 0;
+    // Horizontal scroll: shift header left with the text (g_tv->iScrollX)
+    const int sx = (g_bCsvMode && g_csvValid) ? g_tv->iScrollX : 0;
     MoveWindow(g_hCsvHdr, x - sx, y, cx + sx, g_csvHdrH, TRUE);
 }
 
@@ -35214,6 +37031,93 @@ void ToggleRuler(void)
 
 
 /* -------------------------------------------------------------------------------------------- */
+// 17.00: Presentation Mode — one shortcut (F11) that hides EVERY chrome and
+// expands the window over the whole monitor. The chrome is: menu bar (a
+// SetMenu(nullptr), accelerators keep working), status bar (SW_HIDE), ruler,
+// line numbers and the tab strip (the flags the parent painters read).
+// The four borrowed View toggles are saved on entry and restored on exit,
+// so the mode composes cleanly with the user's own configuration. ESC also
+// leaves the mode BEFORE the 5.8 idle-ESC chain sees the key (presenting
+// software and ending on ESC would otherwise close the program mid-talk).
+static void TogglePresentationMode(void)
+{
+    if (hWndMain == nullptr) return;
+    if (!g_present.bOn)
+    {
+        // enter
+        g_present.bOn = true;
+        g_present.bRuler = g_bRuler;
+        g_present.bLineNums = g_bLineNums;
+        g_present.bGreenbar = g_bGreenbar;
+        g_present.bHilite = g_bHiliteLine;
+        g_present.wpPrev.length = sizeof(WINDOWPLACEMENT);
+        GetWindowPlacement(hWndMain, &g_present.wpPrev);   // 17.01: the rcWas copy below was redundant (GetWindowPlacement already fills rcNormalPosition when not zoomed; the equality check on length is a constant-true after the line above it)
+        HMENU hBar = GetMenu(hWndMain);
+        if (hBar != nullptr) SetMenu(hWndMain, nullptr);
+        if (hStatusBar != nullptr) ShowWindow(hStatusBar, SW_HIDE);
+        g_bRuler = false;
+        g_bLineNums = false;
+        g_bGreenbar = false;
+        g_bHiliteLine = false;
+        // borderless over the whole monitor of the window's center
+        HMONITOR hMon = MonitorFromWindow(hWndMain, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi = { sizeof(mi) };
+        RECT rcFull = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+        if (hMon != nullptr && GetMonitorInfoW(hMon, &mi)) rcFull = mi.rcMonitor;
+        WINDOWPLACEMENT wpNow = {};
+        wpNow.length = sizeof(wpNow);
+        wpNow.showCmd = SW_SHOWNA;
+        wpNow.rcNormalPosition = rcFull;
+        SetWindowPlacement(hWndMain, &wpNow);
+        DWORD dwStyle = (DWORD)GetWindowLongPtrW(hWndMain, GWL_STYLE);
+        SetWindowLongPtrW(hWndMain, GWL_STYLE, (dwStyle & ~(WS_CAPTION | WS_THICKFRAME)) | WS_POPUP);
+        SetWindowPos(hWndMain, nullptr, rcFull.left, rcFull.top,
+            rcFull.right - rcFull.left, rcFull.bottom - rcFull.top,
+            SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+        LayoutEdit();
+        InvalidateRect(hWndMain, nullptr, FALSE);
+        StatusFlash(Tr(L"Presentation mode: F11 or ESC to return."));
+    }
+    else
+    {
+        // leave — restore the chrome in the reverse order
+        g_present.bOn = false;
+        DWORD dwStyle = (DWORD)GetWindowLongPtrW(hWndMain, GWL_STYLE);
+        SetWindowLongPtrW(hWndMain, GWL_STYLE, (dwStyle & ~WS_POPUP) | WS_CAPTION | WS_THICKFRAME);
+        if (g_present.wpPrev.length == sizeof(WINDOWPLACEMENT))
+        {
+            g_present.wpPrev.showCmd = (g_present.wpPrev.flags & WPF_RESTORETOMAXIMIZED) ? SW_SHOWMAXIMIZED : SW_SHOWNOACTIVATE;
+            SetWindowPlacement(hWndMain, &g_present.wpPrev);
+        }
+        else
+        {
+            SetWindowPos(hWndMain, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
+        }
+        // if the saved placement was a maximized window, placement already maximized it;
+        // a normal restore re-applies the remembered plain rect
+        g_bRuler = g_present.bRuler;
+        g_bLineNums = g_present.bLineNums;
+        g_bGreenbar = g_present.bGreenbar;
+        g_bHiliteLine = g_present.bHilite;
+        UpdateViewMenu();
+        // the menu bar comes back from the class's own menu (the registered class menu)
+        HMENU hBar = LoadMenuW(hInst, MAKEINTRESOURCEW(IDC_MY4MORE));
+        if (hBar != nullptr) SetMenu(hWndMain, hBar);
+        if (hStatusBar != nullptr) ShowWindow(hStatusBar, SW_SHOW);
+        RECT rcClient = {};                       // 17.01: the screen-width split below was duplicate work — WM_SIZE of the placement restore already re-split at the real width; one direct call covers both
+        GetClientRect(hWndMain, &rcClient);
+        LayoutStatusBar(rcClient.right);
+        LayoutEdit();
+        g_tv->bGutterDirty = true;
+        InvalidateRect(hWndMain, nullptr, FALSE);
+        if (hEdit != nullptr) InvalidateRect(hEdit, nullptr, TRUE);
+        UpdateViewMenu();
+        StatusFlash(Tr(L"Presentation mode off."));
+    }
+}
+
+
+/* -------------------------------------------------------------------------------------------- */
 // 5.9.7: the plumbing the two rulers share (the text column ruler and the
 // hex byte-position header): strip fill, clip, label font, the muted chrome
 // color and the bottom border live here once instead of in twin prologues
@@ -35268,12 +37172,12 @@ void PaintRuler(HDC hdc, RECT rcRuler)
     {
         return;
     }
-    int iScrollXPx = g_tv.iScrollX;   // V5: pixels, the control owns the scroll
+    int iScrollXPx = g_tv->iScrollX;   // V5: pixels, the control owns the scroll
     HGDIOBJ hOld = RulerStripBegin(hdc, rcRuler, hFont);
     // 6.07: with frozen columns the first g_iFreezeCols columns do not scroll: the ruler numbers
     // them where the view draws them and shifts only the rest (it used to scroll all of them, so
     // every label sat on the wrong column while a frozen view was scrolled sideways).
-    const int iFreeze = (!g_tv.bWrap && g_iFreezeCols > 0) ? g_iFreezeCols : 0;
+    const int iFreeze = (!g_tv->bWrap && g_iFreezeCols > 0) ? g_iFreezeCols : 0;
     const int xFreezeEnd = rcRuler.left + iFreeze * iHexCharW;
     const int iFirstCol = iScrollXPx / iHexCharW;
     const int iRulerH = rcRuler.bottom - rcRuler.top;
@@ -35351,10 +37255,10 @@ void PaintHexRuler(HDC hdc, RECT rcRuler, int xOrigin)
         return;
     }
     HGDIOBJ hOld = RulerStripBegin(hdc, rcRuler, (hFontHexBold != nullptr) ? hFontHexBold : hFont);
-    int iScrollX = g_tv.iScrollX;
+    int iScrollX = g_tv->iScrollX;
     // 6.08: frozen columns stay put while the rest scrolls (same rule as PaintRuler): a label of a
     // fixed column is drawn where the view draws it, the scrolled ones hide under the frozen block.
-    const int iFreeze = (!g_tv.bWrap && g_iFreezeCols > 0) ? g_iFreezeCols : 0;
+    const int iFreeze = (!g_tv->bWrap && g_iFreezeCols > 0) ? g_iFreezeCols : 0;
     const int xFreezeEnd = xOrigin + iFreeze * iHexCharW;
     for (int i = 0; i < HexBpl(); i += 4)
     {
@@ -35394,7 +37298,7 @@ void PaintHexRuler(HDC hdc, RECT rcRuler, int xOrigin)
 /* -------------------------------------------------------------------------------------------- */
 // V4: Wrap to Fixed Width — dialog to set a column count for wrapping.
 // V5: the decode no longer inserts virtual CRLFs; the custom control
-// computes the wrap per visible line during paint (g_tv.iWrapWidth).
+// computes the wrap per visible line during paint (g_tv->iWrapWidth).
 void SetWrapWidth(int iCols)
 {
     if (iCols < 0)
@@ -35420,9 +37324,9 @@ void SetWrapWidth(int iCols)
     // 5.4: no recreate — like ToggleWrap, a flag sync (it also retires/
     // restores WS_HSCROLL) plus one invalidate is the whole change.
     TV_SyncState();
-    if (g_tv.hWnd != nullptr)
+    if (g_tv->hWnd != nullptr)
     {
-        InvalidateRect(g_tv.hWnd, nullptr, FALSE);
+        InvalidateRect(g_tv->hWnd, nullptr, FALSE);
     }
 }
 
@@ -35839,6 +37743,16 @@ void LoadSettings(void)
     {
         g_iTheme = 0;                           // Auto: a hand-edited INI degrades, never crashes
     }
+    // 17.00: the language preference ("" = auto: the OS UI language; "en" =
+    // English; "es"/"it"/... = that lang_XX.ini beside the executable)
+    {
+        const WCHAR* pszL = (s_pIniLines != nullptr) ? IniDocPeekKey(L"4More", L"Language") : nullptr;
+        if (pszL != nullptr && pszL[0] != L'\0' && lstrlenW(pszL) <= 8)
+        {
+            lstrcpynW(g_szLangPref, pszL, (int)_countof(g_szLangPref));
+        }
+    }
+    LangInit();                                 // 17.00: load the catalogue (auto/en/catálogo)
     g_bTopMost          = (ProfileLong(L"TopMost", 0) != 0);
     g_bLineNums         = (ProfileLong(L"LineNumbers", 1) != 0);
     g_bRuler            = (ProfileLong(L"Ruler", 1) != 0);
@@ -36055,7 +37969,7 @@ void SaveSettings(void)
         if (bLive)
         {
             pszPath = g_szCurrentFile;
-            iLine = g_tv.iFirstVisible + 1;
+            iLine = g_tv->iFirstVisible + 1;
         }
         else
         {
@@ -36419,7 +38333,7 @@ static void SetNumMark(int i)
     g_qwNumMark[i] = off;
     WCHAR msg[64];
     wsprintfW(msg, L"Mark %d set (offset %I64u).", i, off);
-    StatusFlash(msg);
+    StatusFlash(Tr(msg));
 }
 
 static void GotoNumMark(int i)
@@ -36429,7 +38343,7 @@ static void GotoNumMark(int i)
     {
         WCHAR msg[40];
         wsprintfW(msg, L"Mark %d is empty.", i);
-        StatusFlash(msg);
+        StatusFlash(Tr(msg));
         MessageBeep(MB_ICONASTERISK);
         return;
     }
@@ -36478,7 +38392,7 @@ static void ListerCopyListing(bool bTaggedOnly)
     {
         WCHAR msg[64];
         wsprintfW(msg, L"Copied %d listing rows.", n);
-        StatusFlash(msg);
+        StatusFlash(Tr(msg));
     }
 }
 

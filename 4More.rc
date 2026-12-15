@@ -368,8 +368,8 @@
 // the About box shows: name, purpose, version. Synced with APP_VERSION
 // (4More.cpp) and the manifest at each release.
 1 VERSIONINFO
- FILEVERSION 16,5,0,0
- PRODUCTVERSION 16,5,0,0
+ FILEVERSION 17,0,13,0
+ PRODUCTVERSION 17,0,13,0
  FILEFLAGSMASK  0x3fL
  FILEFLAGS      0x0L
  FILEOS         0x40004L
@@ -380,11 +380,11 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription",  "4More - read-only file viewer: pages, encodings, hex."
-            VALUE "FileVersion", "16.05"
+            VALUE "FileVersion", "17.13"
             VALUE "InternalName",     "4More"
             VALUE "OriginalFilename", "4More.exe"
             VALUE "ProductName",      "4More"
-            VALUE "ProductVersion", "16.05"
+            VALUE "ProductVersion", "17.13"
         END
     END
     BLOCK "VarFileInfo"
@@ -507,12 +507,18 @@ BEGIN
             MENUITEM "&Hexadecimal",                        ID_VIEW_HEX
             MENUITEM "&Image",                              ID_VIEW_IMAGE
             MENUITEM "&CSV / TSV Table",                     ID_VIEW_CSV
+            POPUP "&Structured"
+            BEGIN
+                MENUITEM "&JSON Tree",                       ID_VIEW_JSONTREE
+                MENUITEM "&XML Tree",                        ID_VIEW_XMLTREE
+            END
         END
         POPUP "CS&V Columns"
         BEGIN
             MENUITEM "&Sort by Column\tF6",                  ID_CSV_SORT
             MENUITEM "&Filter by Column...\tF7",             ID_CSV_FILTER
             MENUITEM "&Clear Sort and Filter\tF8",           ID_CSV_CLEAR
+            MENUITEM "&Number Format...\tF9",                ID_CSV_NUMFMT
             MENUITEM SEPARATOR
             MENUITEM "First Row is &Header",                 ID_CSV_HEADER
         END
@@ -546,6 +552,7 @@ BEGIN
             MENUITEM "Group by 8",                      ID_HEX_GRP8
         END
         MENUITEM "S&plit View",                         ID_VIEW_SPLIT
+        MENUITEM "&Presentation Mode\tF11",            ID_VIEW_PRESENT
         MENUITEM SEPARATOR
         POPUP "S&yntax Highlight"
         BEGIN
@@ -557,16 +564,20 @@ BEGIN
             MENUITEM "C#",                              ID_SYN_CSHARP
             MENUITEM "&Go",                             ID_SYN_GO
             MENUITEM "HTM&L / XML / XAML",                     ID_SYN_HTML
+            MENUITEM "&INI / Properties",                     ID_SYN_INI
             MENUITEM "&Java",                           ID_SYN_JAVA
             MENUITEM "Java&Script",                     ID_SYN_JS
             MENUITEM "JSO&N",                           ID_SYN_JSON
             MENUITEM "&Kotlin",                         ID_SYN_KOTLIN
             MENUITEM "&Log",                            ID_SYN_LOG
+            MENUITEM "&Markdown",                       ID_SYN_MARKDOWN
             MENUITEM "&Pascal",                         ID_SYN_PASCAL
             MENUITEM "P&HP",                            ID_SYN_PHP
+            MENUITEM "P&owerShell",                     ID_SYN_POWERSHELL
             MENUITEM "P&ython",                         ID_SYN_PYTHON
             MENUITEM "Ru&by",                           ID_SYN_RUBY
             MENUITEM "&Rust",                           ID_SYN_RUST
+            MENUITEM "S&hell / Bash",                   ID_SYN_SHELL
             MENUITEM "S&QL",                            ID_SYN_SQL
             MENUITEM "S&wift",                          ID_SYN_SWIFT
         END
@@ -645,12 +656,14 @@ BEGIN
     VK_F2,          ID_EDIT_BOOKMARK,       VIRTKEY, NOINVERT
     VK_F2,          ID_EDIT_NEXTBOOKMARK,   VIRTKEY, SHIFT, NOINVERT
     VK_F2,          ID_EDIT_PREVBOOKMARK,   VIRTKEY, CONTROL, NOINVERT
+    VK_F11,         ID_VIEW_PRESENT,        VIRTKEY, NOINVERT
     VK_F3,          ID_FINDNEXT,             VIRTKEY, NOINVERT
     VK_F3,          ID_FIND_PREV,            VIRTKEY, SHIFT, NOINVERT
     "R",            ID_VIEW_REFRESH,        VIRTKEY, CONTROL, NOINVERT
     VK_F6,          ID_CSV_SORT,            VIRTKEY, NOINVERT
     VK_F7,          ID_CSV_FILTER,          VIRTKEY, NOINVERT
     VK_F8,          ID_CSV_CLEAR,           VIRTKEY, NOINVERT
+    VK_F9,          ID_CSV_NUMFMT,          VIRTKEY, NOINVERT
     VK_F4,          ID_COMPARE_NEXT,        VIRTKEY, NOINVERT
     VK_F4,          ID_COMPARE_PREV,        VIRTKEY, SHIFT, NOINVERT
     // 3.03: VK_NEXT / VK_PRIOR (con o sin CONTROL) ya NO están aquí: un
@@ -720,6 +733,30 @@ BEGIN
     DEFPUSHBUTTON   "&Go", IDOK, 152, 70, 50, 14
     PUSHBUTTON      "Cancel", IDCANCEL, 206, 70, 50, 14
 END
+
+
+/////////////////////////////////////////////////////////////////////////////
+// 17.00: Find — plantilla propia (antes el diálogo del sistema FindTextW, que
+// no puede enseñar el historial). Modeless como aquel: búsqueda incremental,
+// Enter = Find Next, Shift+Enter = Previous, ESC cierra. El combobox baja
+// los 16 patrones de [FindHistory] del INI.
+
+IDD_FIND DIALOGEX 0, 0, 300, 118
+STYLE WS_CAPTION | WS_SYSMENU | WS_POPUP | DS_CENTER
+CAPTION "Find"
+FONT 8, "MS Shell Dlg 2", 400, 0, 0x1
+BEGIN
+    LTEXT           "&Find what:", IDC_STATIC, 10, 12, 52, 8
+    COMBOBOX        IDC_FIND_COMBO, 66, 10, 224, 120, CBS_DROPDOWN | WS_TABSTOP | CBS_AUTOHSCROLL
+    CONTROL         "Match &case", IDC_FIND_CASE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 10, 34, 70, 10
+    CONTROL         "&Whole word", IDC_FIND_WORD, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 86, 34, 70, 10
+    CONTROL         "&Regular expression", IDC_FIND_REGEX, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 10, 48, 120, 10
+    LTEXT           "Incremental: the page follows the pattern as you type. Enter = next, Shift+Enter = previous.", IDC_STATIC, 10, 64, 280, 16
+    LTEXT           "The dropdown keeps the last 16 patterns (FindHistory).", IDC_STATIC, 10, 80, 280, 12
+    DEFPUSHBUTTON   "Find &Next", IDOK, 148, 96, 66, 14
+    PUSHBUTTON      "C&lose", IDCANCEL, 220, 96, 50, 14
+END
+
 
 
 /////////////////////////////////////////////////////////////////////////////
@@ -879,6 +916,8 @@ BEGIN
     AUTOCHECKBOX    "Find: &regular expressions (default)", ID_FIND_REGEX, 10, 146, 200, 10
     LTEXT           "The&me:", IDC_STATIC, 214, 46, 32, 8
     COMBOBOX        ID_PREF_THEME, 214, 56, 62, 100, CBS_DROPDOWNLIST | WS_TABSTOP
+    LTEXT           "&Language:", IDC_STATIC, 214, 72, 40, 8
+    COMBOBOX        ID_PREF_LANG, 214, 82, 62, 100, CBS_DROPDOWNLIST | WS_TABSTOP
 END
 
 IDD_PREFPAGE_CSV DIALOGEX 0, 0, 280, 154

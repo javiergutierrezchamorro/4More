@@ -1,52 +1,48 @@
-// 4MoreUpdate.cpp — check for new version / self-update (Build 16.05)
+// 4MoreUpdate.cpp — check for new version / self-update (Build 17.13)
 // ---------------------------------------------------------------------------------------
-// USER'S CONTRACT (unchanged from 15.11; this is the audited rewrite):
-//   A — CHECK: compare the ZIP's central directory against the running EXE.
-//   B2 — DOWNLOAD: the repo's 4More.zip; the EXE is extracted with 4More's
-//        own engine and validated before it can ever run.
+// USER'S CONTRACT (17.13 revision — the check now compares VERSIONS, not hashes):
+//   A — CHECK: download the repo's 4More.zip, extract this architecture's EXE
+//        member with 4More's own engine, and compare the Windows VERSIONINFO
+//        resource (VS_FIXEDFILEINFO) embedded in it against the running EXE's.
+//        "Newer" (not merely "different") triggers the offer, and the answer
+//        states the remote version number: "A new version is available: 17.13".
+//        The comparison is exact — the full 64-bit FILEVERSION quad.
+//   B2 — DOWNLOAD: the same ZIP; the member is staged only when its embedded
+//        version is strictly newer than the running one (a stale repo ZIP can
+//        never roll a newer build back).
 //   C1+C2 — manual menu item + opt-in automatic check (OFF by default), 7-day
-//        throttle. The auto check never downloads and never prompts.
+//        throttle. The auto check still never prompts; it DOES download the
+//        ZIP now (the version lives inside the compressed member — the CD
+//        probe of 16.05 cannot see it), bounded by the 16 MB cap and the
+//        throttle: at most one ~1.6 MB fetch per week.
 //   D1 — STAGING: .new is applied on the next start; nothing is replaced
 //        while running.
 //
-// THIS REWRITE (15.12) — "óptimo, poca información, no frena el arranque, sin
-// errores", each point traceable in the code:
+// VERSION RESOURCES WITHOUT version.dll:
+//   - Both versions come from the PE on disk (file layout, not the loaded
+//     image): DOS header → PE\0\0 → section table → DataDirectory[2] (.rsrc)
+//     → 3-level resource walk to the RT_VERSION leaf → VS_VERSIONINFO →
+//     VS_FIXEDFILEINFO (signature 0xFEEF04BD). Every read is bounds-checked
+//     against the buffer; anything unexpected answers "could not read".
+//   - This is layout-stable across UPX packing (the resource section survives
+//     with its normal section header) and across all three targets (PE32 and
+//     PE32+ differ only in the DataDirectory offset, which the magic picks).
+//   - No version.dll import, no temp file for the remote member: ZipExtract
+//     hands the member over as memory and the parser runs on it directly.
 //
-//   [TRANSMITS LESS]
-//   - The probe asks for the last 4 KB, not 64 KB: 16x less on the wire. The
-//     CD of this repo's ZIP is ~100 bytes; 4 KB fits it with 40x headroom.
-//   - If the probe misses (206 with a CD larger than the window — a foreign
-//     repack), ONE exact second request is issued for cdSize+22+4096 bytes —
-//     still the size of the CD, not a fixed 64 KB.
-//   - raw.githubusercontent.com may refuse Range (HTTP 501): the probe then
-//     falls back to one plain GET capped at 4 MB (this repo's ZIP is ~1 MB),
-//     whose body already holds the CD. A server that ignores Range (200) is
-//     parsed the same way. A 200 on a large ZIP is capped at 4 MB and the
-//     check honestly answers "could not read" rather than downloading more.
-//   - The User-Agent is the constant "4More": no version, no architecture,
-//     no Windows release — less fingerprinting than a browser's empty tab.
-//     TLS 1.2+ via the default settings; certificate validation is never
-//     touched (no SetOption to weaken anything).
-//
-//   [NEVER SLOWS THE STARTUP]
-//   - The auto check is one PostMessage past the first paint (4More.cpp's
-//     WinMain): the window is interactive before the first byte moves.
-//   - Even at 15 s of network silence the UI stays responsive: all WinHTTP
-//     lives on the worker thread; the UI thread only ever reads the
-//     one-line result of a posted message.
-//   - winhttp.dll is delayloaded: a start without a check (the default)
-//     pays nothing; the first check pays a one-time DLL load.
-//   - The local CRC32 of the running EXE is computed on the worker (a ~2 MB
-//     read on x64); the UI thread never touches the file.
+// STRINGS: the worker publishes the ENGLISH skeleton (the Tr() key) plus, for
+// the version-bearing sentences, the version text in g_szUpdVer. The UI thread
+// translates and formats at display time (WM_APP_UPDATEDONE in 4More.cpp) —
+// Tr() stays on the UI thread, safe against the live language switch, and the
+// catalogue keys carry the %s placeholder.
 //
 //   [ERROR MODEL — every failure degrades, nothing is ever half-applied]
 //   - Any transport error, 404/5xx, truncation or parse failure answers
 //     "could not tell" and keeps the current version. A failed network
-//     never burns a day of the 7-day throttle.
+//     never burns a day of the 7-day throttle (only a real HTTP answer does).
 //   - The staged file is written to .tmp, flushed (FlushFileBuffers), PE
-//     validated, and only then renamed to .new: a crash mid-download can
-//     leave at worst a .tmp — never a half .new that the next start would
-//     trust. The swap re-validates the PE from disk before renaming.
+//     validated, version-verified newer, and only then renamed to .new: a
+//     crash mid-download can leave at worst a .tmp — never a half .new.
 //   - Ownership with ZipOpenMem(own=1) on every path is miniz's — never
 //     freed here (ZipOpenZipMem/ZipOpenMem free on failure, ZipClose on
 //     success; 4MoreZip.cpp).
@@ -57,7 +53,6 @@
 #include "4MoreZip.h"
 #include "4MoreUpdate.h"
 
-#include <string.h>                             // memcmp (CD walk)
 #include <wchar.h>                              // wcsrchr (path split)
 #include <winhttp.h>
 
@@ -67,14 +62,10 @@
 // delayloaded via DelayLoadDLLs + delayimp.lib there, so a start without a
 // check (the default) never maps it and the first check pays a one-time load.
 
-// mz_crc32 is already linked (4MoreZip). Declared here so this translation
-// unit does not pull the whole miniz surface.
-extern "C" unsigned long mz_crc32(unsigned long crc, const unsigned char* ptr, size_t buf_len);
-
 // ============================================================================================
 // State. Read by the worker at start (paths); written by the worker only for
-// g_szUpdResult (published by the PostMessage that pairs with the UI's read).
-// bRunning/bSwapped are UI-thread-only.
+// g_szUpdResult / g_szUpdVer (published by the PostMessage that pairs with the
+// UI's read). bRunning/bSwapped are UI-thread-only.
 // ============================================================================================
 struct UpdState
 {
@@ -91,17 +82,17 @@ struct UpdState
 static UpdState s_upd;
 
 bool g_bAutoUpdate = false;                 // Preferences > Behavior; INI UpdateCheck
-WCHAR g_szUpdResult[512] = L"";             // the worker's one-line answer
+WCHAR g_szUpdResult[512] = L"";             // the worker's one-line answer (Tr() key)
+WCHAR g_szUpdVer[32] = L"";                 // the remote version text for the %s skeletons
 
 static const WCHAR kUpdHost[] = L"raw.githubusercontent.com";
 static const WCHAR kUpdZipPath[] = L"/javiergutierrezchamorro/4More/main/4More.zip";
 static const WCHAR kUpdUA[] = L"4More";     // constant on purpose — see the header comment
 
-// Probe window: 4 KB. The CD of this repo's ZIP is ~100 bytes; 4 KB is 40x
-// headroom. If a foreign repack's CD does not fit, ONE exact refetch of
-// cdSize+22+4096 follows (never a fixed 64 KB). A Range-ignoring 200 is
-// accepted up to this cap before the check gives up on that path:
-static const DWORD kUpdFullBodyCap = 4u * 1024u * 1024u;
+// The check fetches the whole ZIP (the version lives inside the compressed
+// member): ~1.6 MB packed for this repo, 16 MB = 10x headroom. The download
+// path keeps its own larger cap.
+static const DWORD kUpdCheckCap = 16u * 1024u * 1024u;
 static const DWORD kUpdDownloadCap = 128u * 1024u * 1024u;   // whole-ZIP download cap
 static const int   kUpdTimeoutMs = 15000;                    // resolve/connect/send/receive: 15 s each
 
@@ -165,8 +156,8 @@ static bool UpdInitPaths(void)
 
 // ============================================================================================
 // WinHTTP plumbing. One session per worker (RAII); requests are opened from
-// it. Status is returned; 200 and 206 are the accepted codes, anything else
-// reads as "no answer" so no error body is ever parsed or stored.
+// it. Status is returned; 200 is the accepted code, anything else reads as
+// "no answer" so no error body is ever parsed or stored.
 // ============================================================================================
 struct UpdSession
 {
@@ -174,8 +165,7 @@ struct UpdSession
     ~UpdSession() { if (h != nullptr) WinHttpCloseHandle(h); }
 };
 
-static DWORD UpdFetch(HINTERNET hSess, const WCHAR* pszRange, DWORD dwMaxBytes,
-                      BYTE** ppBody, DWORD* pcbBody)
+static DWORD UpdFetch(HINTERNET hSess, DWORD dwMaxBytes, BYTE** ppBody, DWORD* pcbBody)
 {
     *ppBody = nullptr;
     *pcbBody = 0;
@@ -189,9 +179,6 @@ static DWORD UpdFetch(HINTERNET hSess, const WCHAR* pszRange, DWORD dwMaxBytes,
                                   WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
                                   WINHTTP_FLAG_SECURE);
     if (hRequest == nullptr) goto fail;
-    if (pszRange != nullptr &&
-        !WinHttpAddRequestHeaders(hRequest, pszRange, -1, WINHTTP_ADDREQ_FLAG_ADD))
-        goto fail;
     if (!WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
                             WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(hRequest, nullptr))
@@ -201,14 +188,14 @@ static DWORD UpdFetch(HINTERNET hSess, const WCHAR* pszRange, DWORD dwMaxBytes,
         DWORD dwLen = sizeof(dwStatus);
         if (!WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                                  nullptr, &dwStatus, &dwLen, nullptr) ||
-            (dwStatus != 200 && dwStatus != 206))
+            dwStatus != 200)
             goto fail;                          // 404 / 5xx: one number, no body read
     }
 
     {
         // Entity into one growing buffer, capped at dwMaxBytes.
         DWORD dwTotal = 0;
-        DWORD dwCap = 64 * 1024;               // the probe is 4 KB; the download is MBs
+        DWORD dwCap = 64 * 1024;
         if (dwCap > dwMaxBytes) dwCap = dwMaxBytes;
         BYTE* p = (BYTE*)malloc(dwCap);
         if (p == nullptr) goto fail;
@@ -247,102 +234,179 @@ fail:
 }
 
 // ============================================================================================
-// Local stats: CRC32 + size of the running binary (worker thread; 256 KB chunks,
-// shared read so an AV scan does not block it).
+// VERSIONINFO from the PE on disk (file layout, not the loaded image — works
+// on the UPX-packed binary and on a member still inside a buffer). All reads
+// are bounds-checked; the VS_FIXEDFILEINFO signature (0xFEEF04BD) gates the
+// result, so a wrong walk can never invent a version.
+//   *pqVer        the raw 64-bit FILEVERSION — the exact comparison value.
+//   pszText       the ProductVersion STRING ("17.12") — the human identity.
+//                 The project encodes the minor in the THIRD quad
+//                 (16,0,5,0 is "16.05"), so the bare dwords would render
+//                 "16.0"; the string is what Explorer shows and what the
+//                 update message must say. Falls back to the quad's two
+//                 high words when the string is absent.
 // ============================================================================================
-static bool UpdLocalStats(DWORD* pCrc, DWORD* pSize)
+static WORD UpdRd16(const BYTE* p) { return (WORD)(p[0] | (p[1] << 8)); }
+static DWORD UpdRd32(const BYTE* p) { return p[0] | (p[1] << 8) | (DWORD)p[2] << 16 | (DWORD)p[3] << 24; }
+
+// Defined after UpdVerFromMem (it is the string fallback the walk may need).
+static void UpdVerText(ULONGLONG qVer, WCHAR* psz, int cch);
+
+// RVA -> file offset through the section table (raw bytes only: the span test
+// uses SizeOfRawData, so an offset is returned only for bytes that exist in
+// the file). -1 = unmapped.
+static long UpdRvaToOff(const BYTE* pSec, WORD nSec, DWORD rva)
 {
-    *pCrc = 0;
-    *pSize = 0;
+    for (WORD i = 0; i < nSec; i++)
+    {
+        const BYTE* s = pSec + (size_t)i * 40;
+        const DWORD va = UpdRd32(s + 12);
+        const DWORD rsz = UpdRd32(s + 16);
+        if (rva >= va && rva - va < rsz && rsz > 0)
+            return (long)(rva - va + UpdRd32(s + 20));
+    }
+    return -1;
+}
+
+static bool UpdVerFromMem(const BYTE* p, size_t cb, ULONGLONG* pqVer, WCHAR* pszText, int cchText)
+{
+    *pqVer = 0;
+    if (pszText != nullptr && cchText > 0) pszText[0] = L'\0';
+    if (p == nullptr || cb < 0x40) return false;
+    if (p[0] != 0x4D || p[1] != 0x5A) return false;            // MZ
+    const DWORD lfanew = UpdRd32(p + 0x3C);
+    if (lfanew < 0x40 || (size_t)lfanew + 24 > cb) return false;
+    const BYTE* pe = p + lfanew;
+    if (pe[0] != 0x50 || pe[1] != 0x45 || pe[2] != 0x00 || pe[3] != 0x00) return false;
+    const WORD nSec = UpdRd16(pe + 6);
+    const WORD sizeOpt = UpdRd16(pe + 20);
+    if (nSec == 0 || sizeOpt < 70 || (size_t)(pe - p) + 24 + (size_t)sizeOpt + (size_t)nSec * 40 > cb)
+        return false;
+    const WORD magic = UpdRd16(pe + 24);
+    const size_t offDD = (magic == 0x20B) ? 112 : 96;          // DataDirectory: PE32+ vs PE32
+    const BYTE* dd = pe + 24 + offDD + 2 * 8;                  // [2] = .rsrc
+    if ((size_t)(dd - p) + 8 > cb) return false;
+    const DWORD rvaRsrc = UpdRd32(dd);
+    if (rvaRsrc == 0) return false;
+    const BYTE* sec = pe + 24 + sizeOpt;
+
+    // Walk the resource tree: type RT_VERSION (16) → first id → first language.
+    DWORD rva = rvaRsrc;
+    for (int lvl = 0; lvl < 3; lvl++)
+    {
+        const long o = UpdRvaToOff(sec, nSec, rva);
+        if (o < 0 || (size_t)o + 16 > cb) return false;
+        const WORD nNamed = UpdRd16(p + o + 12);
+        const WORD nId = UpdRd16(p + o + 14);
+        if (nNamed != 0) return false;                         // strict: ids only
+        long oPick = -1;
+        for (WORD i = 0; i < nId; i++)
+        {
+            const long oEnt = o + 16 + (long)i * 8;
+            if ((size_t)oEnt + 8 > cb) return false;
+            if (lvl == 0 && UpdRd32(p + oEnt) != 16) continue; // RT_VERSION
+            oPick = oEnt;
+            break;
+        }
+        if (oPick < 0) return false;
+        const DWORD offEnt = UpdRd32(p + oPick + 4);
+        if (lvl < 2)
+        {
+            if (!(offEnt & 0x80000000u)) return false;         // must be a subdirectory
+            rva = rvaRsrc + (offEnt & 0x7FFFFFFFu);
+        }
+        else
+        {
+            if (offEnt & 0x80000000u) return false;            // must be a leaf
+            rva = rvaRsrc + offEnt;            // leaf: offset from the .rsrc base too
+        }
+    }
+
+    // Leaf: IMAGE_RESOURCE_DATA_ENTRY — OffsetToData + Size.
+    const long oLeaf = UpdRvaToOff(sec, nSec, rva);
+    if (oLeaf < 0 || (size_t)oLeaf + 8 > cb) return false;
+    const DWORD rvaData = UpdRd32(p + oLeaf);
+    const DWORD cbData = UpdRd32(p + oLeaf + 4);
+    const long oData = UpdRvaToOff(sec, nSec, rvaData);
+    if (oData < 0 || cbData < 40 || (size_t)oData + cbData > cb) return false;
+
+    // VS_VERSIONINFO: wLength, wValueLength, wType, L"VS_VERSION_INFO" (15
+    // chars + NUL), then the value aligned to 4 — offset 40. Tolerate a
+    // non-canonical pad by scanning a bounded window for the signature.
+    const BYTE* v = p + oData;
+    const WORD wLen = UpdRd16(v);
+    const WORD wValLen = UpdRd16(v + 2);
+    if (wValLen < 52 || wLen < wValLen || (DWORD)wLen > cbData) return false;
+    long oSig = -1;
+    for (long o = 38; o + 4 <= wLen && o <= 56; o += 2)   // every 2-byte pad: 40 is canonical
+    {
+        if (UpdRd32(v + o) == 0xFEEF04BDu) { oSig = o; break; }
+    }
+    if (oSig < 0) return false;
+    // VS_FIXEDFILEINFO: signature, struct version, then dwFileVersionMS/LS.
+    *pqVer = ((ULONGLONG)UpdRd32(v + oSig + 8) << 32) | UpdRd32(v + oSig + 12);
+
+    // The ProductVersion string lives in the StringFileInfo that follows the
+    // fixed value. Bounded scan of the blob: the key, its NUL + pad, then the
+    // value up to its NUL.
+    if (pszText != nullptr && cchText > 0)
+    {
+        const WCHAR* const pszBlob = (const WCHAR*)v;
+        const int cchBlob = (int)(wLen / 2);
+        int i = 0;
+        while (i + 14 < cchBlob &&
+               (pszBlob[i] != L'P' || wcsncmp(pszBlob + i, L"ProductVersion", 14) != 0))
+            i++;
+        if (i + 14 < cchBlob)
+        {
+            int j = i + 14;
+            while (j < cchBlob && pszBlob[j] == L'\0') j++;       // key NUL + 32-bit pad
+            int k = 0;
+            while (j + k < cchBlob && k < cchText - 1 && pszBlob[j + k] != L'\0') k++;
+            if (k > 0)
+                lstrcpynW(pszText, pszBlob + j, k + 1);
+        }
+        if (pszText[0] == L'\0')                                  // no string: quad fallback
+            UpdVerText(*pqVer, pszText, cchText);
+    }
+    return true;
+}
+
+// Quad fallback for the display text when the ProductVersion string is
+// missing: the identity's two high words (FILEVERSION 17,0,12,0 → "17.12").
+static void UpdVerText(ULONGLONG qVer, WCHAR* psz, int cch)
+{
+    wnsprintfW(psz, cch, L"%u.%u",
+               (unsigned)HIWORD((DWORD)(qVer >> 32)),
+               (unsigned)HIWORD((DWORD)qVer));
+}
+
+// The running EXE's version: one whole-file read on the worker (the packed
+// binary is ~1.3 MB) and the in-memory parse. 256 MB ceiling: a broken
+// GetModuleFileName result is refused, never slurped.
+static bool UpdLocalVer(ULONGLONG* pqVer)
+{
+    *pqVer = 0;
     if (s_upd.szExe[0] == L'\0') return false;
     HANDLE h = CreateFileW(s_upd.szExe, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
-    BYTE buf[256 * 1024];
-    unsigned long crc = 0;
-    DWORD cbTotal = 0;
-    for (;;)
+    LARGE_INTEGER li = {};
+    bool bOk = false;
+    if (GetFileSizeEx(h, &li) && li.QuadPart > 0 && li.QuadPart <= 256 * 1024 * 1024)
     {
-        DWORD cb = 0;
-        if (!ReadFile(h, buf, sizeof(buf), &cb, nullptr) || cb == 0) break;
-        crc = mz_crc32(crc, buf, cb);
-        cbTotal += cb;
-        if (cb < sizeof(buf)) break;
+        const size_t cb = (size_t)li.QuadPart;
+        BYTE* p = (BYTE*)malloc(cb);
+        if (p != nullptr)
+        {
+            DWORD cbRead = 0;
+            if (ReadFile(h, p, (DWORD)cb, &cbRead, nullptr) && cbRead == cb)
+                bOk = UpdVerFromMem(p, cb, pqVer, nullptr, 0);   // the quad only: no text needed
+            free(p);
+        }
     }
     CloseHandle(h);
-    *pCrc = (DWORD)crc;
-    *pSize = cbTotal;
-    return cbTotal != 0;
-}
-
-// ============================================================================================
-// Central-directory walk. The buffer may be a suffix (206) or the whole file
-// (200) — everything is positioned from the EOCD found at the END.
-// ============================================================================================
-
-// Find the EOCD scanning backwards (ZIP comment <= 65535 bytes). Returns the
-// CD's position inside THIS buffer, or nullptr. *pCdSize is filled either way
-// (the caller needs it to size the exact refetch).
-static const BYTE* UpdFindCentral(const BYTE* p, DWORD cb, DWORD* pCdSize, WORD* pCdCount)
-{
-    *pCdSize = 0;
-    *pCdCount = 0;
-    if (cb < 22) return nullptr;
-    DWORD k = cb - 22;
-    const DWORD kMin = (cb > 22 + 65535) ? (cb - 22 - 65535) : 0;
-    for (;; k--)
-    {
-        if (p[k] == 0x50 && p[k + 1] == 0x4B && p[k + 2] == 0x05 && p[k + 3] == 0x06)
-        {
-            // APPNOTE EOCD: total entries @+10 (2), cd size @+12 (4), cd
-            // offset @+16 (4), comment len @+20 (2). The CD's POSITION is
-            // derived from the end (it ends where the EOCD begins), which
-            // holds for both a suffix and the whole file.
-            const DWORD cdSize = p[k + 12] | (p[k + 13] << 8) | (DWORD)p[k + 14] << 16 | (DWORD)p[k + 15] << 24;
-            *pCdCount = (WORD)(p[k + 10] | (p[k + 11] << 8));
-            *pCdSize = cdSize;
-            if (cdSize != 0 && cdSize <= k)
-                return p + (k - cdSize);        // fully inside this buffer
-            return nullptr;                    // CD larger than what we fetched
-        }
-        if (k == kMin) break;                  // no EOCD anywhere plausible
-        if (k == 0) break;
-    }
-    return nullptr;
-}
-
-// CD entry: this member's CRC32 + uncompressed size. True = found.
-static bool UpdCdMemberStats(const BYTE* pCd, DWORD cdSize, WORD cdCount,
-                             const WCHAR* pszName, DWORD* pCrc, DWORD* pSize)
-{
-    char ansi[40];
-    int n = WideCharToMultiByte(CP_UTF8, 0, pszName, -1, ansi, sizeof(ansi), nullptr, nullptr);
-    if (n <= 1) return false;
-    n--;                                       // drop the NUL
-    DWORD off = 0;
-    WORD wSeen = 0;
-    while (off + 46 <= cdSize && wSeen < cdCount)
-    {
-        const BYTE* e = pCd + off;
-        if (e[0] != 0x50 || e[1] != 0x4B || e[2] != 0x01 || e[3] != 0x02) break;   // not a CD entry
-        const WORD nameLen = e[28] | (e[29] << 8);
-        if (nameLen < sizeof(ansi) && off + 46 + nameLen <= cdSize)
-        {
-            if ((DWORD)n == nameLen && memcmp(e + 46, ansi, (size_t)nameLen) == 0)
-            {
-                *pCrc = e[16] | (e[17] << 8) | (DWORD)e[18] << 16 | (DWORD)e[19] << 24;
-                *pSize = e[24] | (e[25] << 8) | (DWORD)e[26] << 16 | (DWORD)e[27] << 24;
-                return true;
-            }
-        }
-        // extra + comment + disk#: all three counted in the skip.
-        off += 46 + nameLen
-                   + (DWORD)(e[30] | (e[31] << 8))
-                   + (DWORD)(e[32] | (e[33] << 8))
-                   + (DWORD)(e[34] | (e[35] << 8));
-        wSeen++;
-    }
-    return false;
+    return bOk;
 }
 
 // ============================================================================================
@@ -366,7 +430,7 @@ static bool UpdPeMachineOk(LPCWSTR pszPath)
         if (SetFilePointerEx(h, li, nullptr, FILE_BEGIN) &&
             ReadFile(h, off, 4, &cb, nullptr) && cb == 4)
         {
-            const DWORD e_lfanew = off[0] | (off[1] << 8) | (DWORD)off[2] << 16 | (DWORD)off[3] << 24;
+            const DWORD e_lfanew = UpdRd32(off);
             if (e_lfanew >= 0x40 && e_lfanew < 0x1000)
             {
                 li.QuadPart = e_lfanew;
@@ -376,7 +440,7 @@ static bool UpdPeMachineOk(LPCWSTR pszPath)
                     if (ReadFile(h, pe, 6, &cb, nullptr) && cb == 6 &&
                         pe[0] == 0x50 && pe[1] == 0x45 && pe[2] == 0x00 && pe[3] == 0x00)
                     {
-                        bOk = ((WORD)(pe[4] | (pe[5] << 8)) == UpdWantMachine());
+                        bOk = (UpdRd16(pe + 4) == UpdWantMachine());
                     }
                 }
             }
@@ -388,9 +452,10 @@ static bool UpdPeMachineOk(LPCWSTR pszPath)
 
 // ============================================================================================
 // B2: download the whole ZIP, extract this architecture's EXE with our own
-// engine, stage it ATOMICALLY: write .tmp -> flush -> PE check -> rename .new.
-// A crash at any point leaves at worst a .tmp; a .new is only ever a complete,
-// PE-validated file.
+// engine, verify its embedded version is STRICTLY NEWER than the running one,
+// then stage it ATOMICALLY: write .tmp -> flush -> PE check -> rename .new.
+// A stale repo ZIP can never roll a newer build back, and a crash at any
+// point leaves at worst a .tmp.
 // ============================================================================================
 static bool UpdDownloadAndStage(WCHAR* pszMsg, int cchMsg)
 {
@@ -405,7 +470,7 @@ static bool UpdDownloadAndStage(WCHAR* pszMsg, int cchMsg)
     BYTE* pZip = nullptr;
     DWORD cbZip = 0;
     if (sess.h == nullptr ||
-        UpdFetch(sess.h, nullptr, kUpdDownloadCap, &pZip, &cbZip) == 0 ||
+        UpdFetch(sess.h, kUpdDownloadCap, &pZip, &cbZip) == 0 ||
         pZip == nullptr)
         return false;                          // the message above stands
 
@@ -426,6 +491,9 @@ static bool UpdDownloadAndStage(WCHAR* pszMsg, int cchMsg)
     char ansiWant[40];
     WideCharToMultiByte(CP_UTF8, 0, pszWant, -1, ansiWant, sizeof(ansiWant), nullptr, nullptr);
 
+    ULONGLONG qLocVer = 0;
+    const bool bHaveLoc = UpdLocalVer(&qLocVer);
+
     const unsigned n = ZipCount(z);
     for (unsigned i = 0; i < n && !bStaged; i++)
     {
@@ -438,6 +506,25 @@ static bool UpdDownloadAndStage(WCHAR* pszMsg, int cchMsg)
         if (pEx == nullptr)
         {
             lstrcpynW(pszMsg, L"Extracting the new EXE failed.", cchMsg);
+            break;
+        }
+
+        // 17.13: the version guard — stage only a strictly newer build. The
+        // check already gated the offer, but the repo can change between the
+        // two phases; a rollback is refused here with the version stated.
+        ULONGLONG qRemVer = 0;
+        WCHAR szVer[32];
+        if (!UpdVerFromMem(pEx, cbOut, &qRemVer, szVer, (int)_countof(szVer)))
+        {
+            delete[] pEx;
+            lstrcpynW(pszMsg, L"Could not read the server's EXE version.", cchMsg);
+            break;
+        }
+        if (!bHaveLoc || qRemVer <= qLocVer)
+        {
+            delete[] pEx;
+            lstrcpynW(pszMsg, L"The server's EXE (%s) is not newer than the running version.", cchMsg);
+            lstrcpynW(g_szUpdVer, szVer, (int)_countof(g_szUpdVer));
             break;
         }
 
@@ -481,7 +568,8 @@ static bool UpdDownloadAndStage(WCHAR* pszMsg, int cchMsg)
         }
 
         bStaged = true;
-        lstrcpynW(pszMsg, L"New version downloaded. It is applied the next time 4More starts.", cchMsg);
+        lstrcpynW(pszMsg, L"New version %s downloaded. It is applied the next time 4More starts.", cchMsg);
+        lstrcpynW(g_szUpdVer, szVer, (int)_countof(g_szUpdVer));
     }
     ZipClose(z);
     return bStaged;
@@ -495,42 +583,29 @@ static DWORD WINAPI UpdThreadProc(LPVOID pv)
 {
     const bool bManual = (pv != nullptr);
     g_szUpdResult[0] = L'\0';
-    bool bAnswered = false;                    // the server answered (status 200/206)
-    bool bOfferDownload = false;               // manual + remote differs: UI thread prompts
+    g_szUpdVer[0] = L'\0';
+    bool bAnswered = false;                    // the server answered (HTTP 200)
+    bool bOfferDownload = false;               // manual + remote newer: UI thread prompts
 
-    // ---- Phase 1: local CRC + size (cheap, offline-safe) --------------------
-    DWORD dwLocCrc = 0, dwLocSize = 0;
-    const bool bHaveLocal = UpdLocalStats(&dwLocCrc, &dwLocSize);
+    // ---- Phase 1: the running EXE's embedded version (offline-safe) ---------
+    ULONGLONG qLocVer = 0;
+    const bool bHaveLocal = UpdLocalVer(&qLocVer);
 
+    // ---- Phase 2: the ZIP with the remote member -----------------------------
     UpdSession sess;
     sess.h = WinHttpOpen(kUpdUA, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                          WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (sess.h != nullptr)
         WinHttpSetTimeouts(sess.h, kUpdTimeoutMs, kUpdTimeoutMs, kUpdTimeoutMs, kUpdTimeoutMs);
 
-    BYTE* pTail = nullptr;
-    DWORD cbTail = 0;
+    BYTE* pZip = nullptr;
+    DWORD cbZip = 0;
     DWORD dwSt = 0;
-
-    // 16.00 FIX: raw.githubusercontent.com (Fastly) returns HTTP 501 for
-    // Range requests. The old code ONLY probed with "Range: bytes=-4096", so
-    // every check failed with "offline or server error" even when the ZIP was
-    // reachable. Try the suffix Range first (cheap on hosts that honour it);
-    // on any failure, fall back to a full GET capped at kUpdFullBodyCap
-    // (the repo ZIP is ~1 MB — well under the 4 MB cap).
     if (sess.h != nullptr)
-    {
-        dwSt = UpdFetch(sess.h, L"Range: bytes=-4096", kUpdFullBodyCap, &pTail, &cbTail);
-        if (dwSt == 0 || pTail == nullptr)
-        {
-            if (pTail) { free(pTail); pTail = nullptr; cbTail = 0; }
-            dwSt = UpdFetch(sess.h, nullptr, kUpdFullBodyCap, &pTail, &cbTail);
-        }
-    }
+        dwSt = UpdFetch(sess.h, kUpdCheckCap, &pZip, &cbZip);
 
-    if (dwSt == 0 || pTail == nullptr)
+    if (dwSt == 0 || pZip == nullptr)
     {
-        if (pTail) free(pTail);
         // Manual only: auto checks stay silent on network failure.
         if (bManual)
             lstrcpynW(g_szUpdResult, L"Check failed (offline or server error).",
@@ -538,63 +613,79 @@ static DWORD WINAPI UpdThreadProc(LPVOID pv)
     }
     else
     {
-        bAnswered = true;
-        DWORD cdSize = 0;
-        WORD cdCount = 0;
-        const BYTE* pCd = UpdFindCentral(pTail, cbTail, &cdSize, &cdCount);
-        // Suffix Range succeeded but the CD did not fit the window: one
-        // exact refetch of (cdSize + EOCD + slack). Only useful when the
-        // first answer was a true 206; a full-body 200 already holds the CD.
-        if (pCd == nullptr && dwSt == 206 && cdSize != 0 &&
-            cdSize + 22 + 4096 <= kUpdFullBodyCap)
+        bAnswered = true;                      // a real HTTP 200: the throttle may burn
+        // The fetch buffer belongs to miniz from here on (own=1 frees it on
+        // failure; ZipClose frees it on success) — never freed by this code.
+        const char* pZErr = nullptr;
+        ZipArc* z = ZipOpenMem(pZip, (size_t)cbZip, 1, &pZErr);
+        if (z == nullptr)
         {
-            WCHAR szRange[48];
-            wnsprintfW(szRange, (int)_countof(szRange), L"Range: bytes=-%u",
-                       (unsigned)(cdSize + 22 + 4096));
-            free(pTail);
-            pTail = nullptr;
-            cbTail = 0;
-            const DWORD dwSt2 = UpdFetch(sess.h, szRange, kUpdFullBodyCap,
-                                         &pTail, &cbTail);
-            if ((dwSt2 == 206 || dwSt2 == 200) && pTail != nullptr)
-                pCd = UpdFindCentral(pTail, cbTail, &cdSize, &cdCount);
-            // If the second Range also 501s, fall back to full GET once more.
-            if (pCd == nullptr)
-            {
-                if (pTail) { free(pTail); pTail = nullptr; cbTail = 0; }
-                const DWORD dwSt3 = UpdFetch(sess.h, nullptr, kUpdFullBodyCap,
-                                             &pTail, &cbTail);
-                if (dwSt3 != 0 && pTail != nullptr)
-                    pCd = UpdFindCentral(pTail, cbTail, &cdSize, &cdCount);
-            }
-        }
-
-        DWORD dwRemCrc = 0, dwRemSize = 0;
-        const bool bHaveRemote = (pCd != nullptr) &&
-            UpdCdMemberStats(pCd, cdSize, cdCount, UpdMemberName(), &dwRemCrc, &dwRemSize);
-        if (pTail) { free(pTail); pTail = nullptr; }
-
-        if (!bHaveLocal)
-            lstrcpynW(g_szUpdResult, L"Cannot read the running EXE's contents.",
-                      _countof(g_szUpdResult));
-        else if (!bHaveRemote)
-            lstrcpynW(g_szUpdResult, L"Could not read the server's central directory.",
-                      _countof(g_szUpdResult));
-        else if (dwRemCrc == dwLocCrc && dwRemSize == dwLocSize)
-            lstrcpynW(g_szUpdResult, L"4More is up to date.", _countof(g_szUpdResult));
-        else if (bManual)
-        {
-            // 16.00 FIX: do NOT MessageBox from the worker thread — post a
-            // distinct flag; the UI thread prompts and, on Yes, starts the
-            // download on a fresh worker (see WM_APP_UPDATEDONE).
-            bOfferDownload = true;
-            lstrcpynW(g_szUpdResult, L"A new version is available.",
-                      _countof(g_szUpdResult));
+            lstrcpynW(g_szUpdResult, L"Could not read the server's ZIP.", _countof(g_szUpdResult));
         }
         else
-            lstrcpynW(g_szUpdResult,
-                      L"A new version is available (Help > Check for New Version).",
-                      _countof(g_szUpdResult));
+        {
+            const WCHAR* const pszWant = UpdMemberName();
+            char ansiWant[40];
+            WideCharToMultiByte(CP_UTF8, 0, pszWant, -1, ansiWant, sizeof(ansiWant), nullptr, nullptr);
+
+            ULONGLONG qRemVer = 0;
+            WCHAR szVer[32] = L"";
+            bool bHaveRemote = false;
+            bool bMemberSeen = false;
+            const unsigned n = ZipCount(z);
+            for (unsigned i = 0; i < n && !bHaveRemote; i++)
+            {
+                char name[48];
+                ZipEntryStat(z, i, name, sizeof(name), nullptr, nullptr, nullptr);
+                if (lstrcmpiA(name, ansiWant) != 0) continue;
+                bMemberSeen = true;
+                size_t cbOut = 0;
+                BYTE* pEx = ZipExtract(z, i, kUpdCheckCap, &cbOut, nullptr);   // new[] on success
+                if (pEx != nullptr)
+                {
+                    bHaveRemote = UpdVerFromMem(pEx, cbOut, &qRemVer, szVer, (int)_countof(szVer));
+                    delete[] pEx;
+                }
+                break;                         // the member is unique; one look is the whole walk
+            }
+            ZipClose(z);
+
+            if (!bHaveRemote)
+            {
+                lstrcpynW(g_szUpdResult,
+                          bMemberSeen ? L"Could not read the server's EXE version."
+                                      : L"This architecture's EXE was not found in the ZIP.",
+                          _countof(g_szUpdResult));
+            }
+            else if (!bHaveLocal)
+            {
+                lstrcpynW(g_szUpdResult, L"Cannot read the running EXE's version.",
+                          _countof(g_szUpdResult));
+            }
+            else if (qRemVer <= qLocVer)
+            {
+                lstrcpynW(g_szUpdResult, L"Your 4More is up to date.", _countof(g_szUpdResult));
+            }
+            else
+            {
+                lstrcpynW(g_szUpdVer, szVer, _countof(g_szUpdVer));   // szVer: ProductVersion string
+                if (bManual)
+                {
+                    // Do NOT MessageBox from the worker thread — post the
+                    // distinct flag; the UI thread prompts and, on Yes,
+                    // starts the download on a fresh worker.
+                    bOfferDownload = true;
+                    lstrcpynW(g_szUpdResult, L"A new version is available: %s.",
+                              _countof(g_szUpdResult));
+                }
+                else
+                {
+                    lstrcpynW(g_szUpdResult,
+                              L"A new version is available: %s (Help > Check for New Version).",
+                              _countof(g_szUpdResult));
+                }
+            }
+        }
     }
 
     if (s_upd.hNotify != nullptr)
@@ -633,6 +724,7 @@ bool UpdStart(bool bManual)
     if (!UpdInitPaths()) return false;
     s_upd.bRunning = true;
     g_szUpdResult[0] = L'\0';
+    g_szUpdVer[0] = L'\0';
     HANDLE h = CreateThread(nullptr, 0, UpdThreadProc, bManual ? (void*)1 : (void*)0, 0, nullptr);
     if (h == nullptr)
     {
@@ -650,6 +742,7 @@ bool UpdStartDownload(void)
     if (!UpdInitPaths()) return false;
     s_upd.bRunning = true;
     g_szUpdResult[0] = L'\0';
+    g_szUpdVer[0] = L'\0';
     lstrcpynW(g_szUpdResult, L"Downloading update...", _countof(g_szUpdResult));
     HANDLE h = CreateThread(nullptr, 0, UpdDownloadThreadProc, nullptr, 0, nullptr);
     if (h == nullptr)

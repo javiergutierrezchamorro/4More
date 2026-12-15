@@ -1,0 +1,27 @@
+# Source code (C/C++) — LF is fine, MSVC handles it with /utf-8
+*.cpp   text eol=lf
+*.c     text eol=lf
+*.h     text eol=lf
+
+# GitHub / portable text — LF
+*.yml   text eol=lf
+*.md    text eol=lf
+*.txt   text eol=lf
+LICENSE text eol=lf
+.gitignore     text eol=lf
+.gitattributes text eol=lf
+
+# Windows-only files — must always check out as CRLF on every platform
+*.sln              text eol=crlf
+*.vcxproj          text eol=crlf
+*.vcxproj.filters  text eol=crlf
+*.vcxproj.user     text eol=crlf
+*.bat              text eol=crlf
+*.rc               text eol=crlf
+*.manifest         text eol=crlf
+*.ini              text eol=crlf
+
+# Binary — never normalize
+*.ico  binary
+*.exe  binary
+*.zip  binary

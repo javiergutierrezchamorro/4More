@@ -31,7 +31,7 @@ jobs:
       fail-fast: false                # one platform failing must not hide the others
       matrix:
         include:
-          - platform: Win32
+          - platform: x86               # solution declares "x86" (maps to project's Win32)
             exe: 4More32.exe          # the classic x86 build name
           - platform: x64
             exe: 4More64.exe

@@ -20,3 +20,10 @@ x64/
 # Pre-built binaries — never track these, CI produces them fresh
 *.exe
 *.zip
+
+# miniz upstream amalgamation — fetched fresh on every CI run from
+# https://github.com/richgel999/miniz/releases/latest (asset: miniz-<tag>.zip)
+# Local dev: see the Fetch-miniz step in .github/workflows/build.yml
+# or download manually from the releases page.
+/miniz.c
+/miniz.h

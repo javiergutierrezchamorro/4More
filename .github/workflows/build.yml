@@ -41,6 +41,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Fetch the latest miniz amalgamated release
+        # miniz.c and miniz.h are NOT tracked in this repo — they are the
+        # official amalgamated pair (single miniz.c + single miniz.h) that
+        # richgel999/miniz publishes on every GitHub release. Pulling them
+        # fresh on every CI run keeps 4More compiled against the latest miniz
+        # without vendoring ~430 KB of third-party source. miniz_build.c and
+        # miniz_config.h stay tracked: they are the 4More wrapper and the
+        # feature-strip config that #include "miniz.c".
+        # We resolve the tag via the GitHub API (Invoke-RestMethod) rather
+        # than the /releases/latest redirect: PowerShell 7 throws on the 302
+        # when -MaximumRedirection 0 is set, so the old Location-header trick
+        # no longer works. GITHUB_TOKEN (auto-injected by Actions) raises the
+        # unauthenticated API rate limit from 60 to 5000/hour.
+        shell: pwsh
+        run: |
+          $headers = @{ 'User-Agent' = '4More-CI' }
+          if ($env:GITHUB_TOKEN) { $headers['Authorization'] = "Bearer $env:GITHUB_TOKEN" }
+          $release = Invoke-RestMethod 'https://api.github.com/repos/richgel999/miniz/releases/latest' -Headers $headers
+          $tag = $release.tag_name
+          if (-not $tag) { throw "could not resolve latest miniz tag" }
+          Write-Host "Latest miniz release: $tag"
+          $url = "https://github.com/richgel999/miniz/releases/download/$tag/miniz-$tag.zip"
+          Invoke-WebRequest $url -OutFile "$env:RUNNER_TEMP\miniz-release.zip"
+          Expand-Archive "$env:RUNNER_TEMP\miniz-release.zip" `
+                         -DestinationPath "$env:RUNNER_TEMP\miniz-release" -Force
+          Copy-Item "$env:RUNNER_TEMP\miniz-release\miniz.c" miniz.c -Force
+          Copy-Item "$env:RUNNER_TEMP\miniz-release\miniz.h" miniz.h -Force
+          Write-Host "miniz.c: $((Get-Item miniz.c).Length) bytes; miniz.h: $((Get-Item miniz.h).Length) bytes (miniz $tag)"
+
       - name: Update the Visual Studio toolset to the latest release
         id: vstools
         # The compiler must not lag behind the runner image either: the
@@ -76,13 +105,17 @@ jobs:
 
       - name: Install the latest UPX (from the upx/upx release)
         id: upx
-        # Resolves the newest release through the /releases/latest redirect —
-        # no API call, no rate limit, no Chocolatey lag. UPX 5.x handles
-        # i386 / amd64 / arm64 PE.
+        # Resolves the newest release via the GitHub API (Invoke-RestMethod).
+        # The old /releases/latest redirect trick broke in PowerShell 7:
+        # -MaximumRedirection 0 throws on 302 instead of returning the
+        # Location header. GITHUB_TOKEN raises the API rate limit to 5000/h.
+        # UPX 5.x handles i386 / amd64 / arm64 PE.
         shell: pwsh
         run: |
-          $loc = (Invoke-WebRequest -Uri 'https://github.com/upx/upx/releases/latest' -MaximumRedirection 0 -ErrorAction SilentlyContinue).Headers.Location
-          $tag = ($loc -split '/tag/')[-1]          # e.g. v5.3.1
+          $headers = @{ 'User-Agent' = '4More-CI' }
+          if ($env:GITHUB_TOKEN) { $headers['Authorization'] = "Bearer $env:GITHUB_TOKEN" }
+          $release = Invoke-RestMethod 'https://api.github.com/repos/upx/upx/releases/latest' -Headers $headers
+          $tag = $release.tag_name                    # e.g. v5.3.1
           $ver = $tag.TrimStart('v')
           Write-Host "UPX latest: $ver"
           $url = "https://github.com/upx/upx/releases/download/$tag/upx-$ver-win64.zip"
@@ -94,10 +127,14 @@ jobs:
 
       - name: Install the latest 7-Zip (from the ip7z/7zip release)
         id: seven
+        # Same API-based tag resolution as the UPX and miniz steps — see
+        # those comments for why the redirect trick was dropped.
         shell: pwsh
         run: |
-          $loc = (Invoke-WebRequest -Uri 'https://github.com/ip7z/7zip/releases/latest' -MaximumRedirection 0 -ErrorAction SilentlyContinue).Headers.Location
-          $tag = ($loc -split '/tag/')[-1]          # e.g. 26.06
+          $headers = @{ 'User-Agent' = '4More-CI' }
+          if ($env:GITHUB_TOKEN) { $headers['Authorization'] = "Bearer $env:GITHUB_TOKEN" }
+          $release = Invoke-RestMethod 'https://api.github.com/repos/ip7z/7zip/releases/latest' -Headers $headers
+          $tag = $release.tag_name                    # e.g. 26.06
           Write-Host "7-Zip latest: $tag"
           $url = "https://github.com/ip7z/7zip/releases/download/$tag/7z$($tag -replace '\.','')-x64.exe"
           Invoke-WebRequest $url -OutFile "$env:RUNNER_TEMP\7z-install.exe"

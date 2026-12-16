@@ -80,7 +80,7 @@
 #undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
 #endif
-#define APP_VERSION L"17.21"                // the single version constant (the update UA reads it)
+#define APP_VERSION L"17.22"                // the single version constant (the update UA reads it)
 #include "4More.h"
 #include "4MoreZip.h"
 #include "4MoreUpdate.h"                    // 15.11: check for new version / self-update
@@ -358,13 +358,14 @@ static HFONT DlgScaleFont(void)
 // init without a per-procedure twin.
 static void LangDialog(HWND hDlg);
 
-// 17.21 FIX: the 17.19 walkers are defined with the language code (~23780)
+// 17.22 FIX: the 17.19 walkers are defined with the language code (~23780)
 // but used far earlier — AppMsgBox rides Tr at 455, the three code-built
 // popups (image view / ZIP / tray) ride LangMenuWalk at 6226/6265/6592.
 // MSVC name lookup is purely lexical: a use above the definition needs a
 // forward declaration ABOVE the use. The block near 5625 was too late for
 // AppMsgBox; these sit above everything.
 LPCWSTR Tr(LPCWSTR pszEnglish);                   // 17.00: translate one literal through the active 4More-XX.ini (English = identity)
+static int  LangPairCount(void);                  // 17.22: g_cLang for callers above the catalogue block
 static void LangMenuWalk(HMENU hMenu);             // 17.19: one menu (recursive) — popups built in code translate at show time
 
 static void ScaleDialog(HWND hDlg)
@@ -2991,7 +2992,7 @@ static bool ExportSnapshotRange(const WCHAR* pSrc, int cch)
     g_pExportCopy = new (std::nothrow) WCHAR[(size_t)cch + 1];
     if (g_pExportCopy == nullptr)
     {
-        AppMsgBox(hWndMain, L"Not enough memory for the export.", L"Export", MB_OK | MB_ICONWARNING);
+        AppMsgBox(hWndMain, Tr(L"Not enough memory for the export."), Tr(L"Export"), MB_OK | MB_ICONWARNING);
         return false;
     }
     if (cch > 0 && pSrc != nullptr)
@@ -4264,7 +4265,7 @@ INT_PTR CALLBACK FindInFilesDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPAR
             SendDlgItemMessageW(hDlg, IDC_FIF_LIST, LB_SETHORIZONTALEXTENT, 0, 0);
             SetDlgItemTextW(hDlg, IDC_FIF_SUMMARY, L"Searching...");
             EnableWindow(GetDlgItem(hDlg, IDOK), FALSE);
-            StatusFlash(L"Find in Files... (ESC cancels)");
+            StatusFlash(Tr(L"Find in Files... (ESC cancels)"));
             InterlockedExchange(&g_bFifCancel, 0);
             uintptr_t u = _beginthreadex(nullptr, 0, FifThreadProc, nullptr, 0, nullptr);
             if (u == 0)
@@ -4808,7 +4809,7 @@ void FindInFilesDialog(HWND hWnd)
 {
     if (g_hFifThread != nullptr)
     {
-        StatusFlash(L"A Find in Files is already running (ESC cancels).");
+        StatusFlash(Tr(L"A Find in Files is already running (ESC cancels)."));
         return;
     }
     if (g_hDlgFifResults != nullptr)
@@ -4824,7 +4825,7 @@ void FindInFilesDialog(HWND hWnd)
     g_hDlgFifResults = CreateDialogParamW(hInst, MAKEINTRESOURCEW(IDD_FINDINFILES), hWnd, FindInFilesDlgProc, 0);
     if (g_hDlgFifResults == nullptr)
     {
-        StatusFlash(L"Could not open the Find in Files window.");
+        StatusFlash(Tr(L"Could not open the Find in Files window."));
         return;
     }
     ShowWindow(g_hDlgFifResults, SW_SHOW);
@@ -5035,12 +5036,12 @@ static void CmpGoCurrent(void)
     const CmpHit& h = g_cmpHits[g_iCmpCur];
     if (h.kind == 2)
     {
-        StatusFlash(L"Difference only in B (not in the open file).");
+        StatusFlash(Tr(L"Difference only in B (not in the open file)."));
         return;
     }
     if (lstrcmpiW(g_szCmpA, g_szCurrentFile) != 0)
     {
-        StatusFlash(L"The compared file is no longer the open one.");
+        StatusFlash(Tr(L"The compared file is no longer the open one."));
         return;
     }
     GoToOffset(h.offA);                             // 7.01: exact byte offsets in both modes
@@ -5057,12 +5058,12 @@ void CompareGotoHit(int iDir)
     // the fields). The busy check mirrors CompareWithFile's.
     if (g_hCmpThread != nullptr)
     {
-        StatusFlash(L"Still comparing — try again when it finishes.");
+        StatusFlash(Tr(L"Still comparing — try again when it finishes."));
         return;
     }
     if (g_cCmpHits <= 0)
     {
-        StatusFlash(L"No compare results. Use File > Compare with...");
+        StatusFlash(Tr(L"No compare results. Use File > Compare with..."));
         return;
     }
     if (g_iCmpCur < 0)
@@ -5385,7 +5386,7 @@ void CompareWithFile(HWND hWnd)
     }
     if (g_hCmpThread != nullptr)
     {
-        StatusFlash(L"A compare is already running (ESC cancels).");
+        StatusFlash(Tr(L"A compare is already running (ESC cancels)."));
         return;
     }
     WCHAR szFile[MAX_PATH] = {};
@@ -5408,8 +5409,8 @@ void CompareWithFile(HWND hWnd)
     }
     // mode: Yes = bytes, No = lines (the results dialog shows which one ran)
     const int mode = AppMsgBox(hWnd,
-        L"Compare mode:\n\nYes = Bytes (hex / dumps)\nNo = Lines (text / logs)\nCancel = abort",
-        L"4More - Compare", MB_YESNOCANCEL | MB_ICONQUESTION);
+        Tr(L"Compare mode:\n\nYes = Bytes (hex / dumps)\nNo = Lines (text / logs)\nCancel = abort"),
+        Tr(L"4More - Compare"), MB_YESNOCANCEL | MB_ICONQUESTION);
     if (mode == IDCANCEL)
     {
         return;
@@ -5417,12 +5418,12 @@ void CompareWithFile(HWND hWnd)
     g_bCmpLines = (mode == IDNO);
     lstrcpynW(g_szCmpA, g_szCurrentFile, MAX_PATH);
     lstrcpynW(g_szCmpB, szFile, MAX_PATH);
-    StatusFlash(g_bCmpLines ? L"Comparing lines... (ESC cancels)" : L"Comparing bytes... (ESC cancels)");
+    StatusFlash(g_bCmpLines  ? Tr(L"Comparing lines... (ESC cancels)") : Tr(L"Comparing bytes... (ESC cancels)"));
     InterlockedExchange(&g_bCmpCancel, 0);
     uintptr_t u = _beginthreadex(nullptr, 0, CompareThreadProc, (void*)(INT_PTR)(g_bCmpLines ? 1 : 0), 0, nullptr);
     if (u == 0)
     {
-        StatusFlash(L"Not enough memory to start the compare.");
+        StatusFlash(Tr(L"Not enough memory to start the compare."));
     }
     else
     {
@@ -5631,7 +5632,7 @@ void EnsureRecentMenu(void);                    // create the popup + its menu i
 void OpenRecentEntry(int iRecent);              // a Recent item was picked
 void BuildIniPath(void);                         // 4More.ini beside the executable
 void LoadSettings(void);                         // INI first: the command line overrides it
-// (Tr's forward declaration lives at the top, above AppMsgBox — 17.21.)
+// (Tr's forward declaration lives at the top, above AppMsgBox — 17.22.)
 // 17.10: the live language switch (define below, near the catalogue)
 static void LangListCatalogs(std::vector<std::wstring>& codes);   // 4More-XX.ini codes found beside the exe
 static void LangReload(void);                                     // re-load the catalogue for g_szLangPref
@@ -5731,7 +5732,7 @@ int g_iFontIndex = 4;                           // -12, the shipped default
 LONG WINAPI UnexpectedFilter(EXCEPTION_POINTERS* pPointers)
 {
     UNREFERENCED_PARAMETER(pPointers);
-    AppMsgBox(nullptr, L"An unexpected error occurred and 4More must close.\nPlease report what you were doing when this happened.", L"4More", MB_OK | MB_ICONERROR);
+    AppMsgBox(nullptr, Tr(L"An unexpected error occurred and 4More must close.\nPlease report what you were doing when this happened."), Tr(L"4More"), MB_OK | MB_ICONERROR);
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
@@ -6251,7 +6252,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                     else if (iCmd == ID_LV_MASK) ListerMaskCmd();
                     else if (iCmd == ID_LV_TAG) ListerToggleTag();
                     else if (iCmd == ID_LV_TAGMATCH) ListerTagMatching();
-                    else if (iCmd == ID_LV_CLEARTAGS) { ListerClearTags(); ListerRefreshView(); StatusFlash(L"Lister: tags cleared."); }
+                    else if (iCmd == ID_LV_CLEARTAGS) { ListerClearTags(); ListerRefreshView(); StatusFlash(Tr(L"Lister: tags cleared.")); }
                     else if (iCmd == ID_LV_SORTNAME) ListerSort(0);
                     else if (iCmd == ID_LV_SORTSIZE) ListerSort(1);
                     else if (iCmd == ID_LV_SORTDATE) ListerSort(2);
@@ -6396,7 +6397,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                     {
                         ListerClearTags();
                         ListerRefreshView();
-                        StatusFlash(L"Lister: tags cleared.");
+                        StatusFlash(Tr(L"Lister: tags cleared."));
                     }
                 }
             }
@@ -6683,7 +6684,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 HMENU hBar = GetMenu(hWnd);
                 if (hBar) CheckMenuItem(hBar, ID_FIND_REGEX, MF_BYCOMMAND | (g_bRegexFind ? MF_CHECKED : MF_UNCHECKED));
             }
-            StatusFlash(g_bRegexFind ? L"Regex find ON." : L"Regex find OFF.");
+            StatusFlash(g_bRegexFind  ? Tr(L"Regex find ON.") : Tr(L"Regex find OFF."));
             break;
         case ID_FIND_ALL:
             FindAllMatches();
@@ -6948,12 +6949,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             g_bTopMost = !g_bTopMost;
             ApplyTopMost();
             UpdateViewMenu();
-            StatusFlash(g_bTopMost ? L"Always on top: on." : L"Always on top: off.");
+            StatusFlash(g_bTopMost  ? Tr(L"Always on top: on.") : Tr(L"Always on top: off."));
             break;
         case ID_OPTIONS_NOIFILTER:            // 14.03b
             g_bIFilterDisable = !g_bIFilterDisable;
             UpdateViewMenu();
-            StatusFlash(g_bIFilterDisable ? L"IFilter: disabled." : L"IFilter: enabled.");
+            StatusFlash(g_bIFilterDisable  ? Tr(L"IFilter: disabled.") : Tr(L"IFilter: enabled."));
             break;
         case ID_VIEW_DOCXML:                  // 14.02 P1.3 text ↔ XML
             DocToggleXmlView();
@@ -6976,7 +6977,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 HMENU hBar = GetMenu(hWnd);
                 if (hBar) CheckMenuItem(hBar, ID_OPTIONS_LOADSESSION, MF_BYCOMMAND | (g_bLoadSession ? MF_CHECKED : MF_UNCHECKED));
             }
-            StatusFlash(g_bLoadSession ? L"Session restore on start: ON." : L"Session restore on start: OFF.");
+            StatusFlash(g_bLoadSession  ? Tr(L"Session restore on start: ON.") : Tr(L"Session restore on start: OFF."));
             break;
         case ID_VIEW_WRAPWIDTH:               // V4
             WrapWidthDialog(hWnd);
@@ -7401,7 +7402,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             else if (g_pZipJob != nullptr)
             {
                 InterlockedExchange(&g_bZipExtractCancel, 1);
-                StatusFlash(L"Cancelling ZIP extract…");
+                StatusFlash(Tr(L"Cancelling ZIP extract…"));
             }
             else if (g_bZipReturn && !g_bZipMode)
             {
@@ -7617,7 +7618,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             // so the probe bought nothing but the stall.
             if (g_bReopenLast && g_szLastSession[0] != L'\0')
             {
-                StatusFlash(L"Reopening last file...");
+                StatusFlash(Tr(L"Reopening last file..."));
                 LoadFile(g_szLastSession);
             }
             else if (g_bLoadSession && g_cSession > 0)
@@ -7629,7 +7630,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             else
             {
                 PostMessage(hWnd, WM_APP_DEFERREDLISTER, 0, 0);
-                StatusFlash(L"Reading directory...");
+                StatusFlash(Tr(L"Reading directory..."));
                 const uintptr_t hWarm = _beginthreadex(nullptr, 0, ShellWarmThread, nullptr, 0, nullptr);   // 12.10
                 if (hWarm != 0) CloseHandle((HANDLE)hWarm);
             }
@@ -7894,15 +7895,15 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         UpdateStatusBar(true);
         if (wParam == 1)
         {
-            StatusFlash(L"Export finished.");
+            StatusFlash(Tr(L"Export finished."));
         }
         else if (wParam == 0)
         {
-            StatusFlash(L"Export cancelled; the output file holds what was written so far.");
+            StatusFlash(Tr(L"Export cancelled; the output file holds what was written so far."));
         }
         else
         {
-            AppMsgBox(hWndMain, L"The file could not be written (check the path, or the disk may be full).", L"Export", MB_OK | MB_ICONWARNING);
+            AppMsgBox(hWndMain, Tr(L"The file could not be written (check the path, or the disk may be full)."), Tr(L"Export"), MB_OK | MB_ICONWARNING);
         }
         return(0);
     }
@@ -7949,7 +7950,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             }
             else if (wParam == 0)
             {
-                StatusFlash(L"Search cancelled.");
+                StatusFlash(Tr(L"Search cancelled."));
             }
             else if (wParam == 0xFFFFFFFF)
             {
@@ -7959,11 +7960,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             }
             else if (wParam == 2)
             {
-                AppMsgBox(hWndMain, L"The file could not be scanned (it may have been removed, or there is not enough memory).", L"Find", MB_OK | MB_ICONWARNING);
+                AppMsgBox(hWndMain, Tr(L"The file could not be scanned (it may have been removed, or there is not enough memory)."), Tr(L"Find"), MB_OK | MB_ICONWARNING);
             }
             else if (wParam == 3)
             {
-                AppMsgBox(hWndMain, L"The regular expression is invalid.", L"Find", MB_OK | MB_ICONWARNING);
+                AppMsgBox(hWndMain, Tr(L"The regular expression is invalid."), Tr(L"Find"), MB_OK | MB_ICONWARNING);
             }
             return(0);
         }
@@ -7988,19 +7989,19 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         else if (wParam == 0)
         {
-            AppMsgBox(hWndMain, L"Search cancelled.", L"Find Bytes", MB_OK | MB_ICONINFORMATION);
+            AppMsgBox(hWndMain, Tr(L"Search cancelled."), Tr(L"Find Bytes"), MB_OK | MB_ICONINFORMATION);
         }
         else if (wParam == 0xFFFFFFFF)
         {
             g_qwLastHit = (ULONGLONG)-1;        // 6.07: nothing at all (the scan wrapped): start over next time
-            AppMsgBox(hWndMain, L"Pattern not found.", L"Find Bytes", MB_OK | MB_ICONINFORMATION);
+            AppMsgBox(hWndMain, Tr(L"Pattern not found."), Tr(L"Find Bytes"), MB_OK | MB_ICONINFORMATION);
         }
         else if (wParam == 2)
         {
             // 3.07: the worker could not even scan (the file was removed
             // after it was loaded, or no memory for the chunk buffer).
             // "Pattern not found" was an actionable lie.
-            AppMsgBox(hWndMain, L"The file could not be scanned (it may have been removed, or there is not enough memory).", L"Find Bytes", MB_OK | MB_ICONWARNING);
+            AppMsgBox(hWndMain, Tr(L"The file could not be scanned (it may have been removed, or there is not enough memory)."), Tr(L"Find Bytes"), MB_OK | MB_ICONWARNING);
         }
         return(0);
     }
@@ -8035,7 +8036,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         if (wParam == 0)
         {
-            StatusFlash(L"Compare cancelled, or a file could not be read.");
+            StatusFlash(Tr(L"Compare cancelled, or a file could not be read."));
         }
         else if (g_cCmpHits == 0)
         {
@@ -8048,7 +8049,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         {
             DialogBox(hInst, MAKEINTRESOURCE(IDD_COMPARE), hWndMain, CompareDlgProc);
             if (g_bCmpLines && g_bCmpCut)
-                StatusFlash(L"Line compare covered only the first 4 MB of each file.");
+                StatusFlash(Tr(L"Line compare covered only the first 4 MB of each file."));
         }
         return(0);
     }
@@ -8083,7 +8084,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             {
                 AppMsgBox(hWndMain, g_szPropText, L"4More - Properties", MB_OK | MB_ICONINFORMATION);
             }
-            StatusFlash(L"Hash cancelled.");
+            StatusFlash(Tr(L"Hash cancelled."));
         }
         else
         {
@@ -8258,14 +8259,14 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                         InvalidateRect(hWnd, nullptr, FALSE);
                         if (bOff)
                         {
-                            StatusFlash(L"Column guide off.");
+                            StatusFlash(Tr(L"Column guide off."));
                         }
                         else
                         {
                             // wrap views have no stable column x: say so once
                             if (g_tv->bWrap)
                             {
-                                StatusFlash(L"Column guide set (hidden while word wrap is on).");
+                                StatusFlash(Tr(L"Column guide set (hidden while word wrap is on)."));
                             }
                             else
                             {
@@ -9581,7 +9582,7 @@ static void ApplyFilterToPage(void)
     if (pHit == nullptr)
     {
         g_bFilter = false;                      // 9.10: mirror the no-match path — the toggle set the flag, the failure must not keep it
-        StatusFlash(L"Not enough memory for the filter.");
+        StatusFlash(Tr(L"Not enough memory for the filter."));
         return;
     }
     int cbTotal = 0;                            // characters (incl. the CRLF each kept line carries)
@@ -9617,7 +9618,7 @@ static void ApplyFilterToPage(void)
         delete[] pOrig;
         delete[] pHit;
         g_bFilter = false;                      // 9.10: same rule — the page stays unfiltered, the flag must agree
-        StatusFlash(L"Not enough memory for the filter.");
+        StatusFlash(Tr(L"Not enough memory for the filter."));
         return;
     }
     // Pass 2: copy the kept lines (their raw slice, CRLF included).
@@ -9647,7 +9648,7 @@ static void ApplyFilterToPage(void)
         FreeViewText(pNew);
         delete[] pOrig;
         g_bFilter = false;                      // 9.10: same rule — the page stays unfiltered, the flag must agree
-        StatusFlash(L"Not enough memory for the filter.");
+        StatusFlash(Tr(L"Not enough memory for the filter."));
         return;
     }
     FilterFreeOrig();
@@ -9693,22 +9694,22 @@ void ToggleFilter(void)
     {
         FilterClear(true);
         UpdateViewMenu();
-        StatusFlash(L"Filter off.");
+        StatusFlash(Tr(L"Filter off."));
         return;
     }
     if (iView == VIEW_HEX)
     {
-        StatusFlash(L"The filter works on text views.");
+        StatusFlash(Tr(L"The filter works on text views."));
         return;
     }
     if (g_tv->pText == nullptr || g_tv->cch <= 0)
     {
-        StatusFlash(L"No text to filter.");
+        StatusFlash(Tr(L"No text to filter."));
         return;
     }
     if (szFind[0] == L'\0')
     {
-        StatusFlash(L"Type a Find pattern first (Ctrl+F), then Filter Lines again.");
+        StatusFlash(Tr(L"Type a Find pattern first (Ctrl+F), then Filter Lines again."));
         OpenFindDialog(hWndMain);
         return;
     }
@@ -9734,7 +9735,7 @@ void ToggleHiliteAll(void)
     {
         InvalidateRect(hEdit, nullptr, FALSE);  // the overlay follows the toggle
     }
-    StatusFlash(g_bHiliteAll ? L"Highlight matches ON." : L"Highlight matches OFF.");
+    StatusFlash(g_bHiliteAll  ? Tr(L"Highlight matches ON.") : Tr(L"Highlight matches OFF."));
 }
 
 // --------------------------------------------------------------------------------------------
@@ -9764,7 +9765,7 @@ void WatchTick(void)
     {
         // The baseline does not move until a reload re-bases it: this note re-flashes on
         // every 2 s tick until F5 (or any reload) shows the new content.
-        StatusFlash(L"File changed on disk \x2014 F5 reloads it.");
+        StatusFlash(Tr(L"File changed on disk \x2014 F5 reloads it."));
     }
 }
 
@@ -10924,7 +10925,7 @@ static bool StartWholeFileFind(void)
     }
     if (g_pJob != nullptr || g_bInByteSearch)
     {
-        StatusFlash(L"Still busy; try again in a moment.");
+        StatusFlash(Tr(L"Still busy; try again in a moment."));
         return false;
     }
     g_bWFActive = true;
@@ -10943,7 +10944,7 @@ static bool StartWholeFileFind(void)
     {
         g_bInByteSearch = false;
         g_bWFActive = false;
-        StatusFlash(L"Not enough memory to start the search.");
+        StatusFlash(Tr(L"Not enough memory to start the search."));
         return false;
     }
     g_hSearchThread = (HANDLE)uThread;
@@ -11346,11 +11347,11 @@ void ShowFileProperties(const WCHAR* pszPath)
         if (_wcsicmp(g_szHashFile, pszFile) == 0)   // 15.03: the requested path
         {
             g_bPropPending = true;
-            StatusFlash(L"A hash is already running; Properties will show when it finishes.");
+            StatusFlash(Tr(L"A hash is already running; Properties will show when it finishes."));
         }
         else
         {
-            StatusFlash(L"A hash is already running; try Properties again when it finishes.");
+            StatusFlash(Tr(L"A hash is already running; try Properties again when it finishes."));
         }
         return;
     }
@@ -11368,7 +11369,7 @@ void ShowFileProperties(const WCHAR* pszPath)
             L"%s\r\n\r\nSize: %s bytes (%I64u)\r\nCreated:   %s\r\nModified:  %s\r\nAccessed:  %s\r\nAttributes: %s",
             pszFile, szSize, cbSize, szCreated, szWritten, szAccessed, szAttr);
     }
-    StatusFlash(L"Properties: computing hashes... (ESC cancels)");
+    StatusFlash(Tr(L"Properties: computing hashes... (ESC cancels)"));
     g_bPropPending = true;
     InterlockedExchange(&g_bHashCancel, 0);
     (void)lstrcpynW(g_szHashFile, pszFile, MAX_PATH);   // 15.03: the requested path — the worker hashes exactly this
@@ -11457,7 +11458,7 @@ void ShowCharInspector(void)
     }
     if (g_bFilter)
     {
-        StatusFlash(L"Turn the filter off first (Ctrl+Shift+G): the caret maps to the filtered lines.");
+        StatusFlash(Tr(L"Turn the filter off first (Ctrl+Shift+G): the caret maps to the filtered lines."));
         return;
     }
     DWORD dwS = 0, dwE = 0;
@@ -11777,7 +11778,7 @@ void CopyHexAs(int iFmt)
 {
     if (iView != VIEW_HEX)
     {
-        StatusFlash(L"Copy as array / Base64 works in the hex view.");
+        StatusFlash(Tr(L"Copy as array / Base64 works in the hex view."));
         return;
     }
     const BYTE* pBytes = nullptr;
@@ -11827,7 +11828,7 @@ void CopyHexAs(int iFmt)
         };
         // 11.04: COPYFMT_BASE64..COPYFMT_HEXSTR are consecutive and kEnc is in
         // that order — index directly (this block only runs for those formats).
-        StatusFlash(bOk ? kEnc[iFmt - COPYFMT_BASE64] : L"The clipboard refused the copy.");
+        StatusFlash(bOk ? kEnc[iFmt - COPYFMT_BASE64] : Tr(L"The clipboard refused the copy."));
         return;
     }
 
@@ -11836,10 +11837,10 @@ void CopyHexAs(int iFmt)
     // would ask 1 GB of memory for a 32 MB selection.
     const int cchPerByte = (iFmt == COPYFMT_KOTLIN) ? 15 : (iFmt == COPYFMT_JAVA) ? 12 : 6;
     const size_t cchCapSz = (size_t)cb * (size_t)cchPerByte + (size_t)(cb / 16 + 1) * 5 + 256;
-    if (cchCapSz > 0x7FFFFFF0u) { StatusFlash(L"The selection is too large for this format."); return; }
+    if (cchCapSz > 0x7FFFFFF0u) { StatusFlash(Tr(L"The selection is too large for this format.")); return; }
     const int cchCap = (int)cchCapSz;
     WCHAR* psz = new (std::nothrow) WCHAR[cchCapSz];
-    if (psz == nullptr) { StatusFlash(L"Not enough memory for the copy."); return; }
+    if (psz == nullptr) { StatusFlash(Tr(L"Not enough memory for the copy.")); return; }
     int w = 0;
     // Table-driven headers for the static (no size argument) formats.
     // PASCAL / RUST need the byte count — handled as special cases below.
@@ -11935,7 +11936,7 @@ void CopyHexAs(int iFmt)
         L"SQL array copied.", L"HTML array copied.", L"Log array copied."
     };
     const WCHAR* pszDone = (iFmt >= 0 && iFmt <= COPYFMT_LOG) ? kDone[iFmt] : kDone[0];
-    StatusFlash(bOk ? pszDone : L"The clipboard refused the copy.");
+    StatusFlash(bOk ? pszDone : Tr(L"The clipboard refused the copy."));
 }
 
 // --------------------------------------------------------------------------------------------
@@ -12375,12 +12376,12 @@ void ExportViewDialog(HWND hWnd, bool bPreferSel)
 {
     if (g_tv->pText == nullptr || g_tv->cch <= 0)
     {
-        AppMsgBox(hWndMain, L"Nothing to export.", L"Export", MB_OK | MB_ICONINFORMATION);
+        AppMsgBox(hWndMain, Tr(L"Nothing to export."), Tr(L"Export"), MB_OK | MB_ICONINFORMATION);
         return;
     }
     if (g_bExportBusy || g_pJob != nullptr || g_bInByteSearch)
     {
-        StatusFlash(L"Still busy; try again in a moment.");
+        StatusFlash(Tr(L"Still busy; try again in a moment."));
         return;
     }
     // 7.03: the Selection radio is preselected when the command came from
@@ -12392,7 +12393,7 @@ void ExportViewDialog(HWND hWnd, bool bPreferSel)
     }
     if (iChoice == 2 && iView == VIEW_HEX)          // 7.01: refused BEFORE the file box, not after the user typed a name
     {
-        StatusFlash(L"The whole file exports from a text view (the hex dump exports page by page).");
+        StatusFlash(Tr(L"The whole file exports from a text view (the hex dump exports page by page)."));
         return;
     }
     WCHAR szFile[MAX_PATH];
@@ -12408,7 +12409,7 @@ void ExportViewDialog(HWND hWnd, bool bPreferSel)
             }
         }
         lstrcpynW(szFile, pName, MAX_PATH - 12);   // 7.01: room for ".export.txt" (a 250+ character name overflowed szFile)
-        (void)lstrcatW(szFile, (g_bCsvMode && iChoice == 1) ? L".export.csv" : L".export.txt");
+        (void)lstrcatW(szFile, (g_bCsvMode && iChoice == 1)  ? Tr(L".export.csv") : Tr(L".export.txt"));
     }
     else
     {
@@ -12438,7 +12439,7 @@ void ExportViewDialog(HWND hWnd, bool bPreferSel)
             EditGetSel(dwS, dwE);
             if (dwS == dwE)
             {
-                StatusFlash(L"No selection to export.");
+                StatusFlash(Tr(L"No selection to export."));
                 return;
             }
             if (dwS > dwE) { DWORD t = dwS; dwS = dwE; dwE = t; }
@@ -12466,11 +12467,11 @@ void ExportViewDialog(HWND hWnd, bool bPreferSel)
         delete[] g_pExportCopy;
         g_pExportCopy = nullptr;
         g_cchExportCopy = 0;
-        AppMsgBox(hWndMain, L"Not enough memory to start the export.", L"Export", MB_OK | MB_ICONWARNING);
+        AppMsgBox(hWndMain, Tr(L"Not enough memory to start the export."), Tr(L"Export"), MB_OK | MB_ICONWARNING);
         return;
     }
     g_hExportThread = (HANDLE)uThread;
-    StatusFlash(L"Exporting...");
+    StatusFlash(Tr(L"Exporting..."));
 }
 
 /* -------------------------------------------------------------------------------------------- */
@@ -13026,15 +13027,15 @@ static void TabDestroyLiveDoc(void)
 // prefetch and Find in Files never touch the view and stay allowed.)
 static bool TabOpsBlocked(void)
 {
-    if (g_pJob != nullptr) { StatusFlash(L"Wait for the load to finish."); return true; }   // 11.04: ESC has no load branch — the old text promised a cancel that does not exist
-    if (g_bInByteSearch) { StatusFlash(L"Find Bytes is running — wait for it or press ESC."); return true; }
-    if (g_bWFActive) { StatusFlash(L"Find is still scanning the file."); return true; }
-    if (g_hCmpThread != nullptr || g_hCmpDlg != nullptr) { StatusFlash(L"Compare is running — close its window first."); return true; }
-    if (g_pZipJob != nullptr) { StatusFlash(L"ZIP extraction is running — wait for it."); return true; }
+    if (g_pJob != nullptr) { StatusFlash(Tr(L"Wait for the load to finish.")); return true; }   // 11.04: ESC has no load branch — the old text promised a cancel that does not exist
+    if (g_bInByteSearch) { StatusFlash(Tr(L"Find Bytes is running — wait for it or press ESC.")); return true; }
+    if (g_bWFActive) { StatusFlash(Tr(L"Find is still scanning the file.")); return true; }
+    if (g_hCmpThread != nullptr || g_hCmpDlg != nullptr) { StatusFlash(Tr(L"Compare is running — close its window first.")); return true; }
+    if (g_pZipJob != nullptr) { StatusFlash(Tr(L"ZIP extraction is running — wait for it.")); return true; }
     // 13.24 FIX: the export worker reads iView/g_uAnsiCP off the live document in
     // its thread — a tab switch mid-export decoded the export with the OTHER tab's
     // view. Same guard class as the family above.
-    if (g_bExportBusy) { StatusFlash(L"Export is running — wait for it or press ESC."); return true; }
+    if (g_bExportBusy) { StatusFlash(Tr(L"Export is running — wait for it or press ESC.")); return true; }
     return false;
 }
 
@@ -13188,7 +13189,7 @@ void TabNewTab(void)
     if (TabOpsBlocked()) return;
     if (g_cTabs >= TABS_MAX)
     {
-        StatusFlash(L"Tab limit reached (16 tabs).");
+        StatusFlash(Tr(L"Tab limit reached (16 tabs)."));
         return;
     }
     WCHAR szDir[MAX_PATH] = {};
@@ -13465,7 +13466,7 @@ static void FifOpenHit(HWND hDlg)
     }
     if (g_cTabs >= TABS_MAX)
     {
-        StatusFlash(L"Tab limit reached (16 tabs).");
+        StatusFlash(Tr(L"Tab limit reached (16 tabs)."));
         return;
     }
     SaveFilePosition();                                 // where the leaving document was left
@@ -13551,7 +13552,7 @@ static void FifResultsFill(HWND hDlg)
                                                 // apply (LoadFile!) or vice versa. +19 is free.
 struct PrefPage { const WCHAR* pszTitle; int iRes; DLGPROC proc; };
 
-// 17.21 FIX (round 2): the table is DEFINED here, complete, above every use.
+// 17.22 FIX (round 2): the table is DEFINED here, complete, above every use.
 // PrefBehaviorProc's language-apply branch (_countof(g_kPrefPages) + the
 // g_hPrefPages walk) sits a dozen lines below, and a bare forward
 // declaration 'static const PrefPage g_kPrefPages[];' does not compile
@@ -13740,10 +13741,36 @@ static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam,
             // "vuelve a auto" report). The saved code is now matched FIRST,
             // and an unmatched one is APPENDED as an extra row so the combo
             // always shows what the INI will restore.
+            // 17.22 FIX: catalogues were enumerated into `codes` but NEVER
+            // added to the combo — only "Auto / English (Builtin)" appeared,
+            // so es/it/fr/de never showed even with 4More-XX.ini beside the exe.
             SendDlgItemMessageW(hDlg, ID_PREF_LANG, CB_ADDSTRING, 0, (LPARAM)L"Auto");
             SendDlgItemMessageW(hDlg, ID_PREF_LANG, CB_ADDSTRING, 0, (LPARAM)L"English (Builtin)");
             std::vector<std::wstring> codes;
             LangListCatalogs(codes);
+            for (size_t k = 0; k < codes.size(); k++)
+            {
+                // Friendly label when known; code alone otherwise. CB_GETLBTEXT
+                // on apply must still yield the 2-letter code — store the code
+                // as item data and show a readable name.
+                LPCWSTR pszCode = codes[k].c_str();
+                WCHAR szLabel[48];
+                if (lstrcmpiW(pszCode, L"es") == 0)      lstrcpynW(szLabel, L"Español (es)", _countof(szLabel));
+                else if (lstrcmpiW(pszCode, L"it") == 0) lstrcpynW(szLabel, L"Italiano (it)", _countof(szLabel));
+                else if (lstrcmpiW(pszCode, L"fr") == 0) lstrcpynW(szLabel, L"Français (fr)", _countof(szLabel));
+                else if (lstrcmpiW(pszCode, L"de") == 0) lstrcpynW(szLabel, L"Deutsch (de)", _countof(szLabel));
+                else if (lstrcmpiW(pszCode, L"pt") == 0) lstrcpynW(szLabel, L"Português (pt)", _countof(szLabel));
+                else if (lstrcmpiW(pszCode, L"nl") == 0) lstrcpynW(szLabel, L"Nederlands (nl)", _countof(szLabel));
+                else if (lstrcmpiW(pszCode, L"pl") == 0) lstrcpynW(szLabel, L"Polski (pl)", _countof(szLabel));
+                else if (lstrcmpiW(pszCode, L"ru") == 0) lstrcpynW(szLabel, L"Русский (ru)", _countof(szLabel));
+                else if (lstrcmpiW(pszCode, L"zh") == 0) lstrcpynW(szLabel, L"中文 (zh)", _countof(szLabel));
+                else if (lstrcmpiW(pszCode, L"ja") == 0) lstrcpynW(szLabel, L"日本語 (ja)", _countof(szLabel));
+                else if (lstrcmpiW(pszCode, L"ko") == 0) lstrcpynW(szLabel, L"한국어 (ko)", _countof(szLabel));
+                else                                      wnsprintfW(szLabel, (int)_countof(szLabel), L"%s", pszCode);
+                const int iIdx = (int)SendDlgItemMessageW(hDlg, ID_PREF_LANG, CB_ADDSTRING, 0, (LPARAM)szLabel);
+                if (iIdx >= 0)
+                    SendDlgItemMessageW(hDlg, ID_PREF_LANG, CB_SETITEMDATA, (WPARAM)iIdx, (LPARAM)(INT_PTR)((pszCode[0] & 0xFF) | ((pszCode[1] & 0xFF) << 8)));
+            }
             int iSel = 0;                             // Auto
             if (g_szLangPref[0] != L'\0' && lstrcmpiW(g_szLangPref, L"auto") != 0)
             {
@@ -13797,10 +13824,34 @@ static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam,
             if (iLang == 1) lstrcpynW(szNew, L"en", 3);
             else if (iLang >= 2)
             {
-                WCHAR szItem[16] = {};
-                if (SendDlgItemMessageW(hDlg, ID_PREF_LANG, CB_GETLBTEXT, (WPARAM)iLang, (LPARAM)szItem) > 0)
+                // 17.22: prefer CB_GETITEMDATA (packed 2-letter code) so
+                // friendly labels like "Español (es)" still apply as "es".
+                // Fallback: text that is already a 2-letter code, or the
+                // parenthesized code at the end of a label.
+                const INT_PTR data = (INT_PTR)SendDlgItemMessageW(hDlg, ID_PREF_LANG, CB_GETITEMDATA, (WPARAM)iLang, 0);
+                if (data != 0 && data != CB_ERR)
                 {
-                    lstrcpynW(szNew, szItem, (int)_countof(szNew));
+                    szNew[0] = (WCHAR)(data & 0xFF);
+                    szNew[1] = (WCHAR)((data >> 8) & 0xFF);
+                    szNew[2] = L'\0';
+                }
+                else
+                {
+                    WCHAR szItem[48] = {};
+                    if (SendDlgItemMessageW(hDlg, ID_PREF_LANG, CB_GETLBTEXT, (WPARAM)iLang, (LPARAM)szItem) > 0)
+                    {
+                        const int n = lstrlenW(szItem);
+                        if (n == 2)
+                            lstrcpynW(szNew, szItem, (int)_countof(szNew));
+                        else if (n >= 4 && szItem[n - 1] == L')' && szItem[n - 4] == L'(')
+                        {
+                            szNew[0] = szItem[n - 3];
+                            szNew[1] = szItem[n - 2];
+                            szNew[2] = L'\0';
+                        }
+                        else
+                            lstrcpynW(szNew, szItem, (int)_countof(szNew));
+                    }
                 }
             }
             if (lstrcmpiW(szNew, g_szLangPref) != 0)
@@ -13820,7 +13871,44 @@ static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam,
                     if (g_hPrefPages[i] != nullptr)
                         LangDialog(g_hPrefPages[i]);
                 }
-                StatusFlash(Tr(L"Language applied."));
+                // 17.22: the category list re-renders too — LangDialog skips
+                // ListBoxes (they hold no captions), so a live language switch
+                // left the old names in the list. Re-fill from the table,
+                // same &-strip as the initial fill, keeping the selection.
+                // The listbox belongs to the SHELL (this hDlg is the Behavior
+                // page, a child of it), hence GetParent.
+                {
+                    HWND hShell = GetParent(hDlg);
+                    const int iKeep = (int)SendDlgItemMessageW(hShell, IDC_PREF_TAB, LB_GETCURSEL, 0, 0);
+                    SendDlgItemMessageW(hShell, IDC_PREF_TAB, LB_RESETCONTENT, 0, 0);
+                    for (int i = 0; i < (int)_countof(g_kPrefPages); i++)
+                    {
+                        LPCWSTR pszCat = Tr(g_kPrefPages[i].pszTitle);
+                        WCHAR szCat[64] = {};
+                        lstrcpynW(szCat, (pszCat[0] == L'&') ? (pszCat + 1) : pszCat, (int)_countof(szCat));
+                        SendDlgItemMessageW(hShell, IDC_PREF_TAB, LB_ADDSTRING, 0, (LPARAM)szCat);
+                    }
+                    SendDlgItemMessageW(hShell, IDC_PREF_TAB, LB_SETCURSEL, (iKeep >= 0) ? iKeep : 0, 0);
+                }
+                if (LangPairCount() > 0)
+                {
+                    WCHAR szFlash[96];
+                    wnsprintfW(szFlash, (int)_countof(szFlash), L"%s (%d)", Tr(L"Language applied."), LangPairCount());
+                    StatusFlash(szFlash);
+                }
+                else if (g_szLangPref[0] != L'\0' && lstrcmpiW(g_szLangPref, L"en") != 0
+                      && lstrcmpiW(g_szLangPref, L"auto") != 0)
+                {
+                    WCHAR szFlash[160];
+                    wnsprintfW(szFlash, (int)_countof(szFlash),
+                        L"Language file not found: 4More-%s.ini (place it next to the .exe)",
+                        g_szLangPref);
+                    StatusFlash(szFlash);
+                }
+                else
+                {
+                    StatusFlash(Tr(L"Language applied."));
+                }
             }
         }
         return TRUE;
@@ -13868,7 +13956,7 @@ static INT_PTR CALLBACK PrefColorsProc(HWND hDlg, UINT message, WPARAM wParam, L
                 ThemeApply();                   // 12.10: repaint now, like the pickers (the reset used to show only after a later theme change)
                 if (hWndMain != nullptr) InvalidateRect(hWndMain, nullptr, FALSE);
                 if (hEdit != nullptr) InvalidateRect(hEdit, nullptr, FALSE);
-                StatusFlash(L"Custom colors reset to the theme defaults.");
+                StatusFlash(Tr(L"Custom colors reset to the theme defaults."));
             }
             return TRUE;
         }
@@ -13958,7 +14046,17 @@ static INT_PTR CALLBACK PrefShellProc(HWND hDlg, UINT message, WPARAM wParam, LP
             {
                 ScaleDialog(g_hPrefPages[i]);       // each page is a dialog too
             }
-            SendDlgItemMessageW(hDlg, IDC_PREF_TAB, LB_ADDSTRING, 0, (LPARAM)Tr(g_kPrefPages[i].pszTitle));   // 17.19: the category list translates
+            // 17.19: the category list translates. 17.22 FIX: a ListBox
+            // renders captions literally — no mnemonic parsing — so a
+            // catalogue's "View=&Ver" showed as "&Ver" in the list (the
+            // ampersand is MENU syntax, wrong surface). Strip one leading '&'
+            // when Tr returns it: the menu still gets its mnemonic because it
+            // reads the same catalogue entry through LangApplyMenuBar's own
+            // Tr call on the menu template, not this buffer.
+            LPCWSTR pszCat = Tr(g_kPrefPages[i].pszTitle);
+            WCHAR szCat[64] = {};
+            lstrcpynW(szCat, (pszCat[0] == L'&') ? (pszCat + 1) : pszCat, (int)_countof(szCat));
+            SendDlgItemMessageW(hDlg, IDC_PREF_TAB, LB_ADDSTRING, 0, (LPARAM)szCat);
         }
         HWND hList = GetDlgItem(hDlg, IDC_PREF_TAB);
         RECT rcList, rcDlg;
@@ -16685,8 +16783,7 @@ void ApplyLoadResult(LoadJob* pJob)
     // on screen in hex — the note just explains WHY it is not a picture.
     if (pJob->bImgNoCodec)
         StatusFlash(ImageFmtIsVideo(pJob->imgFmt)
-            ? L"No video codec for this format (shown as hex)."
-            : L"No image codec for this format (shown as hex).");
+             ? Tr(L"No video codec for this format (shown as hex).") : Tr(L"No image codec for this format (shown as hex)."));
     delete pJob;
 }
 
@@ -16984,7 +17081,7 @@ static void FormatU64Locale(WCHAR* pszDst, int cchDst, ULONGLONG ull)
     }
     for (int g = 0; g < cSeps; g++)
     {
-        const WCHAR* q = s_li.szThousand;          // 17.21 FIX: s_li is const (magic static) — the old
+        const WCHAR* q = s_li.szThousand;          // 17.22 FIX: s_li is const (magic static) — the old
         while (*q != L'\0') { *w++ = *q++; }      // non-const pointer was C2440 on MSVC
         memcpy(w, szRaw + i, (size_t)s_li.dwGrouping * sizeof(WCHAR));
         w += (int)s_li.dwGrouping;
@@ -19783,7 +19880,7 @@ static bool ClipboardSetText(HWND hOwner, const WCHAR* psz, int cch, bool bAppen
             GlobalFree(hMem);               // 6.01: the clipboard did not take the block: it is still ours
             // 13.42: EmptyClipboard already destroyed the previous content — do
             // not fail SILENTLY on top of the data loss.
-            StatusFlash(L"Copy failed; the clipboard was cleared.");
+            StatusFlash(Tr(L"Copy failed; the clipboard was cleared."));
         }
     }
     catch (...)
@@ -19812,7 +19909,7 @@ static void TV_CopySel(bool bAppend)
 {
     if (g_tv->iSelStart == g_tv->iSelEnd || g_tv->pText == nullptr)
     {
-        if (bAppend) StatusFlash(L"Nothing selected to append.");
+        if (bAppend) StatusFlash(Tr(L"Nothing selected to append."));
         return;
     }
     // 12.01: CSV table → clipboard as real TSV (tabs between cells)
@@ -19860,7 +19957,7 @@ static void TV_CopySel(bool bAppend)
                 if (!tsv.empty())
                 {
                     const bool bOk = ClipboardSetText(g_tv->hWnd, tsv.c_str(), (int)tsv.size(), false);
-                    StatusFlash(bOk ? L"CSV: copied as TSV." : L"Could not copy — the clipboard may be in use.");
+                    StatusFlash(bOk  ? Tr(L"CSV: copied as TSV.") : Tr(L"Could not copy — the clipboard may be in use."));
                     return;
                 }
             }
@@ -19871,7 +19968,7 @@ static void TV_CopySel(bool bAppend)
     const bool bOk = ClipboardSetText(g_tv->hWnd, g_tv->pText + iStart, iEnd - iStart, bAppend);
     if (bAppend && bOk)
     {
-        StatusFlash(L"Appended to clipboard.");
+        StatusFlash(Tr(L"Appended to clipboard."));
     }
     else if (!bOk)
     {
@@ -19879,7 +19976,7 @@ static void TV_CopySel(bool bAppend)
         // the user read it as "the viewer is broken". The retry inside
         // ClipboardSetText already cleared the transient window; this is the
         // real failure (clipboard locked by another process, OOM).
-        StatusFlash(bAppend ? L"Could not append to the clipboard." : L"Could not copy — the clipboard may be in use.");
+        StatusFlash(bAppend  ? Tr(L"Could not append to the clipboard.") : Tr(L"Could not copy — the clipboard may be in use."));
     }
 }
 
@@ -19931,11 +20028,11 @@ static void TV_CopyColumn(void)
     }
     if (col.empty())
     {
-        StatusFlash(L"Column is empty on the selected lines.");
+        StatusFlash(Tr(L"Column is empty on the selected lines."));
         return;
     }
     if (ClipboardSetText(g_tv->hWnd, col.c_str(), (int)col.size(), false))
-        StatusFlash(L"Column copied.");
+        StatusFlash(Tr(L"Column copied."));
 }
 
 
@@ -23602,6 +23699,7 @@ static void Stage4MoreNow(void)
 static const WCHAR** g_pLangKeys = nullptr;    // key pointers (English text)
 static const WCHAR** g_pLangVals = nullptr;    // value pointers (translation)
 static int   g_cLang = 0;                      // pair count
+static int LangPairCount(void) { return g_cLang; }  // 17.22: visible above via forward decl
 static bool  g_bLangLoaded = false;            // the load ran (success or not)
 static WCHAR* g_pLangDoc = nullptr;           // 17.10: the doc buffer (owned; the 17.00 form leaked it — the live reload needs the pointer to free it)
 // 17.01 PERF: first-character bucket index (A..Z, a..z fold) + intrusive next
@@ -23679,6 +23777,15 @@ static bool LangCatalogLoad(const WCHAR* pszPath)
             }
             cch = (cw2 > 0) ? (size_t)cw2 : 0;
             pDoc[cch] = L'\0';
+            // 17.22: strip a leading UTF-8 BOM (U+FEFF) so the first catalogue
+            // line is not poisoned into "\xFEFF; comment" (which is neither a
+            // comment nor a key=value pair).
+            if (cch > 0 && pDoc[0] == 0xFEFF)
+            {
+                memmove(pDoc, pDoc + 1, cch * sizeof(WCHAR));
+                cch--;
+                pDoc[cch] = L'\0';
+            }
         }
     }
     delete[] pRaw;
@@ -23789,16 +23896,36 @@ static void LangListCatalogs(std::vector<std::wstring>& codes)
     std::vector<std::wstring> v;
     do
     {
-        // "4More-es.ini" → "es"
+        // "4More-es.ini" → "es". 17.22 FIX: the match is CASE-INSENSITIVE now
+        // and the code is folded to lower case. FindFirstFileW's pattern is
+        // case-insensitive, so "4MORE-ES.ini" / "4more-es.ini" were FOUND by
+        // the search and then DROPPED by this exact-case hand parse — the
+        // language combo listed no catalogue while LangInit still loaded the
+        // same file (GetFileAttributesW is case-insensitive): UI translated,
+        // combo showing only "Auto / English (Builtin)". The stored code is
+        // the file name's letters folded to lower ("ES" → "es"), matching the
+        // INI's Language= spelling and g_szLangPref's comparisons (lstrcmpiW
+        // is case-insensitive too, but the lower-case form keeps CB_GETLBTEXT
+        // round-trips byte-identical to what LangInit would load).
+        // A duplicated code (es + ES both present) becomes ONE row.
         const WCHAR* pName = fd.cFileName;
-        if (lstrlenW(pName) == 12 && pName[0] == L'4' && pName[1] == L'M' && pName[2] == L'o' && pName[3] == L'r' && pName[4] == L'e' && pName[5] == L'-' &&
-            pName[8] == L'.' && pName[9] == L'i' && pName[10] == L'n' && pName[11] == L'i')
+        if (lstrlenW(pName) == 12)
         {
-            v.push_back(std::wstring(pName + 6, pName + 8));
+            // fold the two code letters to lower case ("ES" → "es"), the
+            // spelling g_szLangPref and the INI's Language= key use
+            WCHAR c0 = pName[6];
+            WCHAR c1 = pName[7];
+            if (c0 >= L'A' && c0 <= L'Z') c0 = (WCHAR)(c0 - L'A' + L'a');
+            if (c1 >= L'A' && c1 <= L'Z') c1 = (WCHAR)(c1 - L'A' + L'a');
+            if ((c0 >= L'a' && c0 <= L'z') && (c1 >= L'a' && c1 <= L'z'))
+            {
+                v.push_back(std::wstring(1, c0) + std::wstring(1, c1));
+            }
         }
     } while (FindNextFileW(hFind, &fd));
     FindClose(hFind);
     std::sort(v.begin(), v.end());            // stable menu order
+    v.erase(std::unique(v.begin(), v.end()), v.end());   // es + ES = one row
     codes.swap(v);
 }
 
@@ -23848,16 +23975,45 @@ static void LangInit(void)
         else return;   // no mapping for this language: English
     }
     if (szCode[0] == L'\0' || !lstrcmpiW(szCode, L"en")) return;   // explicit English
-    // 4More-XX.ini beside the executable (same directory as 4More.ini)
-    WCHAR szDir[MAX_PATH] = {};
-    lstrcpynW(szDir, g_szIniPath, MAX_PATH);
-    LPWSTR pszSlash = (LPWSTR)wcsrchr(szDir, L'\\');
-    if (pszSlash == nullptr) return;
-    *pszSlash = L'\0';
+    // 17.22: search the catalogue beside the INI, beside the .exe, and in the
+    // process CWD — portable / mis-copied installs still resolve 4More-XX.ini.
     WCHAR szFile[MAX_PATH];
-    wnsprintfW(szFile, (int)_countof(szFile), L"%s\\4More-%s.ini", szDir, szCode);
-    if (GetFileAttributesW(szFile) == INVALID_FILE_ATTRIBUTES) return;   // no catalogue: English
-    LangCatalogLoad(szFile);                    // 17.19: the path is not kept (g_szLangIni was write-only — removed)
+    WCHAR szDir[MAX_PATH];
+    // 1) directory of 4More.ini
+    if (g_szIniPath[0] != L'\0')
+    {
+        lstrcpynW(szDir, g_szIniPath, MAX_PATH);
+        LPWSTR pszSlash = (LPWSTR)wcsrchr(szDir, L'\\');
+        if (pszSlash != nullptr)
+        {
+            *pszSlash = L'\0';
+            wnsprintfW(szFile, (int)_countof(szFile), L"%s\\4More-%s.ini", szDir, szCode);
+            if (GetFileAttributesW(szFile) != INVALID_FILE_ATTRIBUTES && LangCatalogLoad(szFile))
+                return;
+        }
+    }
+    // 2) directory of the running module
+    {
+        WCHAR szMod[MAX_PATH] = {};
+        if (GetModuleFileNameW(nullptr, szMod, MAX_PATH) > 0)
+        {
+            LPWSTR pszSlash = (LPWSTR)wcsrchr(szMod, L'\\');
+            if (pszSlash != nullptr)
+            {
+                *pszSlash = L'\0';
+                wnsprintfW(szFile, (int)_countof(szFile), L"%s\\4More-%s.ini", szMod, szCode);
+                if (GetFileAttributesW(szFile) != INVALID_FILE_ATTRIBUTES && LangCatalogLoad(szFile))
+                    return;
+            }
+        }
+    }
+    // 3) process current directory
+    if (GetCurrentDirectoryW(MAX_PATH, szDir) > 0)
+    {
+        wnsprintfW(szFile, (int)_countof(szFile), L"%s\\4More-%s.ini", szDir, szCode);
+        if (GetFileAttributesW(szFile) != INVALID_FILE_ATTRIBUTES)
+            LangCatalogLoad(szFile);
+    }
 }
 
 // Translate ONE literal: the English text is the KEY. Returns the parameter
@@ -23930,9 +24086,11 @@ static void TrCaption(WCHAR* pszDst, int cchDst, const WCHAR* pszCaption)
     }
     szKey[k] = L'\0';
     const WCHAR* pszTr = Tr(szKey);
-    if (pszTr == szKey)
+    // 17.22: identity means "no catalogue hit". Pointer equality covers the
+    // common path (Tr returns the input key); content equality covers any
+    // future trampoline that copies the key into a scratch buffer.
+    if (pszTr == nullptr || pszTr == szKey || lstrcmpW(pszTr, szKey) == 0)
     {
-        // no translation: keep the caption whole — mnemonics and all
         lstrcpynW(pszDst, pszCaption, cchDst);
         return;
     }
@@ -23957,21 +24115,30 @@ static void LangMenuWalk(HMENU hMenu)
     const int c = GetMenuItemCount(hMenu);
     for (int i = 0; i < c; i++)
     {
+        // 17.22: STRING + ID + SUBMENU + STATE together so SetMenuItemInfoW
+        // cannot drop a POPUP's submenu handle (seen on some builds when only
+        // MIIM_STRING was set). ModifyMenuW is the fallback write path.
         MENUITEMINFOW mii = {};
         mii.cbSize = sizeof(mii);
-        mii.fMask = MIIM_STRING | MIIM_FTYPE;
+        mii.fMask = MIIM_STRING | MIIM_FTYPE | MIIM_ID | MIIM_SUBMENU | MIIM_STATE;
         WCHAR szBuf[256];
         mii.dwTypeData = szBuf;
-        mii.cch = _countof(szBuf);
-        if (GetMenuItemInfoW(hMenu, (UINT)i, TRUE, &mii) && (mii.fType & MFT_STRING) != 0 && szBuf[0] != L'\0')
+        mii.cch = (UINT)_countof(szBuf);
+        if (GetMenuItemInfoW(hMenu, (UINT)i, TRUE, &mii)
+            && (mii.fType & MFT_SEPARATOR) == 0
+            && szBuf[0] != L'\0')
         {
             WCHAR szNew[256];
             TrCaption(szNew, _countof(szNew), szBuf);
-            if (lstrcmpW(szNew, szBuf) != 0)            // unchanged text: no write
+            if (lstrcmpW(szNew, szBuf) != 0)
             {
-                mii.dwTypeData = szNew;
-                mii.cch = lstrlenW(szNew);
-                SetMenuItemInfoW(hMenu, (UINT)i, TRUE, &mii);
+                MENUITEMINFOW set = {};
+                set.cbSize = sizeof(set);
+                set.fMask = MIIM_STRING;
+                set.dwTypeData = szNew;
+                set.cch = (UINT)lstrlenW(szNew);
+                if (!SetMenuItemInfoW(hMenu, (UINT)i, TRUE, &set))
+                    ModifyMenuW(hMenu, (UINT)i, MF_BYPOSITION | MF_STRING, mii.wID, szNew);
             }
         }
         HMENU hSub = GetSubMenu(hMenu, i);
@@ -23981,12 +24148,30 @@ static void LangMenuWalk(HMENU hMenu)
 }
 
 // The menu BAR of a window (its popups walk with LangMenuWalk).
+// 17.22: ALWAYS reload the bar from the English resource first. After a
+// live language switch the on-screen captions are already translated; walking
+// them again would look up Spanish/Italian keys and find nothing. Reloading
+// restores the English source, rewires dynamic popups (Recent / Encoding),
+// then translates once from English → active catalogue.
 static void LangApplyMenuBar(HWND hWnd)
 {
     if (hWnd == nullptr) return;
-    HMENU hBar = GetMenu(hWnd);
-    if (hBar != nullptr)
-        LangMenuWalk(hBar);
+    HMENU hOld = GetMenu(hWnd);
+    HMENU hBar = LoadMenuW(hInst, MAKEINTRESOURCEW(IDC_MY4MORE));
+    if (hBar == nullptr)
+    {
+        // resource missing: best-effort walk of whatever is on the window
+        if (hOld != nullptr) LangMenuWalk(hOld);
+        return;
+    }
+    SetMenu(hWnd, hBar);
+    if (hOld != nullptr && hOld != hBar)
+        DestroyMenu(hOld);
+    // dynamic popups rebuilt against the fresh English bar
+    EnsureRecentMenu();
+    EncInstallViewMenu(FindSubMenuWithCommand(hWnd, ID_VIEW_ANSI), EncApplyFromMenu);
+    LangMenuWalk(hBar);
+    DrawMenuBar(hWnd);
 }
 
 // One dialog: the caption first, then every child that OWNS a caption.
@@ -26447,7 +26632,7 @@ void ApplyView(void)
         iView = VIEW_HEX;
         UpdateViewMenu();
         if (bImgNoCodec)                    // 13.45: say why, don't just flip to hex
-            StatusFlash(L"No image codec for this format (shown as hex).");
+            StatusFlash(Tr(L"No image codec for this format (shown as hex)."));
     }
     else
     {
@@ -27594,7 +27779,7 @@ static const WCHAR* FindPatternFrom(const WCHAR* pszText, DWORD dwFrom)
         const std::wregex* pre = GetCachedRegex();
         if (pre == nullptr)
         {
-            StatusFlash(L"Invalid regular expression.");
+            StatusFlash(Tr(L"Invalid regular expression."));
             return nullptr;
         }
         try
@@ -27621,7 +27806,7 @@ static const WCHAR* FindPatternFrom(const WCHAR* pszText, DWORD dwFrom)
         {
             // 6.01: std::regex_error (complexity / stack) or bad_alloc on a huge segment:
             // before, the exception left the window procedure and killed the program
-            StatusFlash(L"The regular expression is too complex for this text.");
+            StatusFlash(Tr(L"The regular expression is too complex for this text."));
         }
         return nullptr;
     }
@@ -27854,7 +28039,7 @@ void SearchPrev(bool bShowError)
         const std::wregex* pre = GetCachedRegex();
         if (pre == nullptr)
         {
-            StatusFlash(L"Invalid regular expression.");
+            StatusFlash(Tr(L"Invalid regular expression."));
             return;
         }
         const WCHAR* pSeg = g_tv->pText;
@@ -27900,7 +28085,7 @@ void SearchPrev(bool bShowError)
         {
             // 6.01: std::regex_error (complexity / stack) or bad_alloc on a huge segment:
             // before, the exception left the window procedure and killed the program.
-            StatusFlash(L"The regular expression is too complex for this text.");
+            StatusFlash(Tr(L"The regular expression is too complex for this text."));
         }
         if (iBefore >= 0)
         {
@@ -27998,7 +28183,7 @@ void FindAllMatches(void)
     }
     if (g_tv->pText == nullptr || g_tv->cch <= 0)
     {
-        StatusFlash(L"No text to search.");
+        StatusFlash(Tr(L"No text to search."));
         return;
     }
     int cHits = 0;
@@ -28015,7 +28200,7 @@ void FindAllMatches(void)
         const std::wregex* pre = GetCachedRegex();
         if (pre == nullptr)
         {
-            AppMsgBox(hWndMain, L"Invalid regular expression.", L"Find All", MB_OK | MB_ICONWARNING);
+            AppMsgBox(hWndMain, Tr(L"Invalid regular expression."), Tr(L"Find All"), MB_OK | MB_ICONWARNING);
             return;
         }
         const WCHAR* p = g_tv->pText;
@@ -28084,7 +28269,7 @@ void FindAllMatches(void)
         }
         catch (...)
         {
-            AppMsgBox(hWndMain, L"The regular expression is too complex for this text.", L"Find All", MB_OK | MB_ICONWARNING);   // 6.01: was an unhandled exception
+            AppMsgBox(hWndMain, Tr(L"The regular expression is too complex for this text."), Tr(L"Find All"), MB_OK | MB_ICONWARNING);   // 6.01: was an unhandled exception
             return;
         }
     }
@@ -28297,14 +28482,14 @@ void PrintCurrentView(void)
     }
     else if (bDone)
     {
-        StatusFlash(bTruncated ? L"Print job sent (cut at 2000 pages)." : L"Print job sent.");
+        StatusFlash(bTruncated  ? Tr(L"Print job sent (cut at 2000 pages).") : Tr(L"Print job sent."));
     }
     else
     {
         // 9.06: StartDocW failed (no printer, spooler down, job refused): the
         // dialog succeeded but nothing was queued, and the status bar stayed
         // silent about it.
-        StatusFlash(L"Could not start the print job.");
+        StatusFlash(Tr(L"Could not start the print job."));
     }
 }
 
@@ -29907,7 +30092,7 @@ static void CsvRender(int iKeepLine, int iKeepCol)
     WCHAR* pNew = AllocViewText((DWORD)out.size());
     if (pNew == nullptr)
     {
-        StatusFlash(L"Not enough memory for CSV view.");
+        StatusFlash(Tr(L"Not enough memory for CSV view."));
         return;
     }
     memcpy(pNew, out.c_str(), out.size() * sizeof(WCHAR));
@@ -29991,7 +30176,7 @@ static int CsvCaretCol(int* pLine)
 static bool CsvReady(void)
 {
     if (g_bCsvMode && g_csvValid) return true;
-    StatusFlash(L"CSV columns: switch to the CSV table first (View > Mode > CSV / TSV Table).");
+    StatusFlash(Tr(L"CSV columns: switch to the CSV table first (View > Mode > CSV / TSV Table)."));
     MessageBeep(MB_ICONASTERISK);
     return false;
 }
@@ -30211,7 +30396,7 @@ void ApplyCsvMode(bool bOn)
     // single entry point: the filter wins, F6 comes back after Ctrl+Shift+G.
     if (bOn && g_bFilter)
     {
-        StatusFlash(L"Turn the filter off first (Ctrl+Shift+G), then CSV.");
+        StatusFlash(Tr(L"Turn the filter off first (Ctrl+Shift+G), then CSV."));
         return;
     }
     if (bOn && g_iTreeMode != TREE_NONE)
@@ -30230,7 +30415,7 @@ void ApplyCsvMode(bool bOn)
         if (iView == VIEW_HEX)
         {
             UpdateViewMenu();
-            StatusFlash(L"CSV needs a text view.");
+            StatusFlash(Tr(L"CSV needs a text view."));
             return;
         }
     }
@@ -30259,14 +30444,14 @@ void ApplyCsvMode(bool bOn)
         {
             g_bCsvMode = false;
             g_csvValid = false;
-            StatusFlash(L"No DBF data loaded.");
+            StatusFlash(Tr(L"No DBF data loaded."));
             return;
         }
         if (!DbfParse(pFileBytes, cbFile, g_szCurrentFile))
         {
             g_bCsvMode = false;
             g_csvValid = false;
-            StatusFlash(L"Not a readable DBF / DBK table.");
+            StatusFlash(Tr(L"Not a readable DBF / DBK table."));
             return;
         }
         // 10.06: detector picks HEX for binary DBF; the table is text — leave
@@ -30285,7 +30470,7 @@ void ApplyCsvMode(bool bOn)
         {
             g_bCsvMode = false;
             g_csvValid = false;
-            StatusFlash(L"No text to format as CSV.");
+            StatusFlash(Tr(L"No text to format as CSV."));
             return;
         }
         const WCHAR* pText = g_tv->pText;
@@ -30333,7 +30518,7 @@ void ApplyCsvMode(bool bOn)
             // 12.06: large tables — flash so the status bar updates before the
             // (still synchronous) parse; virtual ListView was the bigger win.
             if (cch > 512 * 1024)
-                StatusFlash(L"CSV: parsing…");
+                StatusFlash(Tr(L"CSV: parsing…"));
             CsvParse(pText, cch, delim);
         }
     }                                       // copies the cells: the page text is replaced below
@@ -30341,7 +30526,7 @@ void ApplyCsvMode(bool bOn)
     {
         g_bCsvMode = false;
         g_csvValid = false;
-        StatusFlash(L"No text to format as CSV.");
+        StatusFlash(Tr(L"No text to format as CSV."));
         return;
     }
     CsvStats();
@@ -31064,11 +31249,11 @@ void ToggleTail(void)
             // Start from the END of the file, like a tail tool.
             LoadPage(LastPageBase(g_cbFileTotal), true);
         }
-        StatusFlash(L"Tail on — following end of file");
+        StatusFlash(Tr(L"Tail on — following end of file"));
     }
     else
     {
-        StatusFlash(L"Tail off");
+        StatusFlash(Tr(L"Tail off"));
     }
     // 6.22: with tail off the timer STAYS armed: it drives the change watcher (WatchTick).
 }
@@ -31472,7 +31657,7 @@ void ToggleBookmark(void)
     {
         // 6.22: a bookmark's line number means nothing in the filtered subset;
         // leaving it on would anchor to the wrong line of the full page.
-        StatusFlash(L"Turn the filter off first (Ctrl+Shift+G), then bookmark.");
+        StatusFlash(Tr(L"Turn the filter off first (Ctrl+Shift+G), then bookmark."));
         return;
     }
     if (g_bCsvMode && g_csvValid)
@@ -31482,7 +31667,7 @@ void ToggleBookmark(void)
         // page's line breaks — the stored offset was wrong even unsorted and
         // arbitrary after a sort, and it persisted to the INI. Same rationale
         // as the filter guard above.
-        StatusFlash(L"Bookmarks need the raw text view (Mode > Text).");
+        StatusFlash(Tr(L"Bookmarks need the raw text view (Mode > Text)."));
         return;
     }
     if (pFileBytes == nullptr || cbFile == 0)
@@ -31515,7 +31700,7 @@ void ToggleBookmark(void)
             }
             g_cBookmarks--;
             TV_GutterRepaint();     // 5.8: the dot of this line goes away now
-            StatusFlash(L"Bookmark cleared.");
+            StatusFlash(Tr(L"Bookmark cleared."));
             return;
         }
     }
@@ -31559,7 +31744,7 @@ void ToggleBookmark(void)
     g_pBookmarkOffs[iIns] = qwOff;
     g_cBookmarks++;
     TV_GutterRepaint();     // 5.8: the dot of this line shows up now
-    StatusFlash(L"Bookmark set.");
+    StatusFlash(Tr(L"Bookmark set."));
 }
 
 void NextBookmark(bool bForward)
@@ -31571,7 +31756,7 @@ void NextBookmark(bool bForward)
     if (g_bFilter)
     {
         // 6.22: bookmark lines mean nothing in the filtered subset (see ToggleBookmark)
-        StatusFlash(L"Turn the filter off first (Ctrl+Shift+G), then jump to bookmarks.");
+        StatusFlash(Tr(L"Turn the filter off first (Ctrl+Shift+G), then jump to bookmarks."));
         return;
     }
     if (g_cBookmarks == 0)
@@ -31669,7 +31854,7 @@ INT_PTR CALLBACK GoToProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
             const int iKind = ParseGotoText(szValue, &qwVal);
             if (iKind == 0)
             {
-                AppMsgBox(hDlg, L"Enter a number (0x prefix = hexadecimal), a percentage of the file (50%) or a relative line (+10 / -5).", L"Go To", MB_OK | MB_ICONWARNING);
+                AppMsgBox(hDlg, Tr(L"Enter a number (0x prefix = hexadecimal), a percentage of the file (50%) or a relative line (+10 / -5)."), Tr(L"Go To"), MB_OK | MB_ICONWARNING);
                 return (INT_PTR)TRUE;
             }
             bool bLine = (IsDlgButtonChecked(hDlg, IDC_GOTO_LINE) == BST_CHECKED);
@@ -32066,7 +32251,7 @@ INT_PTR CALLBACK FindBytesProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
             GetDlgItemTextW(hDlg, IDC_BYTES_EDIT, szPat, _countof(szPat));
             if (szPat[0] == L'\0')
             {
-                AppMsgBox(hDlg, L"Enter a pattern.", L"Find Bytes", MB_OK | MB_ICONWARNING);
+                AppMsgBox(hDlg, Tr(L"Enter a pattern."), Tr(L"Find Bytes"), MB_OK | MB_ICONWARNING);
                 return (INT_PTR)TRUE;
             }
             bool bHex = (IsDlgButtonChecked(hDlg, IDC_BYTES_HEX) == BST_CHECKED);
@@ -32101,7 +32286,7 @@ INT_PTR CALLBACK FindBytesProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
                     }
                     else
                     {
-                        AppMsgBox(hDlg, L"The hex pattern may only contain digits 0-9 and letters A-F.", L"Find Bytes", MB_OK | MB_ICONWARNING);
+                        AppMsgBox(hDlg, Tr(L"The hex pattern may only contain digits 0-9 and letters A-F."), Tr(L"Find Bytes"), MB_OK | MB_ICONWARNING);
                         return (INT_PTR)TRUE;
                     }
                     if (cDigits == 0)
@@ -32124,12 +32309,12 @@ INT_PTR CALLBACK FindBytesProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
                 }
                 if (bOverflow)
                 {
-                    AppMsgBox(hDlg, L"The pattern is too long (128 bytes maximum).", L"Find Bytes", MB_OK | MB_ICONWARNING);
+                    AppMsgBox(hDlg, Tr(L"The pattern is too long (128 bytes maximum)."), Tr(L"Find Bytes"), MB_OK | MB_ICONWARNING);
                     return (INT_PTR)TRUE;
                 }
                 if (cDigits != 0)
                 {
-                    AppMsgBox(hDlg, L"The hex pattern needs an even number of digits.", L"Find Bytes", MB_OK | MB_ICONWARNING);
+                    AppMsgBox(hDlg, Tr(L"The hex pattern needs an even number of digits."), Tr(L"Find Bytes"), MB_OK | MB_ICONWARNING);
                     return (INT_PTR)TRUE;
                 }
             }
@@ -32159,7 +32344,7 @@ INT_PTR CALLBACK FindBytesProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
                         }
                         if (cbPat + 4 > sizeof(bPat))
                         {
-                            AppMsgBox(hDlg, L"The pattern is too long (32 characters maximum in UTF-32).", L"Find Bytes", MB_OK | MB_ICONWARNING);
+                            AppMsgBox(hDlg, Tr(L"The pattern is too long (32 characters maximum in UTF-32)."), Tr(L"Find Bytes"), MB_OK | MB_ICONWARNING);
                             return (INT_PTR)TRUE;
                         }
                         if (iView == VIEW_UTF32BE)
@@ -32177,7 +32362,7 @@ INT_PTR CALLBACK FindBytesProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
                     const int nUnits = lstrlenW(szPat);
                     if ((size_t)nUnits * 2 > sizeof(bPat))
                     {
-                        AppMsgBox(hDlg, L"The pattern is too long (64 characters maximum in UTF-16).", L"Find Bytes", MB_OK | MB_ICONWARNING);
+                        AppMsgBox(hDlg, Tr(L"The pattern is too long (64 characters maximum in UTF-16)."), Tr(L"Find Bytes"), MB_OK | MB_ICONWARNING);
                         return (INT_PTR)TRUE;
                     }
                     for (int k = 0; k < nUnits; k++)
@@ -32197,7 +32382,7 @@ INT_PTR CALLBACK FindBytesProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
                     const int nCh = lstrlenW(szPat);
                     if ((size_t)nCh > sizeof(bPat))
                     {
-                        AppMsgBox(hDlg, L"The pattern is too long (128 characters maximum).", L"Find Bytes", MB_OK | MB_ICONWARNING);
+                        AppMsgBox(hDlg, Tr(L"The pattern is too long (128 characters maximum)."), Tr(L"Find Bytes"), MB_OK | MB_ICONWARNING);
                         return (INT_PTR)TRUE;
                     }
                     for (int k = 0; k < nCh; k++)
@@ -32231,7 +32416,7 @@ INT_PTR CALLBACK FindBytesProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
                         // than the ones typed (accents/emoji): say so instead.
                         if (GetLastError() == ERROR_INSUFFICIENT_BUFFER)
                         {
-                            AppMsgBox(hDlg, L"The pattern is too long (126 bytes maximum).", L"Find Bytes", MB_OK | MB_ICONWARNING);
+                            AppMsgBox(hDlg, Tr(L"The pattern is too long (126 bytes maximum)."), Tr(L"Find Bytes"), MB_OK | MB_ICONWARNING);
                             return (INT_PTR)TRUE;
                         }
                         cb = WideCharToMultiByte(CP_ACP, 0, szPat, -1, (LPSTR)bPat, (int)sizeof(bPat) - 1, nullptr, nullptr);
@@ -32241,7 +32426,7 @@ INT_PTR CALLBACK FindBytesProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
             }
             if (cbPat == 0)
             {
-                AppMsgBox(hDlg, L"Enter a pattern.", L"Find Bytes", MB_OK | MB_ICONWARNING);
+                AppMsgBox(hDlg, Tr(L"Enter a pattern."), Tr(L"Find Bytes"), MB_OK | MB_ICONWARNING);
                 return (INT_PTR)TRUE;
             }
             (void)lstrcpynW(g_szBytesPattern, szPat, _countof(g_szBytesPattern));  // dialog default next time
@@ -33569,13 +33754,13 @@ void ToggleContextMenu(void)
     if (CtxMenuIsInstalled())
     {
         CtxMenuUninstall();
-        StatusFlash(L"Context menu / Send To removed.");
+        StatusFlash(Tr(L"Context menu / Send To removed."));
     }
     else
     {
         if (CtxMenuInstall())
         {
-            StatusFlash(L"Context menu / Send To installed.");
+            StatusFlash(Tr(L"Context menu / Send To installed."));
         }
         else
         {
@@ -34061,7 +34246,7 @@ static void DocToggleXmlView(void)
 {
     if (!g_bDocMode || g_pDocXmlRaw == nullptr || g_cbDocXmlRaw == 0)
     {
-        StatusFlash(L"No document text/XML pair to toggle.");
+        StatusFlash(Tr(L"No document text/XML pair to toggle."));
         return;
     }
     if (g_bDocText)
@@ -34076,7 +34261,7 @@ static void DocToggleXmlView(void)
         iView = VIEW_UTF8;
         ShowViewSafely();
         UpdateViewMenu();
-        StatusFlash(L"Document: raw XML.");
+        StatusFlash(Tr(L"Document: raw XML."));
         return;
     }
     size_t cchOut = 0;
@@ -34084,7 +34269,7 @@ static void DocToggleXmlView(void)
     if (harvested == nullptr || cchOut == 0)
     {
         delete[] harvested;
-        StatusFlash(L"Document: harvest failed.");
+        StatusFlash(Tr(L"Document: harvest failed."));
         return;
     }
     int cbU8 = WideCharToMultiByte(CP_UTF8, 0, harvested, (int)cchOut, nullptr, 0, nullptr, nullptr);
@@ -34100,7 +34285,7 @@ static void DocToggleXmlView(void)
     iView = VIEW_UTF8;
     ShowViewSafely();
     UpdateViewMenu();
-    StatusFlash(L"Document: readable text.");
+    StatusFlash(Tr(L"Document: readable text."));
 }
 
 
@@ -34121,7 +34306,7 @@ void EnterZipMode(LPCWSTR pszPath)
         // 9.02: never replace g_pZip under the extract worker. ZipFree defers
         // while a job runs, so an archive opened (and assigned) here would
         // hand the NEW archive to the old job's deferred close.
-        StatusFlash(L"Busy extracting a ZIP member — try again when it finishes.");
+        StatusFlash(Tr(L"Busy extracting a ZIP member — try again when it finishes."));
         return;
     }
     const char* err = nullptr;
@@ -34137,7 +34322,7 @@ void EnterZipMode(LPCWSTR pszPath)
             StatusFlash(flash);
         }
         else
-            StatusFlash(L"ZIP: cannot open — opening as raw file.");
+            StatusFlash(Tr(L"ZIP: cannot open — opening as raw file."));
         StartAsyncLoad(pszPath);
         return;
     }
@@ -34261,7 +34446,7 @@ void EnterZipMode(LPCWSTR pszPath)
             return;
         }
     }
-    StatusFlash(L"ZIP — arrows select, Enter opens member, ESC closes ZIP to Lister.");
+    StatusFlash(Tr(L"ZIP — arrows select, Enter opens member, ESC closes ZIP to Lister."));
 }
 
 static unsigned __stdcall ZipExtractThreadProc(void* p)
@@ -34438,13 +34623,13 @@ static void ZipStartExtract(unsigned iEntry, bool bXlsx)
     if (g_pJob != nullptr)
     {
         g_bZipOpenAsFile = false;
-        StatusFlash(L"Busy loading a file — try again when it finishes.");
+        StatusFlash(Tr(L"Busy loading a file — try again when it finishes."));
         return;
     }
     if (g_pZipJob != nullptr)
     {
         g_bZipOpenAsFile = false;
-        StatusFlash(L"Busy extracting a ZIP member — try again when it finishes.");
+        StatusFlash(Tr(L"Busy extracting a ZIP member — try again when it finishes."));
         return;
     }
     const unsigned n = ZipCount(g_pZip);
@@ -34463,7 +34648,7 @@ static void ZipStartExtract(unsigned iEntry, bool bXlsx)
     if (isDir)
     {
         g_bZipOpenAsFile = false;
-        StatusFlash(L"ZIP: directory entry — pick a file.");
+        StatusFlash(Tr(L"ZIP: directory entry — pick a file."));
         return;
     }
 
@@ -34485,7 +34670,7 @@ static void ZipStartExtract(unsigned iEntry, bool bXlsx)
     if (pJob == nullptr)
     {
         g_bZipOpenAsFile = false;
-        StatusFlash(L"ZIP: out of memory.");
+        StatusFlash(Tr(L"ZIP: out of memory."));
         return;
     }
     pJob->iEntry = iEntry;
@@ -34504,7 +34689,7 @@ static void ZipStartExtract(unsigned iEntry, bool bXlsx)
     g_pZipJob = pJob;
     g_iZipSel = (int)iEntry;
 
-    StatusFlash(L"Extracting ZIP member… (ESC cancels)");
+    StatusFlash(Tr(L"Extracting ZIP member… (ESC cancels)"));
     // 11.04: the SB_SETTEXTW that used to follow overwrote pane 0 the same
     // instant — the ESC hint (which lives only in the flash) could never show.
 
@@ -34527,7 +34712,7 @@ static void ZipStartExtract(unsigned iEntry, bool bXlsx)
         g_bZipOpenAsFile = false;
         g_pZipJob = nullptr;
         delete pJob;
-        StatusFlash(L"ZIP: could not start extract thread.");
+        StatusFlash(Tr(L"ZIP: could not start extract thread."));
         return;
     }
     // Keep the handle for WM_DESTROY's join; the done path (ZipApplyExtractResult)
@@ -34580,7 +34765,7 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
     {
         g_bZipOpenAsFile = false;   // 10.15: do not leave F3 intent sticky after cancel
         delete pJob;
-        StatusFlash(L"ZIP extract cancelled.");
+        StatusFlash(Tr(L"ZIP extract cancelled."));
         return;
     }
 
@@ -34807,14 +34992,14 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
         }
         else
         {
-            StatusFlash(L"ZIP: could not render the member.");
+            StatusFlash(Tr(L"ZIP: could not render the member."));
             delete pJob;
             return;
         }
     }
     else if (!ShowViewSafely())
     {
-        StatusFlash(L"ZIP: could not render the member.");
+        StatusFlash(Tr(L"ZIP: could not render the member."));
         delete pJob;
         return;
     }
@@ -34835,7 +35020,7 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
         UpdateTitleForDoc();   // 15.09: the composer — this hand-rolled twin DROPPED the "(n / m files)" ordinal the composer adds
     TabStripInvalidate();           // 11.00
     UpdateStatusBar(true);
-    StatusFlash(L"ZIP member in memory — ESC returns to the archive list.");
+    StatusFlash(Tr(L"ZIP member in memory — ESC returns to the archive list."));
     delete pJob;
 }
 
@@ -34864,7 +35049,7 @@ static void ZipViewSibling(int delta)
         return;
     if (g_pZipJob != nullptr)
     {
-        StatusFlash(L"Busy extracting a ZIP member…");
+        StatusFlash(Tr(L"Busy extracting a ZIP member…"));
         return;
     }
     const int n = (int)ZipCount(g_pZip);
@@ -34886,7 +35071,7 @@ static void ZipViewSibling(int delta)
     lstrcpynW(szArc, g_szZipPath, MAX_PATH);
     if (szArc[0] == L'\0')
     {
-        StatusFlash(L"ZIP: no more members in this archive.");
+        StatusFlash(Tr(L"ZIP: no more members in this archive."));
         MessageBeep(MB_ICONASTERISK);
         return;
     }
@@ -34930,7 +35115,7 @@ static void ZipReturnFromEntry(void)
     iView = VIEW_UTF16;
     g_iLastTextView = VIEW_UTF16;
     ZipRefreshView();
-    StatusFlash(L"Back to ZIP listing.");
+    StatusFlash(Tr(L"Back to ZIP listing."));
 }
 
 static void ZipExitToLister(void)
@@ -34947,7 +35132,7 @@ static void ZipExitToLister(void)
         {
             InterlockedExchange(&g_bZipExtractCancel, 1);
             InterlockedExchange(&g_bZipPopPending, 1);
-            StatusFlash(L"Cancelling ZIP extract…");
+            StatusFlash(Tr(L"Cancelling ZIP extract…"));
             return;
         }
         ZipClose(g_pZip);
@@ -34971,7 +35156,7 @@ static void ZipExitToLister(void)
         ZipFocusSel();
         UpdateViewMenu();
         UpdateStatusBar(true);
-        StatusFlash(L"Back to parent archive.");
+        StatusFlash(Tr(L"Back to parent archive."));
         return;
     }
     // ESC from the ZIP archive list: close the archive and open a Lister
@@ -35002,14 +35187,14 @@ static void ZipExitToLister(void)
     if (szDir[0] == L'\0')
     {
         EnterListerMode(g_szListerDir[0] != L'\0' ? g_szListerDir : nullptr);
-        StatusFlash(L"ZIP closed.");
+        StatusFlash(Tr(L"ZIP closed."));
         return;
     }
     // 12.11: szLeaf rides the scan job (pszSelectLeaf) — the ListerSelectByName
     // that stood here searched the list ListerFree had just emptied and never
     // fired since the scan went async (12.01).
     EnterListerMode(szDir, szLeaf);
-    StatusFlash(L"ZIP closed — back to Lister.");
+    StatusFlash(Tr(L"ZIP closed — back to Lister."));
 }
 
 // 8.13 Phase 2 — Lister (LIST.COM / ZBList style directory browser)
@@ -35296,7 +35481,7 @@ static void ListerClipboardSet(bool bCut)
     const int n = ListerCollectSelection(aIdx, 512);
     if (n <= 0)
     {
-        StatusFlash(L"Lister: nothing selected.");
+        StatusFlash(Tr(L"Lister: nothing selected."));
         return;
     }
     // Measure DROPFILES payload: DROPFILES + paths (each double-NUL ended) + final NUL
@@ -35313,7 +35498,7 @@ static void ListerClipboardSet(bool bCut)
     }
     if (nPath == 0)
     {
-        StatusFlash(L"Lister: nothing selected.");
+        StatusFlash(Tr(L"Lister: nothing selected."));
         return;
     }
     cchAll += 1; // final extra NUL
@@ -35382,7 +35567,7 @@ static void ListerClipboardPaste(void)
     if (hDrop == nullptr)
     {
         CloseClipboard();
-        StatusFlash(L"Lister: clipboard has no files.");
+        StatusFlash(Tr(L"Lister: clipboard has no files."));
         return;
     }
     UINT cfEff = RegisterClipboardFormatW(L"Preferred DropEffect");
@@ -35447,10 +35632,10 @@ static void ListerClipboardPaste(void)
             }
         }
         ListerRescan();
-        StatusFlash((effect & DROPEFFECT_MOVE) ? L"Lister: moved." : L"Lister: pasted.");
+        StatusFlash((effect & DROPEFFECT_MOVE)  ? Tr(L"Lister: moved.") : Tr(L"Lister: pasted."));
     }
     else if (err != 0)
-        StatusFlash(L"Lister: paste failed.");
+        StatusFlash(Tr(L"Lister: paste failed."));
 }
 
 static void ListerOpRename(void)
@@ -35461,7 +35646,7 @@ static void ListerOpRename(void)
     const int n = ListerCollectSelection(aIdx, 8);
     if (n != 1)
     {
-        StatusFlash(L"Lister: select exactly one item to rename.");
+        StatusFlash(Tr(L"Lister: select exactly one item to rename."));
         return;
     }
     const int iRow = aIdx[0];
@@ -35486,7 +35671,7 @@ static void ListerOpRename(void)
     if (MoveFileW(oldFull, newFull))
     {
         ListerRescan();
-        StatusFlash(L"Lister: renamed.");
+        StatusFlash(Tr(L"Lister: renamed."));
     }
     else
         AppMsgBox(hWndMain, L"Could not rename the item (access denied or name in use).", szTitle, MB_OK | MB_ICONWARNING);
@@ -35507,7 +35692,7 @@ static void ListerOpOpenWith(void)
     const int n = ListerCollectSelection(aIdx, 64);
     if (n <= 0)
     {
-        StatusFlash(L"Lister: nothing selected.");
+        StatusFlash(Tr(L"Lister: nothing selected."));
         return;
     }
     for (int k = 0; k < n; k++)
@@ -35540,11 +35725,11 @@ static void ListerOpCopyMove(bool bMove)
     const int n = ListerCollectSelection(aIdx, 512);
     if (n <= 0)
     {
-        StatusFlash(L"Lister: nothing selected.");
+        StatusFlash(Tr(L"Lister: nothing selected."));
         return;
     }
     WCHAR destDir[MAX_PATH];
-    if (!ListerPickFolder(destDir, MAX_PATH, bMove ? L"Move to folder" : L"Copy to folder"))
+    if (!ListerPickFolder(destDir, MAX_PATH, bMove  ? Tr(L"Move to folder") : Tr(L"Copy to folder")))
         return;
     // Build pFrom list
     size_t cch = 0;
@@ -35577,10 +35762,10 @@ static void ListerOpCopyMove(bool bMove)
     {
         if (bMove)
             ListerRescan();
-        StatusFlash(bMove ? L"Lister: moved." : L"Lister: copied.");
+        StatusFlash(bMove  ? Tr(L"Lister: moved.") : Tr(L"Lister: copied."));
     }
     else if (err != 0)
-        StatusFlash(bMove ? L"Lister: move failed." : L"Lister: copy failed.");
+        StatusFlash(bMove  ? Tr(L"Lister: move failed.") : Tr(L"Lister: copy failed."));
 }
 
 static void ListerOpNewFolder(void)
@@ -35604,7 +35789,7 @@ static void ListerOpNewFolder(void)
     if (CreateDirectoryW(full, nullptr) || GetLastError() == ERROR_ALREADY_EXISTS)
     {
         ListerRescan();
-        StatusFlash(L"Lister: folder created.");
+        StatusFlash(Tr(L"Lister: folder created."));
     }
     else
         AppMsgBox(hWndMain, L"Could not create the folder.", szTitle, MB_OK | MB_ICONWARNING);
@@ -35618,7 +35803,7 @@ static void ListerOpDelete(void)
     const int n = ListerCollectSelection(aIdx, 512);
     if (n <= 0)
     {
-        StatusFlash(L"Lister: nothing selected.");
+        StatusFlash(Tr(L"Lister: nothing selected."));
         return;
     }
     WCHAR msg[128];
@@ -35649,10 +35834,10 @@ static void ListerOpDelete(void)
     if (err == 0 && !op.fAnyOperationsAborted)
     {
         ListerRescan();
-        StatusFlash(L"Lister: deleted.");
+        StatusFlash(Tr(L"Lister: deleted."));
     }
     else if (err != 0)
-        StatusFlash(L"Lister: delete failed.");
+        StatusFlash(Tr(L"Lister: delete failed."));
 }
 
 // Extract selected ZIP/TAR/GZ members to a folder chosen by the user.
@@ -35662,7 +35847,7 @@ static void ZipExtractToFolder(void)
         return;
     if (g_pZipJob != nullptr)
     {
-        StatusFlash(L"ZIP extraction is running — wait for it.");   // 14.08: the sibling paths' guard — F9 here raced the worker on g_pZip
+        StatusFlash(Tr(L"ZIP extraction is running — wait for it."));   // 14.08: the sibling paths' guard — F9 here raced the worker on g_pZip
         return;
     }
     WCHAR destDir[MAX_PATH];
@@ -35682,7 +35867,7 @@ static void ZipExtractToFolder(void)
         aIdx[n++] = g_iZipSel;
     if (n == 0)
     {
-        StatusFlash(L"Archive: nothing selected.");
+        StatusFlash(Tr(L"Archive: nothing selected."));
         return;
     }
 
@@ -35746,7 +35931,7 @@ static void ZipExtractToFolder(void)
             nOk++;
     }
     WCHAR flash[96];
-    wnsprintfW(flash, 96, L"Extracted %d file(s)%s.", nOk, nFail ? L" (some failed)" : L"");
+    wnsprintfW(flash, 96, L"Extracted %d file(s)%s.", nOk, nFail  ? Tr(L" (some failed)") : Tr(L""));
     StatusFlash(flash);
 }
 
@@ -35827,7 +36012,7 @@ static void ListerToggleTag(void)
         else
             ListerFocusSel();
         UpdateStatusBar(true);
-        StatusFlash(bOn ? L"Lister: tagged." : L"Lister: untagged.");
+        StatusFlash(bOn  ? Tr(L"Lister: tagged.") : Tr(L"Lister: untagged."));
         return;
     }
     // Multi: toggle each selected row independently based on majority? Simpler:
@@ -35852,7 +36037,7 @@ static void ListerToggleTag(void)
     if (g_hLv != nullptr && IsWindowVisible(g_hLv))
         ListView_RedrawItems(g_hLv, iMin, iMax);
     UpdateStatusBar(true);
-    StatusFlash(bOn ? L"Lister: selection tagged." : L"Lister: selection untagged.");
+    StatusFlash(bOn  ? Tr(L"Lister: selection tagged.") : Tr(L"Lister: selection untagged."));
 }
 
 static void ListerTagMatching(void)
@@ -35868,7 +36053,7 @@ static void ListerTagMatching(void)
     lstrcpynW(g_szListerTagPat, buf, (int)_countof(g_szListerTagPat));
     if (g_szListerTagPat[0] == 0)
     {
-        StatusFlash(L"Lister: empty pattern.");
+        StatusFlash(Tr(L"Lister: empty pattern."));
         return;
     }
     std::wregex re;
@@ -35878,7 +36063,7 @@ static void ListerTagMatching(void)
     }
     catch (const std::regex_error&)
     {
-        StatusFlash(L"Lister: invalid regular expression.");
+        StatusFlash(Tr(L"Lister: invalid regular expression."));
         MessageBeep(MB_ICONWARNING);
         return;
     }
@@ -36022,7 +36207,7 @@ static void ListerOpenSelected(void)
     }
     if (g_pJob != nullptr || g_pZipJob != nullptr)
     {
-        StatusFlash(L"Busy — try again when the load finishes.");
+        StatusFlash(Tr(L"Busy — try again when the load finishes."));
         return;
     }
     // Keep the entry list so ESC can return to this directory
@@ -36069,7 +36254,7 @@ static void ListerViewSelected(void)
     }
     if (g_pJob != nullptr || g_pZipJob != nullptr)
     {
-        StatusFlash(L"Busy — try again when the load finishes.");
+        StatusFlash(Tr(L"Busy — try again when the load finishes."));
         return;
     }
     WCHAR szPath[MAX_PATH];
@@ -36092,7 +36277,7 @@ static void ListerGoParent(void)
     lstrcpynW(szParent, g_szListerDir, MAX_PATH);
     if (PathIsRootW(szParent) || !PathRemoveFileSpecW(szParent) || szParent[0] == L'\0')
     {
-        StatusFlash(L"Lister: already at root.");
+        StatusFlash(Tr(L"Lister: already at root."));
         return;
     }
     WCHAR szLeaf[MAX_PATH];                                    // the folder we leave stays selected in the parent
@@ -36107,7 +36292,7 @@ static void ListerReturnFromFile(void)
     // renders the member over whatever we flip to. Do not navigate.
     if (g_pZipJob != nullptr)
     {
-        StatusFlash(L"Cancelling ZIP extract…");
+        StatusFlash(Tr(L"Cancelling ZIP extract…"));
         return;
     }
     if (g_szListerDir[0] == L'\0')
@@ -36159,7 +36344,7 @@ static void ListerReturnFromFile(void)
         // hidden TextView; F4/Alt+F4 then hit TextViewProc → Open with.
         if (g_hLv != nullptr && IsWindowVisible(g_hLv))
             SetFocus(g_hLv);
-        StatusFlash(L"Back to Lister.");
+        StatusFlash(Tr(L"Back to Lister."));
         return;
     }
     // 12.11: szKeep rides the scan job (pszSelectLeaf) — the fallback ran its
@@ -36186,7 +36371,7 @@ static void ViewSiblingFile(int delta)
     // identity of the file on screen.
     if (g_pJob != nullptr || g_pZipJob != nullptr || g_bInByteSearch)
     {
-        StatusFlash(L"Busy — try again when the load finishes.");
+        StatusFlash(Tr(L"Busy — try again when the load finishes."));
         return;
     }
     if (g_bZipReturn || g_bZipMode)
@@ -36244,7 +36429,7 @@ static void ViewSiblingFile(int delta)
                 return;
             }
             MessageBeep(MB_ICONASTERISK);
-            StatusFlash(L"No more files in the Lister list.");
+            StatusFlash(Tr(L"No more files in the Lister list."));
             return;
         }
         // 14.08: iCur < 0 — the leaf is NOT in the cached table (the file came
@@ -36302,7 +36487,7 @@ static void ViewSiblingFile(int delta)
         {
             FindClose(hFind);
             MessageBeep(MB_ICONASTERISK);
-            StatusFlash(L"Not enough memory for the directory scan.");
+            StatusFlash(Tr(L"Not enough memory for the directory scan."));
             return;
         }
         FindClose(hFind);
@@ -36311,7 +36496,7 @@ static void ViewSiblingFile(int delta)
     if (cNames <= 1)
     {
         MessageBeep(MB_ICONASTERISK);
-        StatusFlash(L"No sibling files in this directory.");
+        StatusFlash(Tr(L"No sibling files in this directory."));
         return;
     }
     // Case-insensitive name sort over the offsets (cheap swaps).
@@ -36527,7 +36712,7 @@ static void ListerLoadDir(const WCHAR* pszDir, const WCHAR* pszSelKeep, const st
     ListerScanJob* job = new (std::nothrow) ListerScanJob();
     if (job == nullptr)
     {
-        StatusFlash(L"Lister: out of memory.");
+        StatusFlash(Tr(L"Lister: out of memory."));
         return;
     }
     lstrcpynW(job->szDir, pszDir, MAX_PATH);
@@ -36543,7 +36728,7 @@ static void ListerLoadDir(const WCHAR* pszDir, const WCHAR* pszSelKeep, const st
     job->bRescan = bRescan;
     job->seq = InterlockedIncrement(&g_listerScanSeq);
     // 12.12: g_bListerScanning was write-only dead — removed with its decl
-    StatusFlash(L"Lister: reading directory...");
+    StatusFlash(Tr(L"Lister: reading directory..."));
     const uintptr_t h = _beginthreadex(nullptr, 0, ListerScanThread, job, 0, nullptr);
     if (h == 0)
     {
@@ -37576,7 +37761,7 @@ void EnterListerMode(const WCHAR* pszDir, const WCHAR* pszSelectLeaf)
         if (cchCwd == 0 || cchCwd >= MAX_PATH)
         {
             szDir[0] = L'\0';
-            StatusFlash(L"Cannot resolve the working directory.");
+            StatusFlash(Tr(L"Cannot resolve the working directory."));
             return;
         }
     }
@@ -37602,7 +37787,7 @@ void EnterListerMode(const WCHAR* pszDir, const WCHAR* pszSelectLeaf)
     // ListerFindName below ran on an empty list and never fired.
     ListerLoadDir(szDir, szKeep, nullptr, false);
     ListerRefreshView();
-    StatusFlash(L"Lister — Enter opens, Bksp parent, F2 rename, F5/F6 copy/move, F7 mkdir, F8/Del delete, Ctrl+R refresh, Ins tag. Viewer: Space/Bksp = next file.");
+    StatusFlash(Tr(L"Lister — Enter opens, Bksp parent, F2 rename, F5/F6 copy/move, F7 mkdir, F8/Del delete, Ctrl+R refresh, Ins tag. Viewer: Space/Bksp = next file."));
 }
 
 
@@ -38915,7 +39100,7 @@ static void SetNumMark(int i)
     if (i < 0 || i > 9) return;
     if (pFileBytes == nullptr || cbFile == 0 || hEdit == nullptr)
     {
-        StatusFlash(L"Nothing to mark.");
+        StatusFlash(Tr(L"Nothing to mark."));
         return;
     }
     DWORD a = 0, b = 0;
@@ -38949,7 +39134,7 @@ static void ListerCopyListing(bool bTaggedOnly)
 {
     if (!g_bListerMode || g_pLister == nullptr || g_cLister <= 0)
     {
-        StatusFlash(L"No listing to copy.");
+        StatusFlash(Tr(L"No listing to copy."));
         return;
     }
     std::wstring out;
@@ -38979,7 +39164,7 @@ static void ListerCopyListing(bool bTaggedOnly)
     }
     if (n == 0)
     {
-        StatusFlash(bTaggedOnly ? L"No tagged entries." : L"Nothing to copy.");
+        StatusFlash(bTaggedOnly  ? Tr(L"No tagged entries.") : Tr(L"Nothing to copy."));
         return;
     }
     if (ClipboardSetText(hWndMain, out.c_str(), (int)out.size(), false))

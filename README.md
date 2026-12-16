@@ -1,5 +1,25 @@
 # 4More
 
+## 17.22 — language combo finally lists the catalogues
+
+**Root cause of "el combo no muestra italiano / español / francés":**
+`LangListCatalogs` correctly found `4More-es.ini`, `4More-it.ini`,
+`4More-fr.ini`, `4More-de.ini` beside the exe, but the Preferences
+Behavior page never called `CB_ADDSTRING` for those codes. Only
+"Auto" and "English (Builtin)" were added, so the combo stayed empty
+of real languages even though selecting Auto/English and the loader
+path themselves worked.
+
+**Fixes:**
+- Populate the language combo from `codes` (friendly labels:
+  "Español (es)", "Italiano (it)", "Français (fr)", "Deutsch (de)", …).
+- Store the 2-letter code in `CB_SETITEMDATA` so apply still writes
+  `Language=es` (etc.) to the INI regardless of the display label.
+- Strip a leading UTF-8 BOM after wide conversion so catalogue line 1
+  is not poisoned by U+FEFF.
+- Version identity → **17.22**.
+
+
 ## 17.21 — compile fixes + the translations actually work, everywhere
 
 The MSVC build was broken by six errors, all of the same root cause: the 17.19
@@ -15,6 +35,29 @@ C2133, and `_countof` cannot evaluate it, C2672; the four page procs are
 forward-declared above the table, which only stores their addresses), and
 `const WCHAR*` for the separator walk in `FormatU64Locale` (`s_li` is a const
 magic static — C2440).
+
+Then three runtime bugs found by inspection of the language combo:
+
+- **The language combo listed no catalogue.** `LangListCatalogs`'s hand
+  parse of `FindFirstFileW` results compared file-name characters with
+  exact case (`pName[1] == L'M'`…), while the pattern search itself is
+  case-insensitive — a `4more-es.ini` / `4MORE-ES.ini` was found and then
+  dropped, so the combo showed only "Auto / English (Builtin)" while
+  `LangInit` happily loaded the very same file (case-insensitive
+  `GetFileAttributesW`) and translated the whole UI. The parse now folds
+  the two code letters to lower case and deduplicates ("es" + "ES" is one
+  row), matching `g_szLangPref`'s and the INI's `Language=` spelling.
+- **The category list showed "&Ver".** A ListBox renders captions
+  literally — no mnemonic parsing — so the catalogue's menu syntax
+  "View=&Ver" appeared with the ampersand in the Preferences category list.
+  The initial fill (and the live-switch refill) now strip one leading '&';
+  the menu bar keeps its mnemonic because it reads the same entry through
+  its own Tr call on the menu template.
+- **A live language switch left the category list in the old language.**
+  `LangDialog` skips ListBoxes by design, so nothing re-filled the shell's
+  category list after `LangReload`. The Behavior page's apply branch now
+  re-fills it through `GetParent(hDlg)` (the listbox belongs to the shell,
+  not the page), preserving the current selection.
 
 Then the full i18n audit — "que funcionen, que sean rápidas y que no tengan
 errores":

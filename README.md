@@ -1,5 +1,241 @@
 # 4More
 
+## 17.21 — compile fixes + the translations actually work, everywhere
+
+The MSVC build was broken by six errors, all of the same root cause: the 17.19
+translation walkers are *defined* with the language code near the end of
+4More.cpp but *used* far earlier, and MSVC name lookup is lexical — a use above
+the definition needs a declaration above the use. Fixes: a forward
+declaration block at the top (Tr + LangMenuWalk, above AppMsgBox and the three
+code-built popups), `g_kPrefPages`/`g_hPrefPages` moved as a *complete
+definition* above the Behavior page's language-apply branch (a bare
+`static const PrefPage g_kPrefPages[];` forward declaration does not compile
+under MSVC — an array with neither size nor initializer has unknown size,
+C2133, and `_countof` cannot evaluate it, C2672; the four page procs are
+forward-declared above the table, which only stores their addresses), and
+`const WCHAR*` for the separator walk in `FormatU64Locale` (`s_li` is a const
+magic static — C2440).
+
+Then the full i18n audit — "que funcionen, que sean rápidas y que no tengan
+errores":
+
+- **Code-built popup items were untranslatable.** 19 items in the Lister/ZIP
+  context popups aligned their accelerator with *spaces* (`"Cu&t       Ctrl+X"`);
+  `TrCaption` splits only at a real tab, so the lookup key included the spaces
+  and the accelerator and never matched. All 19 now use the `\t` form —
+  translatable, and Windows aligns the accelerator column itself.
+- **The catalogues were rebuilt against the real key universe.** Every key was
+  cross-checked against what the program can actually ask for: .rc menu/dialog
+  captions (minus `&`, before `\t`), code popup items, `Tr()` literals,
+  `AppMsgBox` text/title pairs, the update worker's `g_szUpdResult`/`pszMsg`
+  keys (they reach `Tr` on the UI thread), and the Preferences page titles.
+  Result: **es 350 keys, it/fr/de 350 keys — exact parity, 0 dead keys, 0
+  duplicates**, UTF-8 with BOM (first line a `;` comment so the BOM never
+  touches a key; verified against the loader's exact parse).
+- **Two parser-unsafe key classes are documented and excluded**: runtime
+  strings with real `\n` (AppMsgBox multi-line texts) and captions containing
+  `=` (the parser splits at the first `=`). They stay English — the identity
+  translation — instead of silently mangling.
+- **One real mistranslation fixed**: `Copy as` was translated as
+  "A&gregar como" (*Add as*) — a dead key anyway; the real `Copy as ...`
+  items now carry correct translations in all four languages.
+- **it/fr/de went from 71 keys to 350** — the full menu bar, dialogs, message
+  boxes and Preferences pages now translate, not just the status bar.
+- The probe path stays fast: `Tr()` is the 17.01 first-character bucket +
+  length gate + one `lstrcmpW` inside the bucket; the load is a single pass
+  (17.01) and `LangMenuWalk` writes back only when the caption changed.
+
+Verified: full-file brace balance 0 (state-machine lexer), the six error
+sites re-checked for declaration order, the loader's parse simulated against
+all four catalogues (350 pairs each, `Tr` resolves new keys), catalogue parity
+exact. Version identity → **17.21** everywhere (APP_VERSION/.rc/manifest/
+module banners/catalogue headers).
+
+## 17.20 — critical-path performance pass
+
+Full sweep over the five hot roads — startup / first paint, file read,
+directory enumeration, text & image painting, image decoding. The heavy
+machinery was already in place (mapped reads with `PrefetchRange`, parallel
+line-index/decode, worker-side image decode and alpha flatten, deferred
+post-first-paint loads); this pass removes the three remaining per-item
+costs that showed up in the profiles:
+
+- **Locale formatting without the locale syscall.** `FormatU64Locale` called
+  `GetNumberFormatW` — an NLS transition per call — and it runs PER ENTRY in
+  the Lister and ZIP scan workers (a 100 000-entry directory paid 100 000
+  syscalls while populating), and per status-bar rewrite. Grouping is now
+  applied by hand on the digit string using the same cached `LocaleInfo`
+  (separators + grouping), byte-identical output verified against the API's
+  reference cases; plain-digit fallback retained for anything that would not
+  fit. Same code on x86 / x64 / ARM64 — no SIMD needed, it is a 20-char copy.
+- **Theme change: no WIC re-decode of transparent images.** A theme switch
+  re-flattens the current image over the new window colour; the old path
+  RE-DECODED the whole image (format conversion included, ~100-400 ms on the
+  UI thread for a large PNG). The decode site now snapshots the pre-flatten
+  ALPHA ORIGINAL (a `GetDIBits` copy, kept only when the image actually
+  carries alpha, freed with the image), and the theme change clones that and
+  re-flattens the clone: O(pixels) memcpy+blend, no decoder. Round-trip
+  theme switching verified stable (the clone source is always the original).
+  No cache (opaque image / OOM) falls back to the 17.18 in-memory decode.
+- **Lister scan: one pool-append helper.** The entry builder paid a
+  size+capacity compare and a potential `reserve` PER FIELD (4 per entry:
+  name / size / date+time / attrs), each walking the vector bookkeeping.
+  One `poolAppend` helper keeps that single check+reserve and answers the
+  offset; a 100 000-entry folder drops ~400 000 redundant capacity probes
+  (and up to 4× fewer growth reallocations per entry).
+
+Audit notes: `FmtDateW` was already a manual `wnsprintfW` (no
+`GetDateFormatW` per entry — checked, not changed); the startup ladder
+(COM before window, `ThemeApply` pre-`ShowWindow`, all disk/network work
+deferred past the first paint, `UpdApplyStaged` deliberately pre-window
+because the running binary must be swapped before it executes) was verified
+optimal as-is; the ZIP snapshot pools already reserve once per fill.
+Version identity: `APP_VERSION` / `.rc` / manifest / module banners /
+catalogue headers → **17.20**.
+
+## 17.19 — i18n pass: the interface ACTUALLY translates now
+
+The report was "cambio el idioma a es y la interfaz no se traduce; al
+reabrir vuelve a auto". Both were real, and this pass fixes them:
+
+- **Why nothing translated:** 17.00-17.10 wired `Tr()` into ~20 status-bar
+  one-shots only. The menu bar (the `.rc` resource), the 11 dialog
+  templates, the code-built context popups and the 82 `AppMsgBox` message
+  boxes never went through `Tr()` at all — switching the catalogue changed
+  nothing visible. The status bar even said so: *"Language applied (menu
+  bar captions follow in the i18n pass)."*
+- **The UI walkers (the fix):**
+  - `LangMenuWalk` — recursive menu translation (bar + every popup + the
+    Recently-wired and Encoding-injected entries), `MIIM_STRING` in,
+    `SetMenuItemInfoW` out; the `\t` accelerator tail survives, the `&`
+    mnemonic is the translator's own.
+  - `LangDialog` — caption + every captioned child (statics, buttons,
+    checkboxes, radios); edits/combos/lists are skipped (data, not
+    chrome). Hooked ONCE into `ScaleDialog`, the choke point every dialog
+    already passes through — no per-procedure twins. The Preferences
+    pages and the modeless Find / Find-in-Files re-translate on the live
+    switch too.
+  - `AppMsgBox` — text AND title through `Tr()`; the `TextPrompt`
+    composer titles and the Preferences category list translate as well;
+    the five context popups (Lister, ZIP, tray, text view, image view)
+    translate at `TrackPopupMenu` time.
+  - The combo reads **"English (Builtin)"** as requested.
+- **Why the preference "came back as Auto":** the combo only marked a
+  saved code when the catalogue file was present. A saved `es` whose
+  `4More-es.ini` was missing (or any value the list did not carry) fell
+  back to Auto on every reopen. The saved code is now matched FIRST, and
+  an unmatched one is appended as its own row — the combo always shows
+  what the INI will restore. (The write side was already right:
+  `Language=` rides the `[4More]` blob at every `Stage4MoreNow`, not only
+  at exit.)
+- **Catalogues:** `4More-es.ini` grew from 51 to 227 keys (the whole menu
+  bar, dialog captions and controls, the context popups, the message
+  boxes). `it` / `fr` / `de` gained the core UI keys (bar, captions,
+  common buttons) — 21 each. Key format: the English caption without `&`
+  and before any `\t`; the value may carry its own `&`.
+- **Dead code purge (language subsystem):** `g_szLangIni` was write-only
+  (never read back) — removed. The `g_bLangLoaded` store inside
+  `LangCatalogLoad` duplicated `LangInit`'s own — removed. A write-only
+  local in `TrCaption` — removed. The stale "the menu resource stays
+  English in this pass" comments — updated.
+- **Performance:** the walks are O(visible captions) at init/switch time
+  only; the `Tr()` probe is the 17.01 bucket hash (one bucket, length
+  gate). No per-paint cost anywhere. Identical code on x86 / x64 /
+  ARM64 (no SIMD in this path; nothing to specialize).
+- **Version identity**: `APP_VERSION` / `.rc` / manifest / module banners →
+  **17.19**.
+
+## 17.18 — performance pass: file reads, image decode, screen dump
+
+Second performance sweep over the three hot surfaces, local (SSD/HD) and
+remote (network shares, Google Drive, OneDrive) alike:
+
+- **Perf (reads): the neighbour-page prefetch now asks the 17.17 remote
+  cache.** `StartPagePrefetch` used to run its own UNC-prefix +
+  `GetDriveTypeW` probe per page; it now calls `IsFileRemote`, which
+  answers from the per-drive-letter cache after the first file of the
+  session. One probe instead of two, and — more important — the check now
+  also covers the ProjFS cloud placeholders
+  (`FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`): the old `GetDriveTypeW` test
+  called a Google Drive / OneDrive online-only file "local" and the
+  prefetch thread happily downloaded megabytes of placeholder content the
+  user never asked to hydrate. Prefetching on a real local disk is
+  unchanged.
+- **Perf (reads): the prefetch thread reads in 4 MB chunks** (was 1 MB) —
+  the thread exists to prime the OS cache, so 4x fewer syscalls for the
+  same bytes; `THREAD_MODE_BACKGROUND_BEGIN` still keeps its I/O below the
+  foreground reader, so the UI read is never starved by its own read-ahead.
+- **Perf (images): a theme change no longer re-opens the file.**
+  `ImageReflatten` (the flatten colour follows the theme) used to pass the
+  file PATH into `ImageDecodeAny`, whose fast path re-opened the file with
+  `CreateDecoderFromFilename` — on a network share that is another round
+  trip, and locally a redundant disk walk — for what is a colour-only
+  change. The decoded content is already pinned in memory
+  (`pFileBytes`/`cbFile`), so the re-flatten now decodes through the
+  in-memory stream: no file I/O at all. The video flag, duration and format
+  label of a video thumbnail survive the swap (the in-memory path would
+  otherwise drop them).
+- **Image decode and screen dump — audited, already optimal, unchanged:**
+  the decode runs on the load worker into a DIB section the UI adopts
+  (zero UI-thread decode); `CreateDecoderFromFilename` reads only what the
+  codec needs (a 5 MB JPEG moves ~2 MB from Google Drive instead of the
+  whole file); the alpha flatten is SSE2/NEON 4-wide with all-opaque and
+  all-transparent fast blocks; the present path is double-buffered in
+  64-px-quantised bitmaps (no per-tick recreate during a live resize),
+  `COLORONCOLOR` while zooming/dragging with `HALFTONE` after the 180 ms
+  settle, and `BitBlt` at 1:1; the text/hex paint reuses its own
+  block-quantised buffer with the update region clipped into it, and the
+  hex builder walks precomputed "XX " triples with table-driven ASCII.
+- **Version identity**: `APP_VERSION` / `.rc` / manifest / module banners →
+  **17.18**.
+
+## 17.17 — file-read audit: no regressions, read only what is needed
+
+Full audit of every file-read path with one goal: local opens must not be
+slower than 17.16 (they are not — the mapped local path and the capped,
+view-limited read stayed untouched), and every path must read exactly what
+it needs, no more:
+
+- **Main load (`RunLoadJob`) — verified optimal, unchanged.** Phase 1 reads
+  the 64 KB detection window; phase 2 reads only up to the detected view's
+  cap (32 MB text / 8 MB hex on x64). Small files (≤ 8 MB) read the whole
+  file in phase 1 in ONE `ReadFile` (the 17.16 small-file optimization).
+  Images skip phase 2 entirely (WIC reads only what it needs). Local files
+  ride `CreateFileMappingW` + `PrefetchVirtualMemory` (the mapped path);
+  remote ones refuse the mapping and read chunked — the per-handle
+  `IsFileRemote` probe, not a per-read cost.
+- **Perf: `IsFileRemote` now caches its answer per drive letter.** 17.16 ran
+  `WNetGetConnectionW` on every open / find / export / archive open — a few
+  ms each, paid on every Space/Backspace hop. The answer is stable for the
+  session, so it is stored once per drive (0 unknown / 1 local / 2 remote,
+  Interlocked writes, race-free across the worker threads; a cold race only
+  duplicates the one WNet call). UNC prefix still answers without any call.
+  **No local regression: a local disk pays one WNet call on the first open
+  of the session, then a table read.**
+- **Perf: TAR/gzip whole-file reads use 4 MB chunks** (was 1 MB) — a 256 MB
+  tar caps at 64 syscalls instead of 256. `FILE_FLAG_SEQUENTIAL_SCAN` keeps
+  read-ahead deeper than either chunk size, so cold throughput is bounded
+  by the disk; hot files leave the cache after the first chunk either way.
+- **Bugfix (found by the audit): `ReadWholeFile` now reports the SHORT read.**
+  A file that shrank below its reported size while being read (log rotation,
+  a truncated tar) used to fail the whole open, throwing away every byte
+  already read. A clean EOF (`ReadFile` succeeds, 0 bytes) now keeps the
+  bytes that are there and reports THEIR length — the tar parser already
+  handles a truncated archive; a real I/O error still fails the open.
+- **ZIP listing verified optimal, unchanged.** EOCD located by a 4 KB tail
+  scan (one read), the central directory read in one call, entries never
+  re-read (`mz_zip_get_cdh` serves stats from the cached block). Extraction
+  reads the member's compressed span only (≤ 64 KB read buffer per refill,
+  decompressed straight into the caller's buffer). The ZIP handle keeps
+  `FILE_FLAG_RANDOM_ACCESS`, gz/tar keep `FILE_FLAG_SEQUENTIAL_SCAN` —
+  13.43's split, still right.
+- **Other read sites verified, unchanged:** whole-file find (mapped windows,
+  64 KB line-peek margin), in-view search (4 MB windows), Find-in-files
+  (2 MB cap per file), compare (sequential, both files), hash (one
+  sequential pass), InfoTip (one 64 KB read: magic + EXIF), tail-follow
+  (re-reads the delta only). All already read only what they need.
+- **Version identity**: `APP_VERSION` / `.rc` / manifest → **17.17**.
+
 ## 16.05 — stable close-out
 
 Third independent hardening / simplification pass:

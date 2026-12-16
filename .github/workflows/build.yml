@@ -1,4 +1,4 @@
-# 4More 17.16 — CI/CD: builds the three Windows targets with MSVC, with the
+# 4More 17.17 — CI/CD: builds the three Windows targets with MSVC, with the
 # Visual Studio toolset itself refreshed to the latest release before every
 # build (the documented `update` verb), packs the
 # executables with the LATEST UPX (downloaded straight from the upx/upx GitHub
@@ -18,6 +18,11 @@
 # publishes a rolling "continuous" release (tag: continuous, prerelease,
 # never "latest"); a tag push (v*) publishes an official versioned
 # release that IS marked as "latest" on the Releases page.
+# 17.17 miniz VENDORING: the build now COMMITS the freshly fetched
+# miniz.c/miniz.h back to the repo (see the "Commit the fetched miniz"
+# step) — the repo never lags behind the miniz release it was last built
+# against, and a source download of any commit always yields the exact
+# miniz pair that compiled it. The fetch step stays first in the job.
 name: build
 
 on:
@@ -40,45 +45,121 @@ jobs:
           - platform: ARM64
             exe: 4MoreA64.exe
     runs-on: windows-latest
+    permissions:
+      contents: write        # 17.17: the miniz-vendoring commit step needs it
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 17.17: a full clone (not a shallow one) — the miniz commit step
+          # pushes a commit on main; a push needs the real history behind
+          # it or GitHub rejects it as non-fast-forward.
+          fetch-depth: 0
 
       - name: Fetch the latest miniz amalgamated release
-        # miniz.c and miniz.h are NOT tracked in this repo — they are the
-        # official amalgamated pair (single miniz.c + single miniz.h) that
-        # richgel999/miniz publishes on every GitHub release. Pulling them
-        # fresh on every CI run keeps 4More compiled against the latest miniz
-        # without vendoring ~430 KB of third-party source. miniz_build.c and
-        # miniz_config.h stay tracked: they are the 4More wrapper and the
-        # feature-strip config that #include "miniz.c".
+        # miniz.c and miniz.h are re-freshed on EVERY CI run from the
+        # official richgel999/miniz release (the amalgamated pair, single
+        # miniz.c + single miniz.h). When they differ from the pair in the
+        # repo, a later step COMMITS the new pair back to the repo, so the
+        # source zip a user downloads always matches the last build.
+        # miniz_build.c and miniz_config.h stay tracked: they are the 4More
+        # wrapper and the feature-strip config that #include "miniz.c".
+        # The repo copy is the FALLBACK when the download fails (offline /
+        # API hiccup after 3 retries): the build then compiles the pair in
+        # the repo instead of dying, and says so in the log.
         # We resolve the tag via the GitHub API (Invoke-RestMethod) rather
         # than the /releases/latest redirect: PowerShell 7 throws on the 302
         # when -MaximumRedirection 0 is set, so the old Location-header trick
         # no longer works. GITHUB_TOKEN (auto-injected by Actions) raises the
         # unauthenticated API rate limit from 60 to 5000/hour.
+        id: miniz
         shell: pwsh
         run: |
           $headers = @{ 'User-Agent' = '4More-CI' }
           if ($env:GITHUB_TOKEN) { $headers['Authorization'] = "Bearer $env:GITHUB_TOKEN" }
-          $release = Invoke-RestMethod 'https://api.github.com/repos/richgel999/miniz/releases/latest' -Headers $headers
-          $tag = $release.tag_name
-          if (-not $tag) { throw "could not resolve latest miniz tag" }
-          Write-Host "Latest miniz release: $tag"
-          # 17.14: use the API assets array instead of constructing the URL
-          # from the tag — robust against upstream asset-naming changes.
-          $asset = $release.assets | Where-Object { $_.name -like 'miniz-*.zip' -and $_.name -notlike '*-extra*' -and $_.name -notlike '*-src*' } | Select-Object -First 1
-          if (-not $asset) { throw "miniz amalgamated ZIP not found in release $tag (assets: $($release.assets.name -join ', '))" }
-          Write-Host "Asset: $($asset.name) ($($asset.size) bytes)"
-          # 17.14: simple retry — GitHub CDN occasionally hiccups.
-          $dst = "$env:RUNNER_TEMP\miniz-release.zip"
-          for ($i = 1; $i -le 3; $i++) {
-              try { Invoke-WebRequest $asset.browser_download_url -OutFile $dst; break }
-              catch { if ($i -eq 3) { throw }; Write-Warning "miniz download attempt $i failed: $_"; Start-Sleep -Seconds 3 }
+          $fetchedTag = ''
+          $ok = $false
+          try {
+            $release = Invoke-RestMethod 'https://api.github.com/repos/richgel999/miniz/releases/latest' -Headers $headers
+            $tag = $release.tag_name
+            if (-not $tag) { throw "could not resolve latest miniz tag" }
+            Write-Host "Latest miniz release: $tag"
+            # 17.14: use the API assets array instead of constructing the URL
+            # from the tag — robust against upstream asset-naming changes.
+            $asset = $release.assets | Where-Object { $_.name -like 'miniz-*.zip' -and $_.name -notlike '*-extra*' -and $_.name -notlike '*-src*' } | Select-Object -First 1
+            if (-not $asset) { throw "miniz amalgamated ZIP not found in release $tag (assets: $($release.assets.name -join ', '))" }
+            Write-Host "Asset: $($asset.name) ($($asset.size) bytes)"
+            # 17.14: simple retry — GitHub CDN occasionally hiccups.
+            $dst = "$env:RUNNER_TEMP\miniz-release.zip"
+            for ($i = 1; $i -le 3; $i++) {
+                try { Invoke-WebRequest $asset.browser_download_url -OutFile $dst; break }
+                catch { if ($i -eq 3) { throw }; Write-Warning "miniz download attempt $i failed: $_"; Start-Sleep -Seconds 3 }
+            }
+            Expand-Archive $dst -DestinationPath "$env:RUNNER_TEMP\miniz-release" -Force
+            Copy-Item "$env:RUNNER_TEMP\miniz-release\miniz.c" miniz.c -Force
+            Copy-Item "$env:RUNNER_TEMP\miniz-release\miniz.h" miniz.h -Force
+            Write-Host "miniz.c: $((Get-Item miniz.c).Length) bytes; miniz.h: $((Get-Item miniz.h).Length) bytes (miniz $tag)"
+            $fetchedTag = $tag
+            $ok = $true
           }
-          Expand-Archive $dst -DestinationPath "$env:RUNNER_TEMP\miniz-release" -Force
-          Copy-Item "$env:RUNNER_TEMP\miniz-release\miniz.c" miniz.c -Force
-          Copy-Item "$env:RUNNER_TEMP\miniz-release\miniz.h" miniz.h -Force
-          Write-Host "miniz.c: $((Get-Item miniz.c).Length) bytes; miniz.h: $((Get-Item miniz.h).Length) bytes (miniz $tag)"
+          catch {
+            # FALLBACK: the repo carries the pair since 17.17 — build the
+            # tracked copy instead of failing the run. The failed fetch may
+            # have left a partial/absent pair in the worktree; restore the
+            # tracked one (git checkout fails with exit 1 when the paths are
+            # untracked — the 2>$null hides the noise; the Test-Path below
+            # then decides whether the repo can build at all).
+            Write-Warning "miniz fetch failed: $_ — building the pair tracked in the repo"
+            git checkout -- miniz.c miniz.h 2>$null; $LASTEXITCODE = 0
+            if (-not (Test-Path miniz.c) -or -not (Test-Path miniz.h)) { throw "miniz.c/miniz.h absent from the repo and the fetch failed" }
+          }
+          "fetched=$($ok ? '1' : '0')" >> $env:GITHUB_OUTPUT
+          "tag=$fetchedTag" >> $env:GITHUB_OUTPUT
+
+      - name: Commit the fetched miniz pair to the repo
+        # 17.17: on a push to main, if the freshly fetched miniz.c/miniz.h
+        # differ from what the repo tracks, commit them and push — the repo
+        # then always contains the exact pair the last build compiled with,
+        # and a plain "download source" of the head of main is buildable as-is
+        # (no manual miniz download needed). Skipped on PRs (no write perms,
+        # and the PR diff must stay the author's), on tag builds (a tag is a
+        # fixed snapshot; the pair is already the committed one) and on
+        # manual dispatch unless the run is on main. miniz.c/h are tracked
+        # since this change; if the repo pair is missing (a pre-17.17
+        # checkout) the fetch step above already wrote the fresh pair into
+        # the worktree, so the commit also MIGRATES the old repo to tracked
+        # miniz in the same stroke.
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.miniz.outputs.fetched == '1'
+        shell: pwsh
+        run: |
+          git config user.name  "4More CI"
+          git config user.email "4more-ci@users.noreply.github.com"
+          # miniz.c/h are now tracked; -f is not needed. Ensure the pair is
+          # staged even on a repo migrated from the pre-17.17 ignore rule.
+          git add miniz.c miniz.h
+          if ($env:GITHUB_TOKEN) {
+            git remote set-url origin "https://x-access-token:$($env:GITHUB_TOKEN)@github.com/$env:GITHUB_REPOSITORY.git"
+          }
+          if (git diff --cached --quiet) {
+            Write-Host "miniz.c/miniz.h unchanged — nothing to commit"
+            exit 0
+          }
+          $tag = "${{ steps.miniz.outputs.tag }}"
+          git commit -m "CI: vendor miniz $tag (auto-commit of the fetched amalgamated pair)"
+          # The build runs from this worktree, so the commit is on the same
+          # commit under test. Push may race a commit landed between
+          # checkout and push (main moves fast); retry once after a rebase.
+          for ($i = 1; $i -le 2; $i++) {
+            try {
+              git push origin HEAD:refs/heads/main
+              Write-Host "Pushed the miniz vendoring commit to main"
+              break
+            }
+            catch {
+              if ($i -eq 2) { Write-Warning "Could not push the miniz commit (kept in the run artifact tree): $_"; exit 0 }
+              Write-Warning "push attempt $i failed — rebasing and retrying"
+              git pull --rebase origin main
+            }
+          }
 
       - name: Update the Visual Studio toolset to the latest release
         id: vstools

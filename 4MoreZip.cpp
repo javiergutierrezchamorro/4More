@@ -439,9 +439,31 @@ static BYTE* ReadWholeFile(HANDLE h, size_t* pLen, size_t maxBytes, const char**
     while (got < n)
     {
         DWORD chunk = 0;
-        const DWORD want = (DWORD)((n - got > 0x100000u) ? 0x100000u : (n - got));
-        if (!ReadFile(h, buf + got, want, &chunk, NULL) || chunk == 0)
+        // 17.17: 4 MB chunks (was 1 MB): a 256 MB tar caps at 256 MB →
+        // 64 syscalls instead of 256. FILE_FLAG_SEQUENTIAL_SCAN keeps the
+        // read-ahead queue deeper than the chunk size either way, so the
+        // throughput on a cold file is bounded by the disk, not the syscall
+        // count; hot files (the common open-again case) leave the cache
+        // after the first chunk regardless. The loop shape (cancel-free,
+        // zero-tick) is unchanged — this is the archive-open path, not the
+        // UI load path.
+        const DWORD want = (DWORD)((n - got > 0x400000u) ? 0x400000u : (n - got));
+        const BOOL okRd = ReadFile(h, buf + got, want, &chunk, NULL);
+        if (!okRd || chunk == 0)
         {
+            // 17.17: okRd && chunk == 0 is EOF — the file shrank below its
+            // reported size (log rotation, a writer truncating the tar).
+            // Keep the bytes that ARE here and report THEIR length, instead
+            // of failing the open (which used to throw away everything) or
+            // worse reporting n (which would feed uninitialised bytes to
+            // the tar/gz parse as "data"). A tar cut mid-file parses as the
+            // truncated archive TarParse already handles; a gz stops where
+            // it stops. A real I/O error (!okRd) still fails the open.
+            if (okRd && got > 0)
+            {
+                if (pLen) *pLen = got;
+                return buf;
+            }
             delete[] buf;
             if (pErr) *pErr = "read failed";
             return NULL;
@@ -653,7 +675,14 @@ ZipArc* ZipOpen(LPCWSTR pszPath, const char** pErr)
     const char* s = magicZip ? mz_zip_get_error_string(mz_zip_get_last_error(&z->za)) : NULL;
     ZipClose(z);
     if (mem != NULL)
+    {
+        // 17.17: the 4-byte head probe above left the handle at offset 4 —
+        // ReadWholeFile ALWAYS rewinds (checked SetFilePointerEx), so this
+        // branch reads from 0 like the gz/tar one. No change in behaviour;
+        // recorded because the not-rewound comment above only covers the
+        // ZIP reader path (mz_zip_reader_init_file reads by absolute offset).
         return ZipOpenTarMem(mem, len, 2, pErr);
+    }
     if (pErr) *pErr = (s != NULL) ? s : "not a valid ZIP archive";
     return NULL;
 }

@@ -1,4 +1,4 @@
-// 4MoreUpdate.cpp — check for new version / self-update (Build 17.16)
+// 4MoreUpdate.cpp — check for new version / self-update (Build 17.21)
 // ---------------------------------------------------------------------------------------
 // USER'S CONTRACT (17.16 revision — the check now compares VERSIONS, not hashes):
 //   A — CHECK: download the repo's 4More.zip, extract this architecture's EXE

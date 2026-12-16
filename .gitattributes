@@ -1,7 +1,11 @@
 # Source code (C/C++) — LF is fine, MSVC handles it with /utf-8
-*.cpp   text eol=lf
+# 17.17: miniz.c / miniz.h are tracked (CI auto-commits the fetched pair).
+# The upstream amalgamation ships LF in the ZIP; keep LF so the CI commit
+# never fights a line-ending diff against the upstream bytes.
 *.c     text eol=lf
 *.h     text eol=lf
+miniz.c text eol=lf
+miniz.h text eol=lf
 
 # GitHub / portable text — LF
 *.yml   text eol=lf

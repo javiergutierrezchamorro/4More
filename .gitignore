@@ -21,9 +21,7 @@ x64/
 *.exe
 *.zip
 
-# miniz upstream amalgamation — fetched fresh on every CI run from
-# https://github.com/richgel999/miniz/releases/latest (asset: miniz-<tag>.zip)
-# Local dev: see the Fetch-miniz step in .github/workflows/build.yml
-# or download manually from the releases page.
-/miniz.c
-/miniz.h
+# 17.17: miniz.c / miniz.h ARE tracked now — CI fetches the latest
+# amalgamated pair on every run and COMMITS it back when it changed
+# (see "Commit the fetched miniz pair" in .github/workflows/build.yml).
+# A source download of any commit is therefore buildable as-is.

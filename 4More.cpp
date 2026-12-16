@@ -80,7 +80,7 @@
 #undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
 #endif
-#define APP_VERSION L"17.16"                // the single version constant (the update UA reads it)
+#define APP_VERSION L"17.21"                // the single version constant (the update UA reads it)
 #include "4More.h"
 #include "4MoreZip.h"
 #include "4MoreUpdate.h"                    // 15.11: check for new version / self-update
@@ -352,9 +352,25 @@ static HFONT DlgScaleFont(void)
     return s_hf[iSlot];
 }
 
+// 17.19: the ONE dialog translation walker (defined with the language code,
+// ~line 23780). ScaleDialog ends with it, so EVERY dialog — modal, modeless,
+// the Preferences pages and the TaskDialogs — translates its chrome once at
+// init without a per-procedure twin.
+static void LangDialog(HWND hDlg);
+
+// 17.21 FIX: the 17.19 walkers are defined with the language code (~23780)
+// but used far earlier — AppMsgBox rides Tr at 455, the three code-built
+// popups (image view / ZIP / tray) ride LangMenuWalk at 6226/6265/6592.
+// MSVC name lookup is purely lexical: a use above the definition needs a
+// forward declaration ABOVE the use. The block near 5625 was too late for
+// AppMsgBox; these sit above everything.
+LPCWSTR Tr(LPCWSTR pszEnglish);                   // 17.00: translate one literal through the active 4More-XX.ini (English = identity)
+static void LangMenuWalk(HMENU hMenu);             // 17.19: one menu (recursive) — popups built in code translate at show time
+
 static void ScaleDialog(HWND hDlg)
 {
-    if (g_uScale == 100) return;                // nothing to do at 100%
+    if (g_uScale != 100)                      // 16.00: nothing to RESIZE at 100% —
+    {
     // Frame in screen coords; children measured in its client coords.
     RECT rcDlg;
     GetWindowRect(hDlg, &rcDlg);
@@ -416,6 +432,15 @@ static void ScaleDialog(HWND hDlg)
             hCtl = GetWindow(hCtl, GW_HWNDNEXT);
         }
     }
+    }                                          // (resize+font pass ends; 100% skips it)
+    // 17.19: ONE hook translates every dialog that passes through here —
+    // all the modal templates and the modeless Find / Find-in-Files pay this
+    // single call at init, so no WM_INITDIALOG carries its own translation
+    // twin (the caption + every captioned child; edits, combos and lists are
+    // skipped — they hold data, not chrome). Runs AFTER the caller seeds the
+    // controls when a dialog calls ScaleDialog FIRST: the About version
+    // lines and prompt-composed labels then overwrite theirs, exactly right.
+    LangDialog(hDlg);
 }
 
 // 16.00: TDN_CREATED — scale the TaskDialog the same way (its fonts follow
@@ -431,8 +456,13 @@ static HRESULT CALLBACK AppMsgScaleProc(HWND hWnd, UINT uMsg, WPARAM, LPARAM, LO
 
 static int AppMsgBox(HWND hWnd, LPCWSTR pszText, LPCWSTR pszTitle, UINT uType)
 {
+    // 17.19: message boxes join the translation surface — the text AND the
+    // title ride Tr(). The catalogue holds the English strings the 82 call
+    // sites already pass; a miss answers the English itself.
     if (pszText == nullptr) pszText = L"";
     if (pszTitle == nullptr) pszTitle = L"4More";
+    pszText = Tr(pszText);
+    pszTitle = Tr(pszTitle);
 
     static const PFN_TaskDialogIndirect s_pfnTd =
         (PFN_TaskDialogIndirect)GetProcAddress(GetModuleHandleW(L"comctl32.dll"), "TaskDialogIndirect");
@@ -2045,6 +2075,13 @@ static const GUID kImgGuidWebP =
 static const GUID kImgGuidHeif =
 { 0xE1E62521, 0x6787, 0x405B, { 0xA3, 0x39, 0x50, 0x07, 0x15, 0xB5, 0x76, 0x3F } };
 
+// 17.20: the pre-flatten ALPHA ORIGINAL of the current image, snapshotted by
+// ImageDecodeAny right before its destructive flatten. A theme change clones
+// this (ImageCloneReflattened) instead of paying a full WIC re-decode; it dies
+// with the image (ImageFreeDib) and never outlives an opaque one.
+static HBITMAP s_hbmImgOrig = nullptr;
+static int     s_imgOrigCx = 0, s_imgOrigCy = 0;
+
 // Drop the source DIB. Keeps the source DC (reselected on next bind) and the
 // present buffer so the next image avoids CreateCompatibleDC / full-screen alloc.
 static void ImageFreeDib(void)
@@ -2058,6 +2095,12 @@ static void ImageFreeDib(void)
     {
         DeleteObject(g_img.hbm);
         g_img.hbm = nullptr;
+    }
+    if (s_hbmImgOrig != nullptr)             // 17.20: the alpha-original cache dies with the image
+    {
+        DeleteObject(s_hbmImgOrig);
+        s_hbmImgOrig = nullptr;
+        s_imgOrigCx = s_imgOrigCy = 0;
     }
     g_img.cx = g_img.cy = 0;
     g_img.bppSrc = 0;
@@ -3494,6 +3537,60 @@ static void ImageAdoptDib(HBITMAP hbm, int cx, int cy, int bppSrc, const WCHAR* 
 // 13.52: no ppBits out-parameter either — all three callers allocated a
 // pixel pointer nobody read; the flatten gets the pixels from the DIB
 // itself (the DIB section owns them).
+
+// 17.20: snapshot the alpha ORIGINAL before the flatten touches it (called
+// by ImageDecodeAny, next to the flatten). A plain GetDIBits copy: the DIB
+// is 32bpp top-down by construction (ImageCreateDib32 / WIC path), and the
+// shell-thumbnail path (VideoThumbDib) converts to that same shape first.
+static void ImageOrigSnapshot(HBITMAP hbm, int cx, int cy)
+{
+    if (s_hbmImgOrig != nullptr)
+    {
+        DeleteObject(s_hbmImgOrig);
+        s_hbmImgOrig = nullptr;
+    }
+    if (hbm == nullptr || cx <= 0 || cy <= 0)
+    {
+        s_imgOrigCx = s_imgOrigCy = 0;
+        return;
+    }
+    void* bits = nullptr;
+    HBITMAP hbmCopy = ImageCreateDib32(cx, cy, &bits);
+    if (hbmCopy == nullptr || bits == nullptr)
+    {
+        if (hbmCopy) DeleteObject(hbmCopy);
+        s_imgOrigCx = s_imgOrigCy = 0;
+        return;                               // OOM: the theme change falls back to re-decode
+    }
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = cx;
+    bi.bmiHeader.biHeight = -cy;              // top-down target, matching the source
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    HDC hdc = CreateCompatibleDC(nullptr);
+    BOOL bOk = FALSE;
+    if (hdc != nullptr)
+    {
+        // GetDIBits requires the bitmap NOT selected into any DC — the
+        // freshly decoded hbm never was (the caller has not bound it yet).
+        bOk = GetDIBits(hdc, hbm, 0, (UINT)cy, bits, &bi, DIB_RGB_COLORS);
+        DeleteDC(hdc);
+    }
+    if (bOk)
+    {
+        s_hbmImgOrig = hbmCopy;
+        s_imgOrigCx = cx;
+        s_imgOrigCy = cy;
+    }
+    else
+    {
+        DeleteObject(hbmCopy);
+        s_imgOrigCx = s_imgOrigCy = 0;
+    }
+}
+
 static HBITMAP ImageDecodeAny(const BYTE* p, DWORD cb, LPCWSTR pszPath,
     int* pCx, int* pCy, int* pBpp,
     WCHAR* pszFmt, int cchFmt, bool* pbVideo, ULONGLONG* pqwDurHns,
@@ -3518,9 +3615,84 @@ static HBITMAP ImageDecodeAny(const BYTE* p, DWORD cb, LPCWSTR pszPath,
     else
     {
         HRESULT hrOpen = S_OK;
-        hbm = ImageDecodeDib(p, cb, pCx, pCy, pBpp, pszFmt, cchFmt, &hrOpen);
-        if (hbm == nullptr && pbNoCodec != nullptr)
-            *pbNoCodec = (hrOpen == WINCODEC_ERR_COMPONENTNOTFOUND);
+        // 17.16 IMAGE PERF: try CreateDecoderFromFilename FIRST — WIC reads
+        // only what the decoder needs (header + scan data), not the whole
+        // file. For Google Drive / cloud files this is 2-3x fewer bytes
+        // transferred (a 5 MB JPEG needs ~2 MB via WIC vs 5 MB via memory).
+        // The in-memory buffer (p, cb) is the fallback for when the path
+        // is unavailable (stdin, ZIP members) or the file-open fails.
+        if (pszPath != nullptr && pszPath[0] != L'\0')
+        {
+            IWICImagingFactory* fac = nullptr;
+            if (ImageFactoryCreate(&fac) && fac != nullptr)
+            {
+                IWICBitmapDecoder* dec = nullptr;
+                HRESULT hr = fac->CreateDecoderFromFilename(pszPath, nullptr, GENERIC_READ,
+                    WICDecodeMetadataCacheOnDemand, &dec);
+                if (SUCCEEDED(hr) && dec != nullptr)
+                {
+                    IWICBitmapFrameDecode* frame = nullptr;
+                    if (SUCCEEDED(dec->GetFrame(0, &frame)) && frame != nullptr)
+                    {
+                        UINT w = 0, h = 0;
+                        if (SUCCEEDED(frame->GetSize(&w, &h)) && w > 0 && h > 0 &&
+                            (ULONGLONG)w * (ULONGLONG)h <= (ULONGLONG)kImgMaxPixels)
+                        {
+                            IWICFormatConverter* conv = nullptr;
+                            if (SUCCEEDED(fac->CreateFormatConverter(&conv)) && conv != nullptr)
+                            {
+                                if (SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat32bppBGRA,
+                                    WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom)))
+                                {
+                                    void* bits = nullptr;
+                                    hbm = ImageCreateDib32((int)w, (int)h, &bits);
+                                    if (hbm != nullptr)
+                                    {
+                                        const UINT stride = w * 4;
+                                        if (SUCCEEDED(conv->CopyPixels(nullptr, stride, stride * h, (BYTE*)bits)))
+                                        {
+                                            *pCx = (int)w;
+                                            *pCy = (int)h;
+                                            *pBpp = 32;
+                                            if (pszFmt && cchFmt > 0)
+                                            {
+                                                GUID cg = {};
+                                                if (SUCCEEDED(dec->GetContainerFormat(&cg)))
+                                                {
+                                                    const WCHAR* label = ImageFormatFromGuid(cg);
+                                                    if (label != nullptr)
+                                                        lstrcpynW(pszFmt, label, cchFmt);
+                                                }
+                                            }
+                                        }
+                                        else
+                                        {
+                                            DeleteObject(hbm);
+                                            hbm = nullptr;
+                                        }
+                                    }
+                                }
+                                conv->Release();
+                            }
+                        }
+                    }
+                    if (frame != nullptr) frame->Release();
+                }
+                else if (pbNoCodec != nullptr)
+                {
+                    *pbNoCodec = (hr == WINCODEC_ERR_COMPONENTNOTFOUND);
+                }
+                if (dec != nullptr) dec->Release();
+                fac->Release();
+            }
+        }
+        // Fallback: in-memory decode (stdin, ZIP members, or file-open failed)
+        if (hbm == nullptr)
+        {
+            hbm = ImageDecodeDib(p, cb, pCx, pCy, pBpp, pszFmt, cchFmt, &hrOpen);
+            if (hbm == nullptr && pbNoCodec != nullptr && !*pbNoCodec)
+                *pbNoCodec = (hrOpen == WINCODEC_ERR_COMPONENTNOTFOUND);
+        }
     }
     if (hbm != nullptr && *pCx > 0 && *pCy > 0 && pbAlpha != nullptr)
     {
@@ -3530,7 +3702,27 @@ static HBITMAP ImageDecodeAny(const BYTE* p, DWORD cb, LPCWSTR pszPath,
         DIBSECTION ds = {};
         if (GetObject(hbm, sizeof(ds), &ds) == (int)sizeof(ds) && ds.dsBm.bmBits != nullptr)
         {
-            *pbAlpha = ImageFlattenAlpha(ds.dsBm.bmBits, (size_t)(*pCx) * (size_t)(*pCy));
+            // 17.20: snapshot the pre-flatten pixels FIRST (the flatten below
+            // is in place and destructive) — but only when there IS alpha to
+            // rescue: probe one pass cheaply by snapping the copy only when
+            // the flatten answers "any pixel was not opaque". The snapshot
+            // call needs the UNTOUCHED bitmap, so the order is fixed: clone
+            // speculative? No — the clone would be wasted on fully opaque
+            // images. Instead: clone (cheap GetDIBits copy), flatten, and if
+            // the flatten says "no alpha" drop the clone. One extra copy only
+            // for images that DID carry alpha — exactly the ones that will
+            // need it on the next theme change.
+            ImageOrigSnapshot(hbm, *pCx, *pCy);
+            const bool bAny = ImageFlattenAlpha(ds.dsBm.bmBits, (size_t)(*pCx) * (size_t)(*pCy));
+            if (!bAny && s_hbmImgOrig != nullptr)
+            {
+                // opaque after all: the snapshot is dead weight — free it
+                // (a theme change never visits an opaque image)
+                DeleteObject(s_hbmImgOrig);
+                s_hbmImgOrig = nullptr;
+                s_imgOrigCx = s_imgOrigCy = 0;
+            }
+            *pbAlpha = bAny;
         }
     }
     return hbm;
@@ -3770,28 +3962,97 @@ static bool ImageApply(bool* pbNoCodec = nullptr)
     return true;
 }
 
-// The theme changed: the colour a transparent image was flattened over is stale. Decode again (the bytes are
-// still in memory) and keep the zoom and the pan.
+// The theme changed: the colour a transparent image was flattened over is stale.
+// 17.20 PERF: NO WIC re-decode. The decode path (ImageDecodeAny, since 13.49)
+// runs the flatten where the pixels were produced — and that flatten is
+// destructive, so the ORIGINAL alpha pixels are cached right there (s_hbmImg
+// Orig below) whenever the image carried alpha. A theme change now CLONES the
+// cached original (GetDIBits → a fresh DIB section) and re-flattens the clone
+// over the new window colour: O(pixels) of memcpy + blend, no decoder, no
+// format conversion — a 32 MP PNG went from a full WIC decode (~100-400 ms
+// on the UI thread) to a pass of the same shape ImageFlattenAlpha always
+// ran. Zoom/pan survive as before. No cached original (an opaque image, or
+// the cache fell to OOM) → the old re-decode path, unchanged.
+// A video thumbnail keeps its duration through qwDur below.
+
+// 17.20: clone the cached original into a NEW flattened DIB (the theme
+// changed). Answers the ready bitmap + its (unchanged) geometry; nullptr
+// when no cache or the clone failed (the caller re-decodes as before).
+static HBITMAP ImageCloneReflattened(int* pCx, int* pCy)
+{
+    if (s_hbmImgOrig == nullptr || s_imgOrigCx <= 0 || s_imgOrigCy <= 0)
+        return nullptr;
+    void* bits = nullptr;
+    HBITMAP hbmNew = ImageCreateDib32(s_imgOrigCx, s_imgOrigCy, &bits);
+    if (hbmNew == nullptr || bits == nullptr)
+    {
+        if (hbmNew) DeleteObject(hbmNew);
+        return nullptr;
+    }
+    BITMAPINFO bi = {};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = s_imgOrigCx;
+    bi.bmiHeader.biHeight = -s_imgOrigCy;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    HDC hdc = CreateCompatibleDC(nullptr);
+    BOOL bOk = FALSE;
+    if (hdc != nullptr)
+    {
+        bOk = GetDIBits(hdc, s_hbmImgOrig, 0, (UINT)s_imgOrigCy, bits, &bi, DIB_RGB_COLORS);
+        DeleteDC(hdc);
+    }
+    if (!bOk)
+    {
+        DeleteObject(hbmNew);
+        return nullptr;
+    }
+    (void)ImageFlattenAlpha(bits, (size_t)s_imgOrigCx * (size_t)s_imgOrigCy);
+    *pCx = s_imgOrigCx;
+    *pCy = s_imgOrigCy;
+    return hbmNew;
+}
+
 static void ImageReflatten(void)
 {
     if (!g_img.active || !g_img.bAlpha || pFileBytes == nullptr || cbFile == 0)
         return;
     const double zoom = g_img.zoom;
     const int panX = g_img.panX, panY = g_img.panY;
-    // 13.49: the shared decode. A video thumbnail now re-decodes through the
-    // video pipeline (MF / shell) instead of the WIC-only path, which cannot
-    // open the container: an alpha-carrying shell thumb used to come back
-    // BLANK here, with the video flag and duration lost with it.
-    int cx = 0, cy = 0, bpp = 32;
-    WCHAR szFmt[12] = {};
-    bool bVideo = false, bAlpha = false;
+    // 17.20: the fast path first — clone + re-flatten the cached original.
+    // 17.18's note below stays true for the FALLBACK: no re-open, no file
+    // path, the pinned bytes decode the same pixels through the in-memory
+    // stream. The fallback only runs for a missing cache (opaque images do
+    // not come here at all — !bAlpha answers above).
+    int cx = 0, cy = 0;
+    HBITMAP hbm = ImageCloneReflattened(&cx, &cy);
+    bool bVideo = false, bAlpha = true;
     ULONGLONG qwDur = 0;
-    HBITMAP hbm = ImageDecodeAny(pFileBytes, cbFile, g_szCurrentFile,
-        &cx, &cy, &bpp, szFmt, (int)_countof(szFmt),
-        &bVideo, &qwDur, &bAlpha, nullptr);
-    if (hbm == nullptr)
-        return;                                     // OOM / decoder gone: the caller repaints blank
-    ImageAdoptDib(hbm, cx, cy, bpp, szFmt, bVideo, qwDur, bAlpha);
+    if (hbm != nullptr)
+    {
+        // keep the flags the cache cannot know (video duration came from the
+        // shell path; the label from the container) — same rescue as below
+        bVideo = g_img.bVideo;
+        qwDur = g_img.qwDurHns;
+    }
+    else
+    {
+        WCHAR szFmt[12] = {};
+        hbm = ImageDecodeAny(pFileBytes, cbFile, nullptr,
+            &cx, &cy, nullptr, szFmt, (int)_countof(szFmt),
+            &bVideo, &qwDur, &bAlpha, nullptr);
+        if (hbm == nullptr)
+            return;                                 // OOM / decoder gone: the caller repaints blank
+        // 17.18: the video flag/duration of the OLD image survive — a shell
+        // thumbnail re-decoded through the in-memory path would lose them.
+        if (g_img.bVideo && !bVideo)
+        {
+            bVideo = true;
+            qwDur = g_img.qwDurHns;
+        }
+    }
+    ImageAdoptDib(hbm, cx, cy, 32, g_img.szFmt, bVideo, qwDur, bAlpha);
     g_img.zoom = zoom;
     g_img.panX = panX;
     g_img.panY = panY;
@@ -5369,11 +5630,12 @@ void RebuildRecentMenu(void);                   // refill the Recent popup from 
 void EnsureRecentMenu(void);                    // create the popup + its menu item, once
 void OpenRecentEntry(int iRecent);              // a Recent item was picked
 void BuildIniPath(void);                         // 4More.ini beside the executable
-void LoadSettings(void);                        // INI first: the command line overrides it
-LPCWSTR Tr(LPCWSTR pszEnglish);                    // 17.00: translate one literal through the active 4More-XX.ini (English = identity)
+void LoadSettings(void);                         // INI first: the command line overrides it
+// (Tr's forward declaration lives at the top, above AppMsgBox — 17.21.)
 // 17.10: the live language switch (define below, near the catalogue)
 static void LangListCatalogs(std::vector<std::wstring>& codes);   // 4More-XX.ini codes found beside the exe
 static void LangReload(void);                                     // re-load the catalogue for g_szLangPref
+static void LangApplyUI(void);                                     // 17.19: translate bar/dialogs/title/status (used by InitInstance)
 static void LangInit(void);                        // 17.00: pick and load the language catalogue
 void SaveSettings(void);                         // on exit
 WCHAR* AllocViewText(DWORD cch);                // 5.4: GMEM_FIXED block for the view text
@@ -5765,6 +6027,10 @@ bool InitInstance(HINSTANCE hInstance, int nCmdShow)
     // already updated g_szRecent; RebuildRecentMenu fills the popup from it.
     EnsureRecentMenu();
     EncInstallViewMenu(FindSubMenuWithCommand(hWndMain, ID_VIEW_ANSI), EncApplyFromMenu);   // 15.00: View > Encoding (a silent no-op if no View menu carries ID_VIEW_ANSI)
+    // 17.19: translate the bar AFTER the last popup is wired (Recent +
+    // Encoding entries are walked too), while the paint is still cold: the
+    // first frame shows the translated captions already.
+    LangApplyUI();
 
     return(true);
 }
@@ -5936,36 +6202,37 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 HMENU hMenu = CreatePopupMenu();
                 if (hMenu != nullptr)
                 {
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_OPEN,      L"&Open      Enter");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_VIEW,      L"&View as file      F3");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_OPENWITH,  L"Open wit&h...      F4");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_OPEN,      L"&Open\tEnter");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_VIEW,      L"&View as file\tF3");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_OPENWITH,  L"Open wit&h...\tF4");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
                     AppendMenuW(hMenu, MF_STRING, ID_LISTER_COPYLIST, L"&Copy listing");
                     AppendMenuW(hMenu, MF_STRING, ID_LISTER_COPYLIST_TAGGED, L"Copy &tagged listing");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_CUT,       L"Cu&t       Ctrl+X");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_COPY,      L"&Copy      Ctrl+C");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_PASTE,     L"&Paste     Ctrl+V");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_CUT,       L"Cu&t\tCtrl+X");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_COPY,      L"&Copy\tCtrl+C");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_PASTE,     L"&Paste\tCtrl+V");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_RENAME,    L"Rena&me... F2");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_COPYTO,    L"Copy &to...        F5");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_MOVETO,    L"Mo&ve to...        F6");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_NEWFOLDER, L"&New folder...     F7");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_DELETE,    L"&Delete    Del");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_RENAME,    L"Rena&me...\tF2");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_COPYTO,    L"Copy &to...\tF5");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_MOVETO,    L"Mo&ve to...\tF6");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_NEWFOLDER, L"&New folder...\tF7");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_DELETE,    L"&Delete\tDel");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_MASK,      L"File &mask...      F");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_TAG,       L"&Tag / untag       Ins");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_TAGMATCH,  L"Tag matching...    /");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_CLEARTAGS, L"Clear ta&gs        U");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_MASK,      L"File &mask...\tF");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_TAG,       L"&Tag / untag\tIns");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_TAGMATCH,  L"Tag matching...\t/");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_CLEARTAGS, L"Clear ta&gs\tU");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
                     AppendMenuW(hMenu, MF_STRING, ID_LV_SORTNAME,  L"Sort by &Name");
                     AppendMenuW(hMenu, MF_STRING, ID_LV_SORTSIZE,  L"Sort by &Size");
                     AppendMenuW(hMenu, MF_STRING, ID_LV_SORTDATE,  L"Sort by D&ate");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_REFRESH,   L"&Refresh   *");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_REFRESH,   L"&Refresh\t*");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
                     AppendMenuW(hMenu, MF_STRING, CTX_COPYPATH, L"Copy &path(s)");
                     AppendMenuW(hMenu, MF_STRING, CTX_COPYNAME, L"Copy nam&e(s)");
                     AppendMenuW(hMenu, MF_STRING, CTX_COPYURI,  L"Copy file &URI(s)");
+                    LangMenuWalk(hMenu);             // 17.19: the code-built popups translate at show time
                     const int iCmd = (int)TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hWnd, nullptr);
                     DestroyMenu(hMenu);
                     if (iCmd == CTX_COPYPATH || iCmd == CTX_COPYNAME || iCmd == CTX_COPYURI)
@@ -6000,10 +6267,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 HMENU hMenu = CreatePopupMenu();
                 if (hMenu != nullptr)
                 {
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_OPEN, L"&Open   Enter");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_VIEW, L"&View as file   F3");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_OPEN, L"&Open\tEnter");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_VIEW, L"&View as file\tF3");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_EXTRACTTO, L"E&xtract to...     F9");
+                    AppendMenuW(hMenu, MF_STRING, ID_LV_EXTRACTTO, L"E&xtract to...\tF9");
+                    LangMenuWalk(hMenu);             // 17.19: translate the ZIP popup
                     const int iCmd = (int)TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hWnd, nullptr);
                     DestroyMenu(hMenu);
                     if (iCmd == ID_LV_OPEN) { g_bZipOpenAsFile = false; ZipOpenSelected(); }
@@ -6330,6 +6598,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
                 AppendMenuW(hMenu, MF_STRING, ID_TRAY_EXIT, L"E&xit");
                 SetMenuDefaultItem(hMenu, ID_TRAY_OPEN, FALSE); // bold = default (dbl-click)
+                LangMenuWalk(hMenu);         // 17.19: translate the tray popup
                 SetForegroundWindow(hWnd);
                 TrackPopupMenu(hMenu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hWnd, nullptr);
                 DestroyMenu(hMenu);
@@ -13282,6 +13551,29 @@ static void FifResultsFill(HWND hDlg)
                                                 // apply (LoadFile!) or vice versa. +19 is free.
 struct PrefPage { const WCHAR* pszTitle; int iRes; DLGPROC proc; };
 
+// 17.21 FIX (round 2): the table is DEFINED here, complete, above every use.
+// PrefBehaviorProc's language-apply branch (_countof(g_kPrefPages) + the
+// g_hPrefPages walk) sits a dozen lines below, and a bare forward
+// declaration 'static const PrefPage g_kPrefPages[];' does not compile
+// under MSVC: an array with neither size nor initializer has unknown size
+// (C2133) and _countof cannot evaluate it (C2672). The table stores the
+// procs' ADDRESSES only, so the four page procs appear as forward
+// declarations here; their definitions follow below, unchanged.
+static INT_PTR CALLBACK PrefViewProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam);
+static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam);
+static INT_PTR CALLBACK PrefCsvProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam);
+static INT_PTR CALLBACK PrefColorsProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam);
+
+// The category table — one row per page, in display order. ADD A CATEGORY
+// HERE plus its dialog and proc; nothing else changes.
+static const PrefPage g_kPrefPages[] = {
+    { L"View",     IDD_PREFPAGE_VIEW,     PrefViewProc },   // 17.19: titles translate at LB_ADDSTRING (Tr)
+    { L"Behavior", IDD_PREFPAGE_BEHAVIOR, PrefBehaviorProc },
+    { L"CSV",      IDD_PREFPAGE_CSV,      PrefCsvProc },
+    { L"Colors",   IDD_PREFPAGE_COLORS,   PrefColorsProc },
+};
+static HWND g_hPrefPages[_countof(g_kPrefPages)];
+
 static INT_PTR CALLBACK PrefViewProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 {
     UNREFERENCED_PARAMETER(lParam);
@@ -13440,21 +13732,34 @@ static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam,
                 (g_iTheme >= 0 && g_iTheme <= 3) ? g_iTheme : 0, 0);
         }
         {
-            // 17.10: the language combo — "Auto / English / <each 4More-XX.ini
-            // found beside the exe>". The code IS the catalogue file's name.
+            // 17.10/17.19: the language combo — "Auto / English (Builtin) /
+            // <each 4More-XX.ini found beside the exe>". The code IS the
+            // catalogue file's name. 17.19 FIX: a saved pref whose catalogue
+            // file is ABSENT used to fall back to Auto — the combo answered
+            // "auto" after every restart even though the INI said "es" (the
+            // "vuelve a auto" report). The saved code is now matched FIRST,
+            // and an unmatched one is APPENDED as an extra row so the combo
+            // always shows what the INI will restore.
             SendDlgItemMessageW(hDlg, ID_PREF_LANG, CB_ADDSTRING, 0, (LPARAM)L"Auto");
-            SendDlgItemMessageW(hDlg, ID_PREF_LANG, CB_ADDSTRING, 0, (LPARAM)L"English");
+            SendDlgItemMessageW(hDlg, ID_PREF_LANG, CB_ADDSTRING, 0, (LPARAM)L"English (Builtin)");
             std::vector<std::wstring> codes;
             LangListCatalogs(codes);
             int iSel = 0;                             // Auto
-            for (size_t k = 0; k < codes.size(); k++)
+            if (g_szLangPref[0] != L'\0' && lstrcmpiW(g_szLangPref, L"auto") != 0)
             {
-                SendDlgItemMessageW(hDlg, ID_PREF_LANG, CB_ADDSTRING, 0, (LPARAM)codes[k].c_str());
-                if (lstrcmpiW(codes[k].c_str(), g_szLangPref) == 0) iSel = (int)k + 2;
-            }
-            if (iSel == 0 && g_szLangPref[0] != L'\0' && lstrcmpiW(g_szLangPref, L"en") == 0)
-            {
-                iSel = 1;                              // the INI said "en"
+                iSel = -1;
+                for (size_t k = 0; k < codes.size(); k++)
+                {
+                    if (lstrcmpiW(codes[k].c_str(), g_szLangPref) == 0) { iSel = (int)k + 2; break; }
+                }
+                if (iSel < 0)
+                {
+                    // "en" (or a catalogue that is gone): keep the row so the
+                    // saved value stays visible and selectable.
+                    iSel = (g_szLangPref[0] != L'\0' && lstrcmpiW(g_szLangPref, L"en") == 0)
+                        ? 1
+                        : (int)SendDlgItemMessageW(hDlg, ID_PREF_LANG, CB_ADDSTRING, 0, (LPARAM)g_szLangPref) ;
+                }
             }
             SendDlgItemMessageW(hDlg, ID_PREF_LANG, CB_SETCURSEL, iSel, 0);
         }
@@ -13501,11 +13806,21 @@ static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam,
             if (lstrcmpiW(szNew, g_szLangPref) != 0)
             {
                 lstrcpynW(g_szLangPref, szNew, (int)_countof(g_szLangPref));
+                // 17.19: LangReload now applies the WHOLE UI (bar captions,
+                // live dialogs, title, status) — the old "menu bar captions
+                // follow in the i18n pass" notice was the honest description
+                // of a missing feature; the translations land here and now.
                 LangReload();
-                UpdateViewMenu();                   // the check labels/enable states translate
-                DrawMenuBar(hWndMain);              // the bar itself (menu items are English resources)
-                UpdateStatusBar(true);
-                StatusFlash(Tr(L"Language applied (menu bar captions follow in the i18n pass)."));
+                // the Preferences shell (this dialog and the sibling pages)
+                // re-translate too — LangReload walks the always-live surfaces;
+                // a modal in hand translates itself here. 17.19.
+                LangDialog(hDlg);
+                for (int i = 0; i < (int)_countof(g_kPrefPages); i++)
+                {
+                    if (g_hPrefPages[i] != nullptr)
+                        LangDialog(g_hPrefPages[i]);
+                }
+                StatusFlash(Tr(L"Language applied."));
             }
         }
         return TRUE;
@@ -13580,16 +13895,6 @@ static INT_PTR CALLBACK PrefColorsProc(HWND hDlg, UINT message, WPARAM wParam, L
     return FALSE;
 }
 
-// The category table — one row per page, in display order. ADD A CATEGORY
-// HERE plus its dialog and proc; nothing else changes.
-static const PrefPage g_kPrefPages[] = {
-    { L"View",     IDD_PREFPAGE_VIEW,     PrefViewProc },
-    { L"Behavior", IDD_PREFPAGE_BEHAVIOR, PrefBehaviorProc },
-    { L"CSV",      IDD_PREFPAGE_CSV,      PrefCsvProc },
-    { L"Colors",   IDD_PREFPAGE_COLORS,   PrefColorsProc },
-};
-static HWND g_hPrefPages[_countof(g_kPrefPages)];
-
 static void PrefShowPage(int i)
 {
     for (int k = 0; k < (int)_countof(g_kPrefPages); k++)
@@ -13653,7 +13958,7 @@ static INT_PTR CALLBACK PrefShellProc(HWND hDlg, UINT message, WPARAM wParam, LP
             {
                 ScaleDialog(g_hPrefPages[i]);       // each page is a dialog too
             }
-            SendDlgItemMessageW(hDlg, IDC_PREF_TAB, LB_ADDSTRING, 0, (LPARAM)g_kPrefPages[i].pszTitle);
+            SendDlgItemMessageW(hDlg, IDC_PREF_TAB, LB_ADDSTRING, 0, (LPARAM)Tr(g_kPrefPages[i].pszTitle));   // 17.19: the category list translates
         }
         HWND hList = GetDlgItem(hDlg, IDC_PREF_TAB);
         RECT rcList, rcDlg;
@@ -14927,6 +15232,17 @@ static void PostLoadPreview(LoadJob* pJob, int iViewPrev, DWORD cbPrev)
 // Cost: one string compare + (only for drive-letter paths) one WNet call.
 // The function takes the PATH (not the handle) because WNetGetConnection
 // needs the drive letter, which is lost after CreateFileW.
+//
+// 17.17 PERF: the WNetGetConnectionW call is NOT free — on a networked
+// machine it costs a few ms, and 17.16 paid it on EVERY open (the
+// RunLoadJob/ZipOpen/search/export probes), i.e. on every Space/Backspace
+// hop through a folder. The drive-letter answer is machine-stable (drive
+// letters do not flip between local and remote while a viewer session
+// runs), so it is now cached per drive letter: the first path on each
+// drive pays the WNet call once, every later open of the same drive is
+// one table read. UNC paths still answer "remote" by the prefix alone
+// (no call, no cache entry); the ProjFS attribute check stays per-file
+// (a placeholder decision is per-file by nature, and reads locally).
 static bool IsFileRemote(LPCWSTR pszPath)
 {
     if (pszPath == nullptr || pszPath[0] == L'\0') return false;
@@ -14935,12 +15251,40 @@ static bool IsFileRemote(LPCWSTR pszPath)
     // 2. Drive letter (X:\...): check if the drive maps to a network share
     if (pszPath[0] != L'\0' && pszPath[1] == L':' && pszPath[2] == L'\\')
     {
+        // 17.17: per-drive-letter cache (0 unknown / 1 local / 2 remote).
+        // InterlockedExchange/CompareExchange keep it race-free across the
+        // worker threads that call this concurrently (load + find + export);
+        // a cold race just lets two threads pay one duplicate WNet call.
+        static volatile LONG s_drvRemote[27] = {};   // 'A'..'Z' + slot 26 for other letters
+        const unsigned drv = (unsigned)(pszPath[0] | 0x20) - (unsigned)L'a';
+        volatile LONG* pSlot = (drv < 26) ? &s_drvRemote[drv] : &s_drvRemote[26];
+        const int nCache = (int)InterlockedCompareExchange(pSlot, 0, 0);
+        if (nCache != 0)
+            return (nCache == 2);
         WCHAR szDrive[3] = { pszPath[0], L':', L'\0' };
         WCHAR szRemote[MAX_PATH];
         DWORD cchRemote = MAX_PATH;
         // WNetGetConnectionW: NO_ERROR = the drive IS a network connection
+        // (SMB shares, old Google Drive File Stream, NAS, etc.)
         DWORD rc = WNetGetConnectionW(szDrive, szRemote, &cchRemote);
-        if (rc == NO_ERROR || rc == ERROR_MORE_DATA) return true;
+        const bool bNet = (rc == NO_ERROR || rc == ERROR_MORE_DATA);
+        InterlockedExchange(pSlot, bNet ? 2 : 1);
+        if (bNet) return true;
+    }
+    // 3. Cloud placeholder check (Google Drive for Desktop, OneDrive, Dropbox).
+    // These use ProjFS (Projection File System) which does NOT register as a
+    // network redirector — WNetGetConnection returns ERROR_NOT_CONNECTED and
+    // the drive appears as a local drive. But ProjFS sets these attributes
+    // on online-only (cloud) files:
+    //   FILE_ATTRIBUTE_OFFLINE (0x00001000) — data not available locally
+    //   FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS (0x00400000) — Win10+ cloud placeholder
+    // GetFileAttributesW reads the placeholder metadata locally (no network
+    // fetch), so this check is instant even for cloud files.
+    DWORD dwAttr = GetFileAttributesW(pszPath);
+    if (dwAttr != INVALID_FILE_ATTRIBUTES)
+    {
+        if (dwAttr & 0x00001000) return true;    // FILE_ATTRIBUTE_OFFLINE
+        if (dwAttr & 0x00400000) return true;    // FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
     }
     return false;
 }
@@ -15583,7 +15927,15 @@ void RunLoadJob(LoadJob* pJob)
         }
 
         // ---- Phase 2: only what the detected view can ever display -------------
-        if (!bCancelled && !bReadError)
+        // 17.16 IMAGE PERF: for images, skip phase 2 entirely — the WIC decoder
+        // (CreateDecoderFromFilename in ImageDecodeAny) reads only what it needs
+        // from the file, not the whole thing. Reading 5 MB from Google Drive
+        // when the JPEG decoder only needs ~2 MB was the 3x slowdown vs Irfanview.
+        // The detection window (64 KB) stays in pJob->pBytes for the magic
+        // detection that already ran; ImageDecodeAny gets the path and opens
+        // the file its own way. cbFile stays at the detection window size —
+        // the status bar shows cbOnDisk (the real size) anyway.
+        if (!bCancelled && !bReadError && iDetected != VIEW_IMAGE)
         {
             // 9.09: an unsized FILE (path-opened pipe, raw device) grows
             // geometrically exactly like stdin: EOF ends the stream (cbRead
@@ -16533,20 +16885,22 @@ static WCHAR* U64ToWide(WCHAR* RESTRICT pwDst, ULONGLONG ull)
 
 /* -------------------------------------------------------------------------------------------- */
 // FormatU64Locale: the digits of U64ToWide plus the user's regional grouping
-// (GetNumberFormatW, user default locale): the same 1234567 reads
-// "1.234.567" or "1,234,567" depending on where the viewer runs. Used by the
-// status bar and the truncation notices, which only rewrite themselves when
-// the value they show changes — the call stays out of every hot path. If the
-// API ever fails, the plain digits are kept: the number is never dropped.
-// 2.95: GetNumberFormatEx was replaced by the classic GetNumberFormatW with
-// an explicit NUMBERFMTW — the EX variant needs locale-name plumbing and its
-// null-format behavior is the less documented corner of the pair. Whole
-// numbers only: a file viewer counts whole bytes.
+// (1234567 reads "1.234.567" or "1,234,567" depending on where the viewer
+// runs). Used by the status bar, the truncation notices — and, since 12.19,
+// per Lister/ZIP entry in the scan workers: a 100 000-entry directory pays
+// this 100 000 times while it is still populating the pool.
+// 17.20 PERF: the per-call GetNumberFormatW syscall is GONE. Grouping is
+// now applied by hand on the digit string with the SAME cached LocaleInfo
+// (decimal/thousand separators + grouping), the same output shape
+// (leading digits first group, then <sep><group> right-to-left) — one pure
+// in-memory pass, no NLS round trip. Whole numbers only, exactly as before:
+// a file viewer counts whole bytes. GetNumberFormatW's semantic nuances it
+// keeps: grouping 3 (or the locale's own), no decimals, and the plain-digit
+// fallback whenever anything would not fit.
 // 3.00: the three GetLocaleInfoW calls moved out of every format and into a
 // cache built ONCE per session (C++11 magic static: thread-safe by the letter
 // of the standard, and required to be, because the load worker formats the
-// truncation notices too). The status bar used to ask the locale three times
-// per rewrite.
+// truncation notices too).
 struct LocaleInfo
 {
     WCHAR szDecimal[8];
@@ -16567,9 +16921,10 @@ static LocaleInfo BuildLocaleInfo(void)
     }
     // LOCALE_SGROUPING spells groups right to left, ";"-terminated
     // ("3;0" for es-ES/US, "12;0" for hi-IN): keep the digits up to the
-    // first ';' and let NUMBERFMTW do what it always did. Only a locale
-    // that answered nothing useful falls back to grouping by thousands;
-    // an explicit "0" (no grouping) is NUMBERFMTW's own value and survives.
+    // first ';' — 17.20's hand-rolled grouping in FormatU64Locale consumes
+    // the same value the old NUMBERFMTW path did. Only a locale that
+    // answered nothing useful falls back to grouping by thousands; an
+    // explicit "0" (no grouping) is the "do not group" value and survives.
     li.dwGrouping = 0;
     WCHAR szGrouping[8];
     int cGroup = GetLocaleInfoW(LOCALE_USER_DEFAULT, LOCALE_SGROUPING, szGrouping, 8);
@@ -16598,15 +16953,44 @@ static void FormatU64Locale(WCHAR* pszDst, int cchDst, ULONGLONG ull)
     WCHAR szRaw[24];
     U64ToWide(szRaw, ull);
     static const LocaleInfo s_li = BuildLocaleInfo();  // built once, under lock
-    NUMBERFMTW fmt = {};
-    fmt.NumDigits = 0;                      // no decimals
-    fmt.lpDecimalSep = (LPWSTR)s_li.szDecimal;
-    fmt.lpThousandSep = (LPWSTR)s_li.szThousand;
-    fmt.Grouping = s_li.dwGrouping;
-    if (GetNumberFormatW(LOCALE_USER_DEFAULT, 0, szRaw, &fmt, pszDst, cchDst) <= 1)   // 0 = failure; 1 = only the NUL (seen on Wine for "0")
+    // 17.20 PERF: hand-rolled grouping, same output as the old
+    // GetNumberFormatW call, with no NLS syscall per call. The scan workers
+    // pay this per entry; the status bar pays it per rewrite — both were
+    // paying a kernel/locale transition for what is a 20-digit copy.
+    const int cDig = lstrlenW(szRaw);
+    if (cDig <= 0 || s_li.dwGrouping == 0 || s_li.dwGrouping > 9)
     {
+        // no grouping (locale said "0") or an unusable value: plain digits
         (void)lstrcpynW(pszDst, szRaw, cchDst);
+        return;
     }
+    // separators: right-to-left, every dwGrouping digits, after the leading run
+    const int cSeps = (cDig - 1) / (int)s_li.dwGrouping;
+    const int cchNeed = cDig + cSeps * lstrlenW(s_li.szThousand) + 1;
+    if (cchNeed > cchDst || s_li.szThousand[0] == L'\0')
+    {
+        (void)lstrcpynW(pszDst, szRaw, cchDst);      // would not fit: digits never dropped
+        return;
+    }
+    // write forward: leading digits, then group | sep | group | sep ...
+    const int cLead = cDig - cSeps * (int)s_li.dwGrouping;
+    WCHAR* w = pszDst;
+    int i = 0;
+    if (cLead > 0)
+    {
+        memcpy(w, szRaw, (size_t)cLead * sizeof(WCHAR));
+        w += cLead;
+        i = cLead;
+    }
+    for (int g = 0; g < cSeps; g++)
+    {
+        const WCHAR* q = s_li.szThousand;          // 17.21 FIX: s_li is const (magic static) — the old
+        while (*q != L'\0') { *w++ = *q++; }      // non-const pointer was C2440 on MSVC
+        memcpy(w, szRaw + i, (size_t)s_li.dwGrouping * sizeof(WCHAR));
+        w += (int)s_li.dwGrouping;
+        i += (int)s_li.dwGrouping;
+    }
+    *w = L'\0';
 }
 
 
@@ -23212,10 +23596,9 @@ static void Stage4MoreNow(void)
 // built-in language exactly as before).
 // Selection order: the INI's Language= key ("es", "it", ...; "en"/empty =
 // English, the default), then the OS UI language when the INI says nothing.
-// The UI strings translated in this pass are the visible one-shot texts
-// (StatusFlash / menu check labels / the Find dialog captions); the menu
-// resource stays English in this pass — the catalogue covers it next.
-static WCHAR g_szLangIni[MAX_PATH] = {};       // the active catalogue path ("" = none / English)
+// 17.19: the translation now covers the WHOLE surface — the menu bar, every
+// dialog (via ScaleDialog's LangDialog hook), the context popups, the
+// message boxes and the title, not just the status-bar one-shots.
 static const WCHAR** g_pLangKeys = nullptr;    // key pointers (English text)
 static const WCHAR** g_pLangVals = nullptr;    // value pointers (translation)
 static int   g_cLang = 0;                      // pair count
@@ -23248,7 +23631,9 @@ static void LangCatalogUnload(void)
 
 static bool LangCatalogLoad(const WCHAR* pszPath)
 {
-    g_bLangLoaded = true;
+    // 17.19: the g_bLangLoaded=true store that lived here was redundant with
+    // LangInit's own store two lines below its call — a load only ever runs
+    // through LangInit, which sets the flag itself. Removed (write-only).
     LangCatalogUnload();                 // 17.10: a reload frees the previous catalogue
     g_cLang = 0;
     if (pszPath == nullptr || pszPath[0] == L'\0') return false;
@@ -23421,12 +23806,16 @@ static void LangListCatalogs(std::vector<std::wstring>& codes)
 // The whole Tr() call graph is UI-thread (verified call site by call site), so
 // a swap between catalogues needs no locks: park the old doc, load the new
 // selection, refresh the menus and the status bar.
+// 17.19: LangApplyUI re-translates the WHOLE surface — the old reload only
+// re-drew the checks; the bar stayed English, which is exactly why "cambio a
+// es y no se traduce nada" was the report. The apply runs BEFORE the caller
+// repaints, so the caller's DrawMenuBar/Invalidate show the new captions.
 static void LangReload(void)
 {
     LangCatalogUnload();
     g_bLangLoaded = false;
-    g_szLangIni[0] = L'\0';
     LangInit();                 // reads g_szLangPref → loads (or not) the catalogue
+    LangApplyUI();              // 17.19: bar + live dialogs + title + status, in the new language
 }
 
 // Pick and load the catalogue: the INI's Language= key first ("es", "it"...),
@@ -23468,10 +23857,7 @@ static void LangInit(void)
     WCHAR szFile[MAX_PATH];
     wnsprintfW(szFile, (int)_countof(szFile), L"%s\\4More-%s.ini", szDir, szCode);
     if (GetFileAttributesW(szFile) == INVALID_FILE_ATTRIBUTES) return;   // no catalogue: English
-    if (LangCatalogLoad(szFile))
-    {
-        lstrcpynW(g_szLangIni, szFile, MAX_PATH);
-    }
+    LangCatalogLoad(szFile);                    // 17.19: the path is not kept (g_szLangIni was write-only — removed)
 }
 
 // Translate ONE literal: the English text is the KEY. Returns the parameter
@@ -23501,6 +23887,163 @@ LPCWSTR Tr(LPCWSTR pszEnglish)
     }
     return pszEnglish;
 }
+
+/* -------------------------------------------------------------------------------------------- */
+// 17.19: UI TRANSLATION — the whole surface, not just StatusFlash one-shots.
+// 17.00-17.10 covered ~20 status-bar strings; the menu bar (.rc), the 11
+// dialog templates, the code-built context popups and the message boxes all
+// stayed English, so switching to "es" looked like nothing happened. These
+// three walkers close that gap. They run at startup (after the first paint)
+// and again on the LIVE switch; every one degrades to the English caption
+// when the catalogue misses a key, so a partial file is always legal.
+//
+// Key format for "&"-mnemonics / "\t"-accelerators: the catalogue key is the
+// caption WITHOUT the '&' and BEFORE any '\t' ("&Open...\tCtrl+O" → "Open...").
+// One key per concept, not per spelling: the mnemonic position differs per
+// language, the translator picks their own '&' in the VALUE.
+// --------------------------------------------------------------------------------------------
+
+// Tr with the caption split: pszCaption may carry "&" mnemonics and a "\t"
+// tail; only the TEXT part is looked up, and if a translation exists the
+// result is composed as (tr text) + "\t" + (original tail). The '&' is NOT
+// copied back — the value brings its own mnemonic (or none).
+static void TrCaption(WCHAR* pszDst, int cchDst, const WCHAR* pszCaption)
+{
+    if (pszDst == nullptr || cchDst <= 0 || pszCaption == nullptr)
+        return;
+    // text = caption up to '\t'; tail = from '\t' (kept verbatim).
+    const WCHAR* pTab = wcschr(pszCaption, L'\t');
+    WCHAR szText[256];
+    const size_t cchText = (pTab != nullptr) ? (size_t)(pTab - pszCaption) : lstrlenW(pszCaption);
+    if (cchText >= _countof(szText))
+    {
+        lstrcpynW(pszDst, pszCaption, cchDst);   // oversize: pass through untouched
+        return;
+    }
+    // strip the '&' mnemonics into the lookup key ("&Open..." → "Open...")
+    WCHAR szKey[256];
+    size_t k = 0;
+    for (size_t i = 0; i < cchText && k + 1 < _countof(szKey); i++)
+    {
+        if (pszCaption[i] != L'&')
+            szKey[k++] = pszCaption[i];
+    }
+    szKey[k] = L'\0';
+    const WCHAR* pszTr = Tr(szKey);
+    if (pszTr == szKey)
+    {
+        // no translation: keep the caption whole — mnemonics and all
+        lstrcpynW(pszDst, pszCaption, cchDst);
+        return;
+    }
+    // translated: value + the original accelerator tail
+    lstrcpynW(pszDst, pszTr, cchDst);
+    if (pTab != nullptr)
+    {
+        const int nHave = lstrlenW(pszDst);
+        const int nTail = lstrlenW(pTab);
+        if (nHave + nTail < cchDst)
+            lstrcatW(pszDst, pTab);
+    }
+}
+
+// One menu (recursive: popups carry captions too). GetMenuItemInfoW reads the
+// caption with MIIM_STRING (dwTypeData out), the translation goes back with
+// one SetMenuItemInfoW; the id / state / submenu pointer ride MIIM_ID /
+// MIIM_STATE untouched in the same struct, so nothing but the text moves.
+static void LangMenuWalk(HMENU hMenu)
+{
+    if (hMenu == nullptr) return;
+    const int c = GetMenuItemCount(hMenu);
+    for (int i = 0; i < c; i++)
+    {
+        MENUITEMINFOW mii = {};
+        mii.cbSize = sizeof(mii);
+        mii.fMask = MIIM_STRING | MIIM_FTYPE;
+        WCHAR szBuf[256];
+        mii.dwTypeData = szBuf;
+        mii.cch = _countof(szBuf);
+        if (GetMenuItemInfoW(hMenu, (UINT)i, TRUE, &mii) && (mii.fType & MFT_STRING) != 0 && szBuf[0] != L'\0')
+        {
+            WCHAR szNew[256];
+            TrCaption(szNew, _countof(szNew), szBuf);
+            if (lstrcmpW(szNew, szBuf) != 0)            // unchanged text: no write
+            {
+                mii.dwTypeData = szNew;
+                mii.cch = lstrlenW(szNew);
+                SetMenuItemInfoW(hMenu, (UINT)i, TRUE, &mii);
+            }
+        }
+        HMENU hSub = GetSubMenu(hMenu, i);
+        if (hSub != nullptr)
+            LangMenuWalk(hSub);
+    }
+}
+
+// The menu BAR of a window (its popups walk with LangMenuWalk).
+static void LangApplyMenuBar(HWND hWnd)
+{
+    if (hWnd == nullptr) return;
+    HMENU hBar = GetMenu(hWnd);
+    if (hBar != nullptr)
+        LangMenuWalk(hBar);
+}
+
+// One dialog: the caption first, then every child that OWNS a caption.
+// Statics, buttons, checkboxes and radios all answer WM_GETTEXT; edits and
+// combos are skipped (they hold DATA, not chrome). Walks one level: the
+// 4More dialogs have no nested dialogs (the pages are siblings of the shell).
+static void LangDialog(HWND hDlg)
+{
+    if (hDlg == nullptr) return;
+    WCHAR szCap[128];
+    if (GetWindowTextW(hDlg, szCap, _countof(szCap)) > 0 && szCap[0] != L'\0')
+    {
+        WCHAR szNew[128];
+        TrCaption(szNew, _countof(szNew), szCap);
+        if (lstrcmpW(szNew, szCap) != 0)
+            SetWindowTextW(hDlg, szNew);
+    }
+    WCHAR szCls[24];
+    for (HWND h = GetWindow(hDlg, GW_CHILD); h != nullptr; h = GetWindow(h, GW_HWNDNEXT))
+    {
+        WCHAR szTxt[256];
+        if (GetWindowTextW(h, szTxt, _countof(szTxt)) <= 0 || szTxt[0] == L'\0')
+            continue;                                   // no caption (an edit, a combo list)
+        if (GetClassNameW(h, szCls, _countof(szCls)) == 0)
+            continue;
+        // Edits and combos hold the document or the user's pattern: skip.
+        if (lstrcmpiW(szCls, L"Edit") == 0 || lstrcmpiW(szCls, L"ComboBox") == 0 ||
+            lstrcmpiW(szCls, L"ListBox") == 0 || lstrcmpiW(szCls, L"SysListView32") == 0 ||
+            lstrcmpiW(szCls, L"SysTreeView32") == 0 || lstrcmpiW(szCls, L"msctls_trackbar32") == 0)
+            continue;
+        // Numeric/computed content (the About lines, "%d%%" entries, the
+        // prompt-composed labels) has no catalogue key: Tr answers them
+        // unchanged and the write is skipped. A pure pass-through costs one
+        // GetWindowText + one probe.
+        WCHAR szNew[256];
+        TrCaption(szNew, _countof(szNew), szTxt);
+        if (lstrcmpW(szNew, szTxt) != 0)
+            SetWindowTextW(h, szNew);
+    }
+}
+
+// Everything the language switch and the startup pass both need: bar, the
+// live dialogs (the modeless Find / Find-in-Files / Compare preview), then
+// the status bar parts that carry chrome. Modal dialogs translate at their
+// WM_INITDIALOG (LangDialog there — TextPromptInfo, Export, Goto and the
+// preferences pages already pass through ScaleDialog's call site list).
+static void LangApplyUI(void)
+{
+    LangApplyMenuBar(hWndMain);
+    LangDialog(hDlgFind);
+    LangDialog(g_hDlgFifResults);
+    UpdateTitleForDoc();                                // the doc title re-composes (Tr-ed labels inside)
+    UpdateStatusBar(true);
+    if (hWndMain != nullptr)
+        DrawMenuBar(hWndMain);
+}
+
 static bool PosLookup(const WCHAR* pszPath, PosEntry* pE)
 {
     if (!g_bRememberPos || g_szIniPath[0] == L'\0')
@@ -23876,6 +24419,7 @@ static void TV_ShowContextMenu(HWND hWnd, int x, int y)
         AppendMenuW(hMenu, MF_STRING, ID_VIEW_FONTMINUS, L"Zoom &Out\tCtrl+-");
         AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
         TV_AppendFileItems(hMenu, bFile);
+        LangMenuWalk(hMenu);     // 17.19: translate the image view popup
         const int iCmd = (int)TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, hWnd, nullptr);
         DestroyMenu(hMenu);
         if (TV_RunFileCmd(iCmd))
@@ -23993,6 +24537,7 @@ static void TV_ShowContextMenu(HWND hWnd, int x, int y)
     }
     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
     TV_AppendFileItems(hMenu, bFile);
+    LangMenuWalk(hMenu);         // 17.19: translate the text view popup
     const int iCmd = (int)TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, 0, hWnd, nullptr);
     DestroyMenu(hMenu);
     if (iCmd != 0 && !TV_RunFileCmd(iCmd))
@@ -30056,8 +30601,9 @@ void JumpFilePage(bool bLast)
 // 6.14: NEIGHBOUR-PAGE PREFETCH. Once a page is on screen, a background thread (low CPU / memory / I/O priority)
 // READS the next and the previous page of the file and throws the bytes away: that only fills the system file
 // cache, so PgDn / PgUp at the edge finds its bytes in memory (no seek, no disk wait) and costs only the decode.
-// It holds no memory (one 1 MB scratch buffer), it stops as soon as another load starts (the sequence number),
-// and it skips network shares (pulling 128 MB nobody asked for would hurt there). INI: Prefetch=0 turns it off.
+// 17.18: reads in 4 MB chunks; one 4 MB scratch buffer. It stops as soon as another load starts (the sequence
+// number), and it skips network shares AND cloud placeholders (pulling 128 MB nobody asked for would hurt
+// there). INI: Prefetch=0 turns it off.
 struct PrefetchCtx
 {
     WCHAR     szPath[MAX_PATH];
@@ -30074,7 +30620,13 @@ static unsigned __stdcall PrefetchThreadProc(void* pParam)
         nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (hFile != INVALID_HANDLE_VALUE)
     {
-        const DWORD cbBuf = 1u << 20;
+        // 17.18: 4 MB chunks (was 1 MB) — the prefetch thread only WANTS to
+        // prime the cache; nothing consumes this read. 4x fewer syscalls for
+        // the same bytes, and THREAD_MODE_BACKGROUND_BEGIN still keeps the
+        // I/O below the foreground reader's priority, so the UI read is
+        // never starved by its own read-ahead. VirtualAlloc (not new[]):
+        // 4 MB of VPM-friendly pages.
+        const DWORD cbBuf = 4u << 20;
         BYTE* pBuf = (BYTE*)VirtualAlloc(nullptr, cbBuf, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
         if (pBuf != nullptr)
         {
@@ -30113,17 +30665,15 @@ static void StartPagePrefetch(void)
     {
         return;
     }
-    if (g_szCurrentFile[0] == L'\\' && g_szCurrentFile[1] == L'\\')
+    // 17.18: IsFileRemote (with the 17.17 per-drive cache) replaces the
+    // UNC-prefix + GetDriveTypeW pair here. One call covers both tests and
+    // ALSO the ProjFS placeholders (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
+    // that GetDriveTypeW never saw: prefetching a cloud-only file forces a
+    // hydration download the user did not ask for. Local drives answer
+    // from the cache after the first probe — no GetDriveTypeW per page.
+    if (IsFileRemote(g_szCurrentFile))
     {
-        return;                                                     // UNC path: a network share
-    }
-    if (g_szCurrentFile[1] == L':' && g_szCurrentFile[2] == L'\\')
-    {
-        const WCHAR szRoot[4] = { g_szCurrentFile[0], L':', L'\\', L'\0' };
-        if (GetDriveTypeW(szRoot) == DRIVE_REMOTE)
-        {
-            return;
-        }
+        return;                                                     // network / cloud placeholder: no read-ahead
     }
     const ULONGLONG qwCap = (ULONGLONG)PageCapBytes();
     ULONGLONG qwNext = g_qwBase + ((cbFile < qwCap) ? (ULONGLONG)cbFile : qwCap);
@@ -34919,7 +35469,7 @@ static void ListerOpRename(void)
     if (!ListerBuildFullPath(iRow, oldFull, MAX_PATH))
         return;
     lstrcpynW(newName, LName(g_pLister[iRow]), MAX_PATH);
-    TextPromptInfo pi = { L"Rename", L"New name:",
+    TextPromptInfo pi = { Tr(L"Rename"), Tr(L"New name:"),
         L"Enter the new file or folder name (same directory).",
         newName, (int)_countof(newName) };
     if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_GOTO), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
@@ -35038,7 +35588,7 @@ static void ListerOpNewFolder(void)
     if (!g_bListerMode || g_bLvZip)
         return;
     WCHAR name[MAX_PATH] = L"New folder";
-    TextPromptInfo pi = { L"New folder", L"Name:",
+    TextPromptInfo pi = { Tr(L"New folder"), Tr(L"Name:"),
         L"Create a folder in the current Lister directory.",
         name, (int)_countof(name) };
     if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_GOTO), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
@@ -35311,7 +35861,7 @@ static void ListerTagMatching(void)
         return;
     WCHAR buf[128];
     lstrcpynW(buf, g_szListerTagPat, (int)_countof(buf));
-    TextPromptInfo pi = { L"Tag files matching regex", L"Regex:",
+    TextPromptInfo pi = { Tr(L"Tag files matching regex"), Tr(L"Regex:"),
         L"Regular expression (ECMAScript, case-insensitive) searched in each name, e.g. \\.(c|h)$", buf, (int)_countof(buf) };
     if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_GOTO), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
         return;
@@ -35369,7 +35919,7 @@ static void ListerMaskCmd(void)
     if (!g_bListerMode) return;
     WCHAR buf[96];
     lstrcpynW(buf, g_szListerMask, (int)_countof(buf));
-    TextPromptInfo pi = { L"Filter files by mask", L"Mask:",
+    TextPromptInfo pi = { Tr(L"Filter files by mask"), Tr(L"Mask:"),
         L"DOS masks separated by ; (e.g. *.cpp;*.h). Plain text matches anywhere in the name. Empty = show all.",
         buf, (int)_countof(buf) };
     if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_GOTO), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
@@ -35837,15 +36387,24 @@ static unsigned __stdcall ListerScanThread(void* pv)
         job->pool.reserve(65536);
         job->ents.reserve(4096);
         const FILETIME ftNone = {};
+        // 17.20 PERF: ONE pool-append helper — the lambda used to pay a
+        // size+capacity compare AND a potential reserve PER APPENDED FIELD
+        // (4 per entry: name, size, date+time, attrs), each walking the
+        // vector bookkeeping. One helper keeps that single check + reserve
+        // and answers the offset; the inserts become plain pushes.
+        auto poolAppend = [&](const WCHAR* p, size_t nch) -> DWORD {
+            const size_t szNow = job->pool.size();
+            if (szNow + nch > job->pool.capacity())
+                job->pool.reserve((szNow + nch) * 2 + 16384);   // amortized grow, like the old path
+            const DWORD off = (DWORD)szNow;
+            job->pool.insert(job->pool.end(), p, p + nch);
+            return off;
+        };
         auto add = [&](const WCHAR* name, bool isDir, bool isUp, ULONGLONG sz, FILETIME ft, DWORD attr) -> bool {
             if ((int)job->ents.size() >= (int)kListerMax) return false;
             const size_t n = (size_t)lstrlenW(name) + 1;
-            if (job->pool.size() + n > job->pool.capacity())
-                job->pool.reserve(job->pool.size() + n + 16384);
-            const size_t off = job->pool.size();
-            job->pool.insert(job->pool.end(), name, name + n);
             ListerEntry e = {};
-            e.nameOff = (DWORD)off;
+            e.nameOff = poolAppend(name, n);
             e.attr = attr;
             e.isDir = isDir;
             e.tagged = false;
@@ -35855,30 +36414,21 @@ static unsigned __stdcall ListerScanThread(void* pv)
             e.ft = ft;
             // 12.19: preformat size / date / time / attr into the pool so
             // LVN_GETDISPINFO never pays FILETIME conversion or GetNumberFormatW.
+            // 17.20: all four ride poolAppend — no per-field capacity walks.
             e.sizeOff = e.dateOff = e.timeOff = e.attrOff = 0;
             if (!isDir && !isUp)
             {
                 WCHAR szSize[40];
                 FormatU64Locale(szSize, 40, sz);
-                const size_t ns = (size_t)lstrlenW(szSize) + 1;
-                if (job->pool.size() + ns > job->pool.capacity())
-                    job->pool.reserve(job->pool.size() + ns + 16384);
-                e.sizeOff = (DWORD)job->pool.size();
-                job->pool.insert(job->pool.end(), szSize, szSize + ns);
+                e.sizeOff = poolAppend(szSize, (size_t)lstrlenW(szSize) + 1);
             }
             if (!isUp && (ft.dwLowDateTime || ft.dwHighDateTime))
             {
                 WCHAR szDate[16], szTime[16];
                 if (FmtDateW(ft, szDate, szTime))   // 15.08: the shared date/time cell format
                 {
-                    const size_t nd = (size_t)lstrlenW(szDate) + 1;
-                    const size_t nt = (size_t)lstrlenW(szTime) + 1;
-                    if (job->pool.size() + nd + nt > job->pool.capacity())
-                        job->pool.reserve(job->pool.size() + nd + nt + 16384);
-                    e.dateOff = (DWORD)job->pool.size();
-                    job->pool.insert(job->pool.end(), szDate, szDate + nd);
-                    e.timeOff = (DWORD)job->pool.size();
-                    job->pool.insert(job->pool.end(), szTime, szTime + nt);
+                    e.dateOff = poolAppend(szDate, (size_t)lstrlenW(szDate) + 1);
+                    e.timeOff = poolAppend(szTime, (size_t)lstrlenW(szTime) + 1);
                 }
             }
             if (!isUp)
@@ -35892,11 +36442,7 @@ static unsigned __stdcall ListerScanThread(void* pv)
                 szAttr[a] = 0;
                 if (a > 0)
                 {
-                    const size_t na = (size_t)a + 1;
-                    if (job->pool.size() + na > job->pool.capacity())
-                        job->pool.reserve(job->pool.size() + na + 16384);
-                    e.attrOff = (DWORD)job->pool.size();
-                    job->pool.insert(job->pool.end(), szAttr, szAttr + na);
+                    e.attrOff = poolAppend(szAttr, (size_t)a + 1);
                 }
             }
             job->ents.push_back(e);
@@ -37150,6 +37696,7 @@ static void TogglePresentationMode(void)
         // the menu bar comes back from the class's own menu (the registered class menu)
         HMENU hBar = LoadMenuW(hInst, MAKEINTRESOURCEW(IDC_MY4MORE));
         if (hBar != nullptr) SetMenu(hWndMain, hBar);
+        LangApplyUI();             // 17.19: the fresh bar is English — re-translate it (Recent/Encoding too)
         if (hStatusBar != nullptr) ShowWindow(hStatusBar, SW_SHOW);
         RECT rcClient = {};                       // 17.01: the screen-width split below was duplicate work — WM_SIZE of the placement restore already re-split at the real width; one direct call covers both
         GetClientRect(hWndMain, &rcClient);

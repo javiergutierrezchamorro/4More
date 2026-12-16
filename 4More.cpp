@@ -155,6 +155,7 @@
 
 #include <new>                                  // std::bad_alloc, std::nothrow
 #include <string.h>                             // memchr/memcmp: the Find Bytes scan (3.00)
+#include <math.h>                               // floor: image zoom pan rounding
 #include <stdlib.h>                             // 8.13: qsort / realloc / free (Lister)
 #include <algorithm>                            // 9.01: std::stable_sort (CSV column sort)
 #include <wchar.h>                              // wmemchr: clipboard NUL scan (3.04)
@@ -1262,20 +1263,14 @@ struct TextViewState
 // is GWLP_USERDATA (the edit control has carried &g_tv since 5.x — the
 // TV_* helpers read the state THROUGH the window now, not through a global).
 // A split view later = two windows, each with its own TextViewState in the
-// pool, TV_Active() answering the focus owner; nothing else changes.
+// pool, g_tv following the focus owner; nothing else changes.
 static TextViewState g_tvPool[2] = {};            // pane 0 (top/left) + pane 1
-static TextViewState* g_tv = &g_tvPool[0];        // the ACTIVE pane (TV_Active())
-// 17.10: split view accessor — today the active pane only (STEP 0: the
-// pointer seam; the two-pane UI itself is the NEXT project step)
-static TextViewState* TV_Active(void)
-{
-    return g_tv;
-}
+static TextViewState* g_tv = &g_tvPool[0];        // the ACTIVE pane
 
 // 17.11: THE REAL SPLIT VIEW — pane B is a second V5TextView window on the
 // SAME document (pool slot 1). 6.24 "Split" launched a second PROCESS
 // because the program was a singleton; 17.10 landed the seam (pool +
-// TV_Active + per-window USERDATA), this lands the feature. Focus decides
+// per-window USERDATA), this lands the feature. Focus decides
 // the active pane: WM_SETFOCUS flips g_tv, and every frame helper (find,
 // goto, copy, bookmarks, status bar) follows the focused pane.
 static bool g_bSplitView = false;                 // the split is on
@@ -2743,7 +2738,6 @@ static bool JpegReadExifTip(const BYTE* p, DWORD cb, WCHAR* tip, int cchTip)
         if (p[i] != 0xFF) break;
         BYTE marker = p[i + 1];
         if (marker == 0xDA || marker == 0xD9) break; // SOS / EOI
-        if (i + 4 >= cb) break;
         WORD seglen = (WORD)((p[i + 2] << 8) | p[i + 3]);
         if (seglen < 2 || i + 2 + seglen > cb) break;
         if (marker == 0xE1 && seglen > 16 && i + 10 < cb &&
@@ -3805,8 +3799,8 @@ static void ImageZoomAt(int cx, int cy, double factor)
     const double ix = ((double)cx - (double)g_img.panX) / g_img.zoom;
     const double iy = ((double)cy - (double)g_img.panY) / g_img.zoom;
     g_img.zoom = z;
-    g_img.panX = (int)((double)cx - ix * z + 0.5);
-    g_img.panY = (int)((double)cy - iy * z + 0.5);
+    g_img.panX = (int)floor((double)cx - ix * z + 0.5);     // floor: (int)(neg + 0.5) rounds toward zero (1 px drift per step)
+    g_img.panY = (int)floor((double)cy - iy * z + 0.5);
     ImageClampPan();
 }
 
@@ -4040,8 +4034,9 @@ static void ImageReflatten(void)
     else
     {
         WCHAR szFmt[12] = {};
+        int bppUnused = 0;                          // ImageDecodeAny writes *pBpp unconditionally (nullptr crashed here)
         hbm = ImageDecodeAny(pFileBytes, cbFile, nullptr,
-            &cx, &cy, nullptr, szFmt, (int)_countof(szFmt),
+            &cx, &cy, &bppUnused, szFmt, (int)_countof(szFmt),
             &bVideo, &qwDur, &bAlpha, nullptr);
         if (hbm == nullptr)
             return;                                 // OOM / decoder gone: the caller repaints blank
@@ -4834,7 +4829,7 @@ void FindInFilesDialog(HWND hWnd)
 
 // 6.24 → 17.11 REWRITE: Split View used to launch a second PROCESS on the
 // same file (the menu said "Split", the user got a second instance: two
-// loads, double memory, no shared caret). The 17.10 pool + TV_Active seam
+// loads, double memory, no shared caret). The 17.10 pool seam
 // made the in-process split possible — the real one lives with the pane
 // helpers (SplitToggle, defined below); this keeps the 6.24 entry point
 // the menu and the accelerators already call.
@@ -7442,10 +7437,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         if (wParam == 2)
         {
             WCHAR szPrompt[512];
-            wnsprintfW(szPrompt, (int)_countof(szPrompt),
+            const int cchPrompt = wnsprintfW(szPrompt, (int)_countof(szPrompt),
                        Tr(L"A new version is available: %s."), g_szUpdVer);
-            lstrcatW(szPrompt, L"\n");
-            lstrcatW(szPrompt, Tr(L"Download it now? (It is applied the next time 4More starts.)"));
+            wnsprintfW(szPrompt + cchPrompt, (int)_countof(szPrompt) - cchPrompt, L"\n%s",
+                       Tr(L"Download it now? (It is applied the next time 4More starts.)"));
             const int iBtn = AppMsgBox(hWnd, szPrompt,
                 Tr(L"Update available"), MB_YESNO | MB_ICONINFORMATION);
             if (iBtn == IDYES)
@@ -10807,7 +10802,6 @@ unsigned __stdcall WFSearchThreadProc(void* pParameter)
         PostSearchDone(2, uGen);
         return(0);
     }
-    const bool bRemoteWf = IsFileRemote(g_szWFFile);   // 17.16: thread-safe local — no global
     const int iViewWf = iView;                  // snapshot: the UI may switch views mid-scan
     const UINT uCPWf = g_uAnsiCP;
     const bool bRegex = g_bRegexFind;
@@ -12409,7 +12403,7 @@ void ExportViewDialog(HWND hWnd, bool bPreferSel)
             }
         }
         lstrcpynW(szFile, pName, MAX_PATH - 12);   // 7.01: room for ".export.txt" (a 250+ character name overflowed szFile)
-        (void)lstrcatW(szFile, (g_bCsvMode && iChoice == 1)  ? Tr(L".export.csv") : Tr(L".export.txt"));
+        (void)lstrcatW(szFile, (g_bCsvMode && iChoice == 1) ? L".export.csv" : L".export.txt");
     }
     else
     {
@@ -16152,7 +16146,7 @@ void RunLoadJob(LoadJob* pJob)
                             {
                                 bCancelled = true;
                             }
-                            else if (cbTotal < cbFinal)
+                            else
                             {
                                 PrefetchRange(pPg->pView + (pJob->qwBase - pPg->qwStart) + cbTotal, (SIZE_T)(cbFinal - cbTotal));   // 6.14: one big read-ahead before the copy walks the pages
                                 CopyMemory(pJob->pBytes + cbTotal,

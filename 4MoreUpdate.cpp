@@ -97,14 +97,14 @@ static const DWORD kUpdDownloadCap = 128u * 1024u * 1024u;   // whole-ZIP downlo
 static const int   kUpdTimeoutMs = 15000;                    // resolve/connect/send/receive: 15 s each
 
 // The EXE member this build replaces (matches the repo's binary names).
-static const WCHAR* UpdMemberName(void)
+static const char* UpdMemberName(void)
 {
 #if defined(_M_ARM64) || defined(_M_ARM64EC)
-    return L"4MoreA64.exe";
+    return "4MoreA64.exe";
 #elif defined(_WIN64)
-    return L"4More64.exe";
+    return "4More64.exe";
 #else
-    return L"4More32.exe";
+    return "4More32.exe";
 #endif
 }
 
@@ -163,6 +163,14 @@ struct UpdSession
 {
     HINTERNET h = nullptr;
     ~UpdSession() { if (h != nullptr) WinHttpCloseHandle(h); }
+    bool Open()
+    {
+        h = WinHttpOpen(kUpdUA, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        if (h == nullptr) return false;
+        WinHttpSetTimeouts(h, kUpdTimeoutMs, kUpdTimeoutMs, kUpdTimeoutMs, kUpdTimeoutMs);
+        return true;
+    }
 };
 
 static DWORD UpdFetch(HINTERNET hSess, DWORD dwMaxBytes, BYTE** ppBody, DWORD* pcbBody)
@@ -450,6 +458,20 @@ static bool UpdPeMachineOk(LPCWSTR pszPath)
     return bOk;
 }
 
+// Index of this architecture's EXE inside the archive, or -1.
+static int UpdFindMember(ZipArc* z)
+{
+    const char* const pszWant = UpdMemberName();
+    const unsigned n = ZipCount(z);
+    for (unsigned i = 0; i < n; i++)
+    {
+        char name[48];
+        ZipEntryStat(z, i, name, sizeof(name), nullptr, nullptr, nullptr);
+        if (lstrcmpiA(name, pszWant) == 0) return (int)i;
+    }
+    return -1;
+}
+
 // ============================================================================================
 // B2: download the whole ZIP, extract this architecture's EXE with our own
 // engine, verify its embedded version is STRICTLY NEWER than the running one,
@@ -457,19 +479,92 @@ static bool UpdPeMachineOk(LPCWSTR pszPath)
 // A stale repo ZIP can never roll a newer build back, and a crash at any
 // point leaves at worst a .tmp.
 // ============================================================================================
+// Extract member i, version-guard it and stage it atomically. false = nothing staged
+// (pszMsg already says why).
+static bool UpdStageMember(ZipArc* z, unsigned i, WCHAR* pszMsg, int cchMsg)
+{
+    ULONGLONG qLocVer = 0;
+    const bool bHaveLoc = UpdLocalVer(&qLocVer);
+
+    size_t cbOut = 0;
+    BYTE* pEx = ZipExtract(z, i, kUpdDownloadCap, &cbOut, nullptr);   // new[] on success
+    if (pEx == nullptr)
+    {
+        lstrcpynW(pszMsg, L"Extracting the new EXE failed.", cchMsg);
+        return false;
+    }
+
+    // 17.13: the version guard — stage only a strictly newer build. The
+    // check already gated the offer, but the repo can change between the
+    // two phases; a rollback is refused here with the version stated.
+    ULONGLONG qRemVer = 0;
+    WCHAR szVer[32];
+    if (!UpdVerFromMem(pEx, cbOut, &qRemVer, szVer, (int)_countof(szVer)))
+    {
+        delete[] pEx;
+        lstrcpynW(pszMsg, L"Could not read the server's EXE version.", cchMsg);
+        return false;
+    }
+    if (!bHaveLoc || qRemVer <= qLocVer)
+    {
+        delete[] pEx;
+        lstrcpynW(pszMsg, L"The server's EXE (%s) is not newer than the running version.", cchMsg);
+        lstrcpynW(g_szUpdVer, szVer, (int)_countof(g_szUpdVer));
+        return false;
+    }
+
+    // .tmp, CREATE_ALWAYS (a leftover from an aborted run is overwritten).
+    HANDLE h = CreateFileW(s_upd.szTmp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+    {
+        delete[] pEx;
+        lstrcpynW(pszMsg, L"Cannot create the staging file (read-only directory?).", cchMsg);
+        return false;
+    }
+    DWORD cbW = 0;
+    const BOOL bW = WriteFile(h, pEx, (DWORD)cbOut, &cbW, nullptr);
+    if (bW && cbW == cbOut)
+        FlushFileBuffers(h);               // the bytes are on the plate before the rename
+    CloseHandle(h);
+    delete[] pEx;
+    if (!bW || cbW != cbOut)
+    {
+        DeleteFileW(s_upd.szTmp);
+        lstrcpynW(pszMsg, L"Writing the staging file failed.", cchMsg);
+        return false;
+    }
+
+    if (!UpdPeMachineOk(s_upd.szTmp))
+    {
+        DeleteFileW(s_upd.szTmp);
+        lstrcpynW(pszMsg, L"The downloaded EXE does not match this architecture.", cchMsg);
+        return false;
+    }
+
+    // Atomically promote: .tmp -> .new. A .new is only ever complete and
+    // validated; a concurrent reader (the swap on another start) sees
+    // either the old .new or the new one, never a torn file.
+    if (!MoveFileExW(s_upd.szTmp, s_upd.szNew, MOVEFILE_REPLACE_EXISTING))
+    {
+        DeleteFileW(s_upd.szTmp);
+        lstrcpynW(pszMsg, L"Could not stage the update (file in use?).", cchMsg);
+        return false;
+    }
+
+    lstrcpynW(pszMsg, L"New version %s downloaded. It is applied the next time 4More starts.", cchMsg);
+    lstrcpynW(g_szUpdVer, szVer, (int)_countof(g_szUpdVer));
+    return true;
+}
+
 static bool UpdDownloadAndStage(WCHAR* pszMsg, int cchMsg)
 {
     lstrcpynW(pszMsg, L"Download failed (offline or server error).", cchMsg);
 
     UpdSession sess;
-    sess.h = WinHttpOpen(kUpdUA, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (sess.h != nullptr)
-        WinHttpSetTimeouts(sess.h, kUpdTimeoutMs, kUpdTimeoutMs, kUpdTimeoutMs, kUpdTimeoutMs);
-
     BYTE* pZip = nullptr;
     DWORD cbZip = 0;
-    if (sess.h == nullptr ||
+    if (!sess.Open() ||
         UpdFetch(sess.h, kUpdDownloadCap, &pZip, &cbZip) == 0 ||
         pZip == nullptr)
         return false;                          // the message above stands
@@ -485,92 +580,9 @@ static bool UpdDownloadAndStage(WCHAR* pszMsg, int cchMsg)
         return false;
     }
 
-    bool bStaged = false;
     lstrcpynW(pszMsg, L"This architecture's EXE was not found in the ZIP.", cchMsg);
-    const WCHAR* const pszWant = UpdMemberName();
-    char ansiWant[40];
-    WideCharToMultiByte(CP_UTF8, 0, pszWant, -1, ansiWant, sizeof(ansiWant), nullptr, nullptr);
-
-    ULONGLONG qLocVer = 0;
-    const bool bHaveLoc = UpdLocalVer(&qLocVer);
-
-    const unsigned n = ZipCount(z);
-    for (unsigned i = 0; i < n && !bStaged; i++)
-    {
-        char name[48];
-        ZipEntryStat(z, i, name, sizeof(name), nullptr, nullptr, nullptr);
-        if (lstrcmpiA(name, ansiWant) != 0) continue;
-
-        size_t cbOut = 0;
-        BYTE* pEx = ZipExtract(z, i, kUpdDownloadCap, &cbOut, nullptr);   // new[] on success
-        if (pEx == nullptr)
-        {
-            lstrcpynW(pszMsg, L"Extracting the new EXE failed.", cchMsg);
-            break;
-        }
-
-        // 17.13: the version guard — stage only a strictly newer build. The
-        // check already gated the offer, but the repo can change between the
-        // two phases; a rollback is refused here with the version stated.
-        ULONGLONG qRemVer = 0;
-        WCHAR szVer[32];
-        if (!UpdVerFromMem(pEx, cbOut, &qRemVer, szVer, (int)_countof(szVer)))
-        {
-            delete[] pEx;
-            lstrcpynW(pszMsg, L"Could not read the server's EXE version.", cchMsg);
-            break;
-        }
-        if (!bHaveLoc || qRemVer <= qLocVer)
-        {
-            delete[] pEx;
-            lstrcpynW(pszMsg, L"The server's EXE (%s) is not newer than the running version.", cchMsg);
-            lstrcpynW(g_szUpdVer, szVer, (int)_countof(g_szUpdVer));
-            break;
-        }
-
-        // .tmp, CREATE_ALWAYS (a leftover from an aborted run is overwritten).
-        HANDLE h = CreateFileW(s_upd.szTmp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                               FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h == INVALID_HANDLE_VALUE)
-        {
-            delete[] pEx;
-            lstrcpynW(pszMsg, L"Cannot create the staging file (read-only directory?).", cchMsg);
-            break;
-        }
-        DWORD cbW = 0;
-        const BOOL bW = WriteFile(h, pEx, (DWORD)cbOut, &cbW, nullptr);
-        if (bW && cbW == cbOut)
-            FlushFileBuffers(h);               // the bytes are on the plate before the rename
-        CloseHandle(h);
-        delete[] pEx;
-        if (!bW || cbW != cbOut)
-        {
-            DeleteFileW(s_upd.szTmp);
-            lstrcpynW(pszMsg, L"Writing the staging file failed.", cchMsg);
-            break;
-        }
-
-        if (!UpdPeMachineOk(s_upd.szTmp))
-        {
-            DeleteFileW(s_upd.szTmp);
-            lstrcpynW(pszMsg, L"The downloaded EXE does not match this architecture.", cchMsg);
-            break;
-        }
-
-        // Atomically promote: .tmp -> .new. A .new is only ever complete and
-        // validated; a concurrent reader (the swap on another start) sees
-        // either the old .new or the new one, never a torn file.
-        if (!MoveFileExW(s_upd.szTmp, s_upd.szNew, MOVEFILE_REPLACE_EXISTING))
-        {
-            DeleteFileW(s_upd.szTmp);
-            lstrcpynW(pszMsg, L"Could not stage the update (file in use?).", cchMsg);
-            break;
-        }
-
-        bStaged = true;
-        lstrcpynW(pszMsg, L"New version %s downloaded. It is applied the next time 4More starts.", cchMsg);
-        lstrcpynW(g_szUpdVer, szVer, (int)_countof(g_szUpdVer));
-    }
+    const int iMember = UpdFindMember(z);
+    const bool bStaged = (iMember >= 0) && UpdStageMember(z, (unsigned)iMember, pszMsg, cchMsg);
     ZipClose(z);
     return bStaged;
 }
@@ -582,8 +594,6 @@ static bool UpdDownloadAndStage(WCHAR* pszMsg, int cchMsg)
 static DWORD WINAPI UpdThreadProc(LPVOID pv)
 {
     const bool bManual = (pv != nullptr);
-    g_szUpdResult[0] = L'\0';
-    g_szUpdVer[0] = L'\0';
     bool bAnswered = false;                    // the server answered (HTTP 200)
     bool bOfferDownload = false;               // manual + remote newer: UI thread prompts
 
@@ -593,15 +603,10 @@ static DWORD WINAPI UpdThreadProc(LPVOID pv)
 
     // ---- Phase 2: the ZIP with the remote member -----------------------------
     UpdSession sess;
-    sess.h = WinHttpOpen(kUpdUA, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (sess.h != nullptr)
-        WinHttpSetTimeouts(sess.h, kUpdTimeoutMs, kUpdTimeoutMs, kUpdTimeoutMs, kUpdTimeoutMs);
-
     BYTE* pZip = nullptr;
     DWORD cbZip = 0;
     DWORD dwSt = 0;
-    if (sess.h != nullptr)
+    if (sess.Open())
         dwSt = UpdFetch(sess.h, kUpdCheckCap, &pZip, &cbZip);
 
     if (dwSt == 0 || pZip == nullptr)
@@ -624,29 +629,20 @@ static DWORD WINAPI UpdThreadProc(LPVOID pv)
         }
         else
         {
-            const WCHAR* const pszWant = UpdMemberName();
-            char ansiWant[40];
-            WideCharToMultiByte(CP_UTF8, 0, pszWant, -1, ansiWant, sizeof(ansiWant), nullptr, nullptr);
-
             ULONGLONG qRemVer = 0;
             WCHAR szVer[32] = L"";
             bool bHaveRemote = false;
-            bool bMemberSeen = false;
-            const unsigned n = ZipCount(z);
-            for (unsigned i = 0; i < n; i++)   // 17.16: !bHaveRemote was vestigial (the unconditional break below ends the loop)
+            const int iMember = UpdFindMember(z);
+            const bool bMemberSeen = (iMember >= 0);
+            if (bMemberSeen)
             {
-                char name[48];
-                ZipEntryStat(z, i, name, sizeof(name), nullptr, nullptr, nullptr);
-                if (lstrcmpiA(name, ansiWant) != 0) continue;
-                bMemberSeen = true;
                 size_t cbOut = 0;
-                BYTE* pEx = ZipExtract(z, i, kUpdCheckCap, &cbOut, nullptr);   // new[] on success
+                BYTE* pEx = ZipExtract(z, (unsigned)iMember, kUpdCheckCap, &cbOut, nullptr);   // new[] on success
                 if (pEx != nullptr)
                 {
                     bHaveRemote = UpdVerFromMem(pEx, cbOut, &qRemVer, szVer, (int)_countof(szVer));
                     delete[] pEx;
                 }
-                break;                         // the member is unique; one look is the whole walk
             }
             ZipClose(z);
 

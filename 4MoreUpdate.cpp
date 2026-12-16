@@ -1,11 +1,11 @@
-// 4MoreUpdate.cpp — check for new version / self-update (Build 17.13)
+// 4MoreUpdate.cpp — check for new version / self-update (Build 17.16)
 // ---------------------------------------------------------------------------------------
-// USER'S CONTRACT (17.13 revision — the check now compares VERSIONS, not hashes):
+// USER'S CONTRACT (17.16 revision — the check now compares VERSIONS, not hashes):
 //   A — CHECK: download the repo's 4More.zip, extract this architecture's EXE
 //        member with 4More's own engine, and compare the Windows VERSIONINFO
 //        resource (VS_FIXEDFILEINFO) embedded in it against the running EXE's.
 //        "Newer" (not merely "different") triggers the offer, and the answer
-//        states the remote version number: "A new version is available: 17.13".
+//        states the remote version number: "A new version is available: 17.16".
 //        The comparison is exact — the full 64-bit FILEVERSION quad.
 //   B2 — DOWNLOAD: the same ZIP; the member is staged only when its embedded
 //        version is strictly newer than the running one (a stale repo ZIP can

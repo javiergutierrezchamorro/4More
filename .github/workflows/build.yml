@@ -1,4 +1,4 @@
-# 4More 17.13 — CI/CD: builds the three Windows targets with MSVC, with the
+# 4More 17.16 — CI/CD: builds the three Windows targets with MSVC, with the
 # Visual Studio toolset itself refreshed to the latest release before every
 # build (the documented `update` verb), packs the
 # executables with the LATEST UPX (downloaded straight from the upx/upx GitHub
@@ -13,7 +13,7 @@
 # 7-Zip itself is pulled as the latest release from the ip7z/7zip GitHub
 # mirror and silently installed, so CI never depends on the runner image's
 # preinstalled version. The archives keep the classic exe names
-# (4More32.exe / 4More64.exe / 4MoreA64.exe) with the lang_XX.ini catalogues
+# (4More32.exe / 4More64.exe / 4MoreA64.exe) with the 4More-XX.ini catalogues
 # and the CHANGES notes beside them. Every push to main builds AND
 # publishes a rolling "continuous" release (tag: continuous, prerelease,
 # never "latest"); a tag push (v*) publishes an official versioned
@@ -64,10 +64,18 @@ jobs:
           $tag = $release.tag_name
           if (-not $tag) { throw "could not resolve latest miniz tag" }
           Write-Host "Latest miniz release: $tag"
-          $url = "https://github.com/richgel999/miniz/releases/download/$tag/miniz-$tag.zip"
-          Invoke-WebRequest $url -OutFile "$env:RUNNER_TEMP\miniz-release.zip"
-          Expand-Archive "$env:RUNNER_TEMP\miniz-release.zip" `
-                         -DestinationPath "$env:RUNNER_TEMP\miniz-release" -Force
+          # 17.14: use the API assets array instead of constructing the URL
+          # from the tag — robust against upstream asset-naming changes.
+          $asset = $release.assets | Where-Object { $_.name -like 'miniz-*.zip' -and $_.name -notlike '*-extra*' -and $_.name -notlike '*-src*' } | Select-Object -First 1
+          if (-not $asset) { throw "miniz amalgamated ZIP not found in release $tag (assets: $($release.assets.name -join ', '))" }
+          Write-Host "Asset: $($asset.name) ($($asset.size) bytes)"
+          # 17.14: simple retry — GitHub CDN occasionally hiccups.
+          $dst = "$env:RUNNER_TEMP\miniz-release.zip"
+          for ($i = 1; $i -le 3; $i++) {
+              try { Invoke-WebRequest $asset.browser_download_url -OutFile $dst; break }
+              catch { if ($i -eq 3) { throw }; Write-Warning "miniz download attempt $i failed: $_"; Start-Sleep -Seconds 3 }
+          }
+          Expand-Archive $dst -DestinationPath "$env:RUNNER_TEMP\miniz-release" -Force
           Copy-Item "$env:RUNNER_TEMP\miniz-release\miniz.c" miniz.c -Force
           Copy-Item "$env:RUNNER_TEMP\miniz-release\miniz.h" miniz.h -Force
           Write-Host "miniz.c: $((Get-Item miniz.c).Length) bytes; miniz.h: $((Get-Item miniz.h).Length) bytes (miniz $tag)"
@@ -120,9 +128,16 @@ jobs:
           $tag = $release.tag_name                    # e.g. v5.3.1
           $ver = $tag.TrimStart('v')
           Write-Host "UPX latest: $ver"
-          $url = "https://github.com/upx/upx/releases/download/$tag/upx-$ver-win64.zip"
-          Invoke-WebRequest $url -OutFile "$env:RUNNER_TEMP\upx.zip"
-          Expand-Archive "$env:RUNNER_TEMP\upx.zip" -DestinationPath "$env:RUNNER_TEMP\upx"
+          # 17.14: use the API assets array — robust against naming changes.
+          $asset = $release.assets | Where-Object { $_.name -like '*-win64.zip' } | Select-Object -First 1
+          if (-not $asset) { throw "UPX win64 ZIP not found in release $tag (assets: $($release.assets.name -join ', '))" }
+          Write-Host "Asset: $($asset.name) ($($asset.size) bytes)"
+          $dst = "$env:RUNNER_TEMP\upx.zip"
+          for ($i = 1; $i -le 3; $i++) {
+              try { Invoke-WebRequest $asset.browser_download_url -OutFile $dst; break }
+              catch { if ($i -eq 3) { throw }; Write-Warning "UPX download attempt $i failed: $_"; Start-Sleep -Seconds 3 }
+          }
+          Expand-Archive $dst -DestinationPath "$env:RUNNER_TEMP\upx"
           $exe = (Get-ChildItem "$env:RUNNER_TEMP\upx" -Recurse -Filter upx.exe | Select-Object -First 1).FullName
           & $exe --version | Select-Object -First 1
           "upx=$exe" >> $env:GITHUB_OUTPUT
@@ -138,11 +153,20 @@ jobs:
           $release = Invoke-RestMethod 'https://api.github.com/repos/ip7z/7zip/releases/latest' -Headers $headers
           $tag = $release.tag_name                    # e.g. 26.06
           Write-Host "7-Zip latest: $tag"
-          $url = "https://github.com/ip7z/7zip/releases/download/$tag/7z$($tag -replace '\.','')-x64.exe"
-          Invoke-WebRequest $url -OutFile "$env:RUNNER_TEMP\7z-install.exe"
-          & "$env:RUNNER_TEMP\7z-install.exe" /S    # NSIS silent install to Program Files
+          # 17.14: use the API assets array — robust against naming changes.
+          $asset = $release.assets | Where-Object { $_.name -like '7z*-x64.exe' } | Select-Object -First 1
+          if (-not $asset) { throw "7-Zip x64 installer not found in release $tag (assets: $($release.assets.name -join ', '))" }
+          Write-Host "Asset: $($asset.name) ($($asset.size) bytes)"
+          $dst = "$env:RUNNER_TEMP\7z-install.exe"
+          for ($i = 1; $i -le 3; $i++) {
+              try { Invoke-WebRequest $asset.browser_download_url -OutFile $dst; break }
+              catch { if ($i -eq 3) { throw }; Write-Warning "7-Zip download attempt $i failed: $_"; Start-Sleep -Seconds 3 }
+          }
+          & $dst /S    # NSIS silent install to Program Files
           $seven = "C:\Program Files\7-Zip\7z.exe"
           if (-not (Test-Path $seven)) { throw "7z.exe not found after install" }
+          # 17.14: print the installed version for log auditability (non-fatal).
+          try { Write-Host "Installed: $((& $seven 2>&1 | Select-Object -First 1).Trim())" } catch { Write-Warning 'Could not read 7-Zip version' }
           "seven=$seven" >> $env:GITHUB_OUTPUT
 
       - name: Rename and stage
@@ -158,7 +182,7 @@ jobs:
           Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory $stage | Out-Null
           Copy-Item $exe.FullName "$stage\${{ matrix.exe }}"   # the classic name
-          Copy-Item lang_*.ini $stage                           # the language catalogues
+          Copy-Item 4More-*.ini $stage                           # the language catalogues
           Copy-Item CHANGES*.md $stage -ErrorAction SilentlyContinue
           "stage=$stage" >> $env:GITHUB_OUTPUT
 
@@ -224,7 +248,7 @@ jobs:
           make_latest: 'false'
 
       - name: Publish the official versioned release (tag v* push)
-        # A tag push like v17.13 publishes a proper versioned release
+        # A tag push like v17.16 publishes a proper versioned release
         # marked as "latest" on the Releases page. The tag already exists
         # (you pushed it), so the action just attaches the three ZIPs.
         if: startsWith(github.ref, 'refs/tags/v')

@@ -1,5 +1,5 @@
 @ECHO OFF
-REM 4More Build 17.13 - local packager, mirrors .github/workflows/build.yml
+REM 4More Build 17.16 - local packager, mirrors .github/workflows/build.yml
 REM (UPX --ultra-brute --no-lzma --overlay=strip + 7z ZIP at max Deflate:
 REM  -mx=9 -mfb=258 -mm=Deflate. -md/-ms are NOT valid for zip: Deflate has a
 REM  fixed 32K window. When 7-Zip is not installed the old KZIP path runs.)
@@ -12,7 +12,7 @@ FOR %%F IN (4More32 4More64 4MoreA64) DO %U%\UPX --ultra-brute --no-lzma --overl
 IF EXIST 4More.zip DEL 4More.zip
 WHERE 7Z >NUL 2>NUL
 IF NOT ERRORLEVEL 1 (
-  7Z a -tzip -mx=9 -mfb=258 -mm=Deflate 4More.zip 4More32.exe 4More64.exe 4MoreA64.exe lang_*.ini CHANGES*.md >NUL
+  7Z a -tzip -mx=9 -mfb=258 -mm=Deflate 4More.zip 4More32.exe 4More64.exe 4MoreA64.exe 4More-*.ini CHANGES*.md >NUL
 ) ELSE (
   %U%\KZIP 4More.zip 4More32.exe 4More64.exe 4MoreA64.exe
 )

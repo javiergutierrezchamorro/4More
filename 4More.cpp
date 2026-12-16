@@ -80,7 +80,7 @@
 #undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
 #endif
-#define APP_VERSION L"17.13"                // the single version constant (the update UA reads it)
+#define APP_VERSION L"17.16"                // the single version constant (the update UA reads it)
 #include "4More.h"
 #include "4MoreZip.h"
 #include "4MoreUpdate.h"                    // 15.11: check for new version / self-update
@@ -723,7 +723,7 @@ enum SynLang {
     SYN_LANG_COUNT
 };
 int  g_iSyntaxLang = 0;                        // 0=None, 1..=languages (set from extension on open)
-WCHAR g_szLangPref[16] = {};                     // 17.00: INI Language= ("" = auto: OS UI language, "en" = English, "es"/"it"/... = lang_XX.ini)
+WCHAR g_szLangPref[16] = {};                     // 17.00: INI Language= ("" = auto: OS UI language, "en" = English, "es"/"it"/... = 4More-XX.ini)
 
 bool g_bFilter = false;                        // Options > Filter Lines: the page shows ONLY the lines matching the Find pattern
 int* g_pFilterOrig = nullptr;                  // while filtered: original line number of each shown line (gutter labels + status)
@@ -1919,7 +1919,6 @@ void PositionProgress(void);                    // 3.08: the load bar rides the 
 void HideLoadProgress(void);                    // 3.08: retire the load bar (job landed or window dying)
 void OnLoadProgressTimer(void);                 // 3.12: the WM_TIMER poll that feeds the load bar
 void ApplyEditorFont(void);
-void ChangeEditorFont(int iStep);
 void ChangeWindowScale(int iStep);              // 16.00: the global zoom (50..200%)
 static void ApplyScaleAll(void);                // 16.00: ApplyEditorFont + status bar font + Lister columns
 void UpdateHexMetrics(void);                    // line height / column width of the editor font
@@ -2461,7 +2460,7 @@ static bool IFilterExtInteresting(LPCWSTR path)
 
     WCHAR el[12];
     int n = 0;
-    for (; ext[n] && n < 11; n++)
+    for (; n < 11 && ext[n]; n++)
     {
         WCHAR c = ext[n];
         if (c >= L'A' && c <= L'Z') c = (WCHAR)(c - L'A' + L'a');
@@ -5369,9 +5368,9 @@ void EnsureRecentMenu(void);                    // create the popup + its menu i
 void OpenRecentEntry(int iRecent);              // a Recent item was picked
 void BuildIniPath(void);                         // 4More.ini beside the executable
 void LoadSettings(void);                        // INI first: the command line overrides it
-LPCWSTR Tr(LPCWSTR pszEnglish);                    // 17.00: translate one literal through the active lang_XX.ini (English = identity)
+LPCWSTR Tr(LPCWSTR pszEnglish);                    // 17.00: translate one literal through the active 4More-XX.ini (English = identity)
 // 17.10: the live language switch (define below, near the catalogue)
-static void LangListCatalogs(std::vector<std::wstring>& codes);   // lang_XX.ini codes found beside the exe
+static void LangListCatalogs(std::vector<std::wstring>& codes);   // 4More-XX.ini codes found beside the exe
 static void LangReload(void);                                     // re-load the catalogue for g_szLangPref
 static void LangInit(void);                        // 17.00: pick and load the language catalogue
 void SaveSettings(void);                         // on exit
@@ -11258,7 +11257,7 @@ void ShowCharInspector(void)
                     if (n > 0 && n <= cbFile - o0)
                     {
                         const DWORD c = Crc32Of(pFileBytes + o0, n);
-                        p += wnsprintfW(p, (int)(szText + _countof(szText) - p), L"\r\nSelection CRC-32 (%u bytes): %08X", n, c);
+                        (void)wnsprintfW(p, (int)(szText + _countof(szText) - p), L"\r\nSelection CRC-32 (%u bytes): %08X", n, c);
                     }
                 }
             }
@@ -13436,7 +13435,7 @@ static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam,
                 (g_iTheme >= 0 && g_iTheme <= 3) ? g_iTheme : 0, 0);
         }
         {
-            // 17.10: the language combo — "Auto / English / <each lang_XX.ini
+            // 17.10: the language combo — "Auto / English / <each 4More-XX.ini
             // found beside the exe>". The code IS the catalogue file's name.
             SendDlgItemMessageW(hDlg, ID_PREF_LANG, CB_ADDSTRING, 0, (LPARAM)L"Auto");
             SendDlgItemMessageW(hDlg, ID_PREF_LANG, CB_ADDSTRING, 0, (LPARAM)L"English");
@@ -15312,7 +15311,7 @@ void RunLoadJob(LoadJob* pJob)
             liSeek.QuadPart = (LONGLONG)pJob->qwBase;
             SetFilePointerEx(hFile, liSeek, nullptr, FILE_BEGIN);
         }
-        else if (pJob->qwBase != 0)
+        else
         {
             pJob->qwBase = 0;       // base past the end: page 0 is the honest answer
         }
@@ -15902,13 +15901,12 @@ void ApplyLoadResult(LoadJob* pJob)
     if (pJob->iDecFmt != DECFMT_NONE)   // 15.12: worker-computed
     {
         const int iDecFmt = pJob->iDecFmt;
-        if (iDecFmt != DECFMT_NONE)
-        {
-            WCHAR szDecHint[96];
-            wnsprintfW(szDecHint, (int)_countof(szDecHint), L"%s detected \x2014 Enter/Space decodes",
-                DecFmtName(iDecFmt));
-            StatusFlash(szDecHint);
-        }
+        // 17.14: the inner DECFMT_NONE re-check was a tautology (the outer if
+        // already guarantees it); the body runs unconditionally inside the guard.
+        WCHAR szDecHint[96];
+        wnsprintfW(szDecHint, (int)_countof(szDecHint), L"%s detected \x2014 Enter/Space decodes",
+            DecFmtName(iDecFmt));
+        StatusFlash(szDecHint);
     }
     if (!pJob->bKeepView)
     {
@@ -20136,7 +20134,7 @@ static int SynLangFromExt(const WCHAR* pszPath)
     for (const WCHAR* q = pszPath; *q; q++) if (*q == L'.') ext = q + 1;
     if (ext == nullptr || !ext[0]) return SYN_LANG_NONE;
     WCHAR e[16]; int ne = 0;
-    while (ext[ne] && ne < 15) {
+    while (ne < 15 && ext[ne]) {
         WCHAR c = ext[ne];
         if (c >= L'A' && c <= L'Z') c = (WCHAR)(c - L'A' + L'a');
         e[ne++] = c;
@@ -23106,8 +23104,8 @@ static WCHAR* Build4MoreSection(WCHAR* p)
     return p;
 }
 
-// Restage [4More] from the CURRENT globals — used by ChangeEditorFont (Ctrl+/-
-// from Lister or viewer) so the value survives a crash. The exit commit writes
+// Restage [4More] from the CURRENT globals — used by the scale/font
+// paths so the value survives a crash. The exit commit writes
 // it anyway; this keeps it alive mid-run at one small tmp+rename.
 static void Stage4MoreNow(void)
 {
@@ -23120,10 +23118,10 @@ static void Stage4MoreNow(void)
 }
 
 /* -------------------------------------------------------------------------------------------- */
-// 17.00: INTERNATIONALIZATION — external string catalogues (lang_XX.ini).
+// 17.00: INTERNATIONALIZATION — external string catalogues (4More-XX.ini).
 // The mechanism reuses IniDoc's reader (one CreateFileW + ReadFile of a small
-// file at startup): a catalogue beside the executable ("lang_es.ini",
-// "lang_it.ini", ...) with ONE section [4More] whose KEYS are the program's
+// file at startup): a catalogue beside the executable ("4More-es.ini",
+// "4More-it.ini", ...) with ONE section [4More] whose KEYS are the program's
 // own English strings and whose VALUES are the translations. Tr() looks the
 // English text up and answers the translation when one exists (the fallback
 // is the English itself, so a missing or partial catalogue degrades to the
@@ -23302,7 +23300,7 @@ static bool LangCatalogLoad(const WCHAR* pszPath)
     return g_cLang > 0;
 }
 
-// 17.10: enumerate lang_XX.ini beside the executable (FindFirstFileW) —
+// 17.10: enumerate 4More-XX.ini beside the executable (FindFirstFileW) —
 // the combo shows "Auto / English / <each catalogue>"; the code IS the file
 // name, so the combo drives both the INI key and the reload.
 static void LangListCatalogs(std::vector<std::wstring>& codes)
@@ -23315,19 +23313,19 @@ static void LangListCatalogs(std::vector<std::wstring>& codes)
     if (pszSlash == nullptr) return;
     *pszSlash = L'\0';
     WCHAR szPat[MAX_PATH];
-    wnsprintfW(szPat, (int)_countof(szPat), L"%s\\lang_??.ini", szDir);
+    wnsprintfW(szPat, (int)_countof(szPat), L"%s\\4More-??.ini", szDir);
     WIN32_FIND_DATAW fd;
     HANDLE hFind = FindFirstFileW(szPat, &fd);
     if (hFind == INVALID_HANDLE_VALUE) return;
     std::vector<std::wstring> v;
     do
     {
-        // "lang_es.ini" → "es"
+        // "4More-es.ini" → "es"
         const WCHAR* pName = fd.cFileName;
-        if (lstrlenW(pName) == 11 && pName[0] == L'l' && pName[1] == L'a' && pName[2] == L'n' && pName[3] == L'g' && pName[4] == L'_' &&
-            pName[7] == L'.' && pName[8] == L'i' && pName[9] == L'n' && pName[10] == L'i')
+        if (lstrlenW(pName) == 12 && pName[0] == L'4' && pName[1] == L'M' && pName[2] == L'o' && pName[3] == L'r' && pName[4] == L'e' && pName[5] == L'-' &&
+            pName[8] == L'.' && pName[9] == L'i' && pName[10] == L'n' && pName[11] == L'i')
         {
-            v.push_back(std::wstring(pName + 5, pName + 7));
+            v.push_back(std::wstring(pName + 6, pName + 8));
         }
     } while (FindNextFileW(hFind, &fd));
     FindClose(hFind);
@@ -23377,14 +23375,14 @@ static void LangInit(void)
         else return;   // no mapping for this language: English
     }
     if (szCode[0] == L'\0' || !lstrcmpiW(szCode, L"en")) return;   // explicit English
-    // lang_XX.ini beside the executable (same directory as 4More.ini)
+    // 4More-XX.ini beside the executable (same directory as 4More.ini)
     WCHAR szDir[MAX_PATH] = {};
     lstrcpynW(szDir, g_szIniPath, MAX_PATH);
     LPWSTR pszSlash = (LPWSTR)wcsrchr(szDir, L'\\');
     if (pszSlash == nullptr) return;
     *pszSlash = L'\0';
     WCHAR szFile[MAX_PATH];
-    wnsprintfW(szFile, (int)_countof(szFile), L"%s\\lang_%s.ini", szDir, szCode);
+    wnsprintfW(szFile, (int)_countof(szFile), L"%s\\4More-%s.ini", szDir, szCode);
     if (GetFileAttributesW(szFile) == INVALID_FILE_ATTRIBUTES) return;   // no catalogue: English
     if (LangCatalogLoad(szFile))
     {
@@ -26072,10 +26070,10 @@ static int ScaleFontPx(int iPx)
     return MulDiv(iPx, DlgFontDpi(), 96);
 }
 
-// 16.00: ONE re-font of the CSV native header. ApplyScaleAll and
-// ChangeEditorFont both need this; the two used to spell out the same
-// 14-line block (WM_SETFONT + Header_Layout + g_csvHdrH measure +
-// LayoutEdit if shown) and the two copies had already drifted once.
+// 16.00: ONE re-font of the CSV native header. ApplyScaleAll needs this;
+// the code used to spell out the same 14-line block (WM_SETFONT +
+// Header_Layout + g_csvHdrH measure + LayoutEdit if shown) and the
+// copies had already drifted once.
 static void CsvHdrSyncFont(void)
 {
     if (g_hCsvHdr == nullptr)
@@ -26177,7 +26175,8 @@ void ApplyEditorFont(void)
     }
     // 16.00 fix H1/H2: re-font the CSV native header HERE, inside
     // ApplyEditorFont, so EVERY caller gets it automatically. The previous
-    // code only called CsvHdrSyncFont from ApplyScaleAll and ChangeEditorFont;
+    // code only called CsvHdrSyncFont from ApplyScaleAll (and the former
+    // ChangeEditorFont, removed in 17.13);
     // PrefViewProc (font-size combo) and ApplyLoadResult (position restore)
     // called ApplyEditorFont directly, leaving g_hCsvHdr on the DELETED
     // hOld — a GDI use-after-free when the header next painted.
@@ -26269,41 +26268,6 @@ void ChangeWindowScale(int iStep)
         Stage4MoreNow();                    // survives a crash
     }
 }
-
-/* -------------------------------------------------------------------------------------------- */
-// View > Font Size + / Font Size - : one step up or down the size table,
-// clamped at both ends (a click beyond the last step changes nothing).
-// 16.00: the FONT SIZE itself is a Preferences-only item now; Ctrl+/- moved
-// to the scale factor (see ChangeWindowScale above).
-void ChangeEditorFont(int iStep)
-{
-    int iNew = g_iFontIndex + iStep;
-    if (iNew < 0)
-    {
-        iNew = 0;
-    }
-    if (iNew >= (int)_countof(g_iFontSizes))
-    {
-        iNew = (int)_countof(g_iFontSizes) - 1;
-    }
-    if (iNew == g_iFontIndex)
-    {
-        return;                                 // already at the end of the table
-    }
-    g_iFontIndex = iNew;
-    ApplyEditorFont();
-    // 11.07→16.00: Preferences / position-restore changes persist at once
-    // (same restage the exit commit does; keeps the value across a crash).
-    if (g_szIniPath[0] != 0)
-    {
-        Stage4MoreNow();
-    }
-    // Re-measure list columns if the user has not customised them
-    if (g_hLv != nullptr && IsWindowVisible(g_hLv) && !g_lvColUser)
-        LvApplyColWidths(true);
-    // CsvHdrSyncFont is now called INSIDE ApplyEditorFont (above).
-}
-
 
 /* -------------------------------------------------------------------------------------------- */
 // Line height and character advance of the editor font, measured from the font
@@ -28346,7 +28310,6 @@ static bool JsonTreeParse(const WCHAR* p, int cch)
             n.bContainer = false;
             n.bTextLeaf = false;
             g_treeNodes.push_back(n);
-            continue;
         }
     }
     // EOF with containers still open (a truncated page): give them the page
@@ -28552,7 +28515,6 @@ static bool XmlTreeParse(const WCHAR* p, int cch)
                 openIdx.push_back({ (int)g_treeNodes.size() - 1, std::wstring(p + i + 1, (size_t)(iNameEnd - (i + 1))) });
                 i = iTagEnd + 1;                    // past '>'
             }
-            continue;
         }
     }
     fnFlushText();
@@ -31455,10 +31417,10 @@ INT_PTR CALLBACK FindBytesProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
     case WM_INITDIALOG:
         {
             ScaleDialog(hDlg);               // 16.00: scale to the global factor (ONCE, at init)
-            const WCHAR* seed = g_szBytesPattern;
-            if ((seed == nullptr || seed[0] == L'\0') && g_cBytesHist > 0)
+            const WCHAR* seed = g_szBytesPattern;   // 17.14: g_szBytesPattern is WCHAR[128] — never null
+            if (seed[0] == L'\0' && g_cBytesHist > 0)
                 seed = g_szBytesHist[0];
-            SetDlgItemTextW(hDlg, IDC_BYTES_EDIT, seed ? seed : L"");
+            SetDlgItemTextW(hDlg, IDC_BYTES_EDIT, seed);   // 17.14: seed is always an array addr (g_szBytesPattern or g_szBytesHist[0])
         }
         CheckDlgButton(hDlg, IDC_BYTES_HEX, g_bBytesHex ? BST_CHECKED : BST_UNCHECKED);
         SendDlgItemMessageW(hDlg, IDC_BYTES_EDIT, EM_SETSEL, 0, -1);
@@ -33298,7 +33260,7 @@ static void XlsxSheetText(const char* x, size_t n, const std::wstring& ssPool, c
         size_t nT = 0;
         const char* tVal = nullptr;
         if (XlsxAttr(p, pEnd, "t", &v, &nT) && nT > 0) { t = v[0]; tVal = v; }
-        if (!bRow) { bRow = true; }
+        bRow = true;
         while (cTabs < col && out.size() < cap) { out += L'\t'; cTabs++; }
         if (bSelf) { p = pEnd + 1; continue; }   // empty cell: column advanced, no value
         const char* pV = XlsxFind(pEnd + 1, pCEnd, "<v>");
@@ -37704,8 +37666,8 @@ void LoadSettings(void)
         }
     }
 
-    // FontSize: the magnitude of the table entry (what ChangeEditorFont
-    // writes); snap to the nearest size, garbage degrades to the default.
+    // FontSize: the magnitude of the table entry (what the font-size
+    // combo writes); snap to the nearest size, garbage degrades to the default.
     long lFont = ProfileLong(L"FontSize", 12);
     if (lFont < 6 || lFont > 64)
     {
@@ -37744,7 +37706,7 @@ void LoadSettings(void)
         g_iTheme = 0;                           // Auto: a hand-edited INI degrades, never crashes
     }
     // 17.00: the language preference ("" = auto: the OS UI language; "en" =
-    // English; "es"/"it"/... = that lang_XX.ini beside the executable)
+    // English; "es"/"it"/... = that 4More-XX.ini beside the executable)
     {
         const WCHAR* pszL = (s_pIniLines != nullptr) ? IniDocPeekKey(L"4More", L"Language") : nullptr;
         if (pszL != nullptr && pszL[0] != L'\0' && lstrlenW(pszL) <= 8)

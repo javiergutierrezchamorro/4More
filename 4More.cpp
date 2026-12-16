@@ -1663,7 +1663,11 @@ struct TVMappedView
 // call a harmless no-op, so the destructor can always run it.
 static void UnmapFileRange(TVMappedView* pV);
 // 17.00: MapFileRange too (WfWindowFor, the whole-file find's windowed map, sits far above the definition)
-static bool MapFileRange(HANDLE hFile, ULONGLONG qwOff, DWORD cbLen, DWORD dwGran, TVMappedView* pOut);
+// 17.16: bRemote parameter — when true, the function refuses to map (remote files
+// use ReadFile instead). Default false = try mapping.
+// IsFileRemote: forward declaration (defined near MapFileRange, ~line 14920).
+static bool IsFileRemote(LPCWSTR pszPath);
+static bool MapFileRange(HANDLE hFile, ULONGLONG qwOff, DWORD cbLen, DWORD dwGran, TVMappedView* pOut, bool bRemote = false);
 
 struct LoadJob
 {
@@ -4225,11 +4229,9 @@ static void FifAppendHit(const WCHAR* pszPath, int iLine, const WCHAR* pszLine, 
                 g_bFifCap = true;
                 return;     // 11.04: drop the text line too — the hit table and the results list are index-aligned, a transient OOM must not desynchronize them
             }
-            else
-            {
-                g_pFifHits = pNew;
-                g_cFifCap = cNew;
-            }
+            // 17.16: the else was redundant (the if-branch returns above)
+            g_pFifHits = pNew;
+            g_cFifCap = cNew;
         }
         if (g_cFifHits < g_cFifCap)
         {
@@ -10179,6 +10181,7 @@ struct WfScanCtx
     ULONGLONG qwMapBase;
     TVMappedView mv;         // the live window (zeroed = none)
     DWORD dwGran;            // the system allocation granularity
+    bool bRemote;            // 17.16: IsFileRemote cache — skips MapFileRange when true
 };
 
 // 17.00 >4GB: (re)map the scan window so [qwPos, qwPos + cbNeed) is covered.
@@ -10217,7 +10220,7 @@ static const BYTE* WfWindowFor(WfScanCtx* c, ULONGLONG qwPos, ULONGLONG cbNeed)
     {
         return nullptr;
     }
-    if (!MapFileRange(c->hFile, qwPos, (DWORD)cbWant, c->dwGran, &c->mv))
+    if (!MapFileRange(c->hFile, qwPos, (DWORD)cbWant, c->dwGran, &c->mv, c->bRemote))
     {
         return nullptr;
     }
@@ -10534,6 +10537,7 @@ unsigned __stdcall WFSearchThreadProc(void* pParameter)
         PostSearchDone(2, uGen);
         return(0);
     }
+    const bool bRemoteWf = IsFileRemote(g_szWFFile);   // 17.16: thread-safe local — no global
     const int iViewWf = iView;                  // snapshot: the UI may switch views mid-scan
     const UINT uCPWf = g_uAnsiCP;
     const bool bRegex = g_bRegexFind;
@@ -11850,6 +11854,7 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
                     HANDLE hSrc = CreateFileW(g_szExportSrc, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
                     if (hSrc != INVALID_HANDLE_VALUE)
                     {
+                        const bool bRemoteEx = IsFileRemote(g_szExportSrc);   // 17.16: thread-safe local
                         // 7.01: the size comes first. A file that cannot be sized or mapped is an ERROR; before, cbSize
                         // stayed 0 and an empty export (just the BOM) was reported as a success. (The ReadFile fallback
                         // that stood here was unreachable for the same reason, and WfChunkEnd needs the mapped bytes.)
@@ -11881,7 +11886,7 @@ unsigned __stdcall ExportThreadProc(void* pParameter)
                             ULONGLONG cbWant = cbNeed + 65536;    // WfChunkEnd's forward peek
                             if (qwPos + cbWant > cbSize) cbWant = (qwPos < cbSize) ? (cbSize - qwPos) : 0;
                             if (cbWant < cbNeed) cbWant = cbNeed;
-                            if (cbWant == 0 || cbWant > 0xFFFFFFFFULL || !MapFileRange(hSrc, qwPos, (DWORD)cbWant, dwGranEx, &mvEx))
+                            if (cbWant == 0 || cbWant > 0xFFFFFFFFULL || !MapFileRange(hSrc, qwPos, (DWORD)cbWant, dwGranEx, &mvEx, bRemoteEx))
                             {
                                 return nullptr;
                             }
@@ -14906,12 +14911,56 @@ static void PostLoadPreview(LoadJob* pJob, int iViewPrev, DWORD cbPrev)
 // rounds DOWN to it and qwStart records where the view really begins, so the
 // caller adds (qwOff - qwStart) to reach its first byte. Returns false with
 // nothing mapped when the OS refuses (the caller falls back to ReadFile).
-static bool MapFileRange(HANDLE hFile, ULONGLONG qwOff, DWORD cbLen, DWORD dwGran, TVMappedView* pOut)
+//
+// 17.16 REMOTE FILE DETECTION: CreateFileMappingW on a network/Google Drive
+// file is catastrophically slow — the OS may validate the entire remote file
+// before granting the mapping, and the subsequent memcpy triggers one page
+// fault (one network round trip) per 4 KB page. A 2 MB image = 512 page
+// faults = 512 network requests. Irfanview never memory-maps remote files.
+//
+// IsFileRemote() detects network paths via two simple checks (no SDK struct
+// dependency — works on Vista/7/8/10/11 and any Windows SDK version):
+//   1. UNC path: starts with "\\" → always network (\\server\share, \\127.0.0.1\...)
+//   2. Mapped drive: WNetGetConnectionW resolves the drive letter to its UNC
+//      root. If it succeeds, the drive is a network mapping (Google Drive,
+//      Dropbox, OneDrive, NAS, SMB share).
+// Cost: one string compare + (only for drive-letter paths) one WNet call.
+// The function takes the PATH (not the handle) because WNetGetConnection
+// needs the drive letter, which is lost after CreateFileW.
+static bool IsFileRemote(LPCWSTR pszPath)
+{
+    if (pszPath == nullptr || pszPath[0] == L'\0') return false;
+    // 1. UNC path: \\server\share\... → always remote
+    if (pszPath[0] == L'\\' && pszPath[1] == L'\\') return true;
+    // 2. Drive letter (X:\...): check if the drive maps to a network share
+    if (pszPath[0] != L'\0' && pszPath[1] == L':' && pszPath[2] == L'\\')
+    {
+        WCHAR szDrive[3] = { pszPath[0], L':', L'\0' };
+        WCHAR szRemote[MAX_PATH];
+        DWORD cchRemote = MAX_PATH;
+        // WNetGetConnectionW: NO_ERROR = the drive IS a network connection
+        DWORD rc = WNetGetConnectionW(szDrive, szRemote, &cchRemote);
+        if (rc == NO_ERROR || rc == ERROR_MORE_DATA) return true;
+    }
+    return false;
+}
+
+// 17.16: the remote flag is now a parameter (thread-safe: no global state).
+// Removed g_bLastFileRemote — it was a race condition if two workers
+// (e.g. search + export) ran concurrently on different files.
+static bool MapFileRange(HANDLE hFile, ULONGLONG qwOff, DWORD cbLen, DWORD dwGran, TVMappedView* pOut, bool bRemote)
 {
     pOut->hMap = nullptr;
     pOut->pView = nullptr;
     pOut->qwStart = 0;
     if (hFile == nullptr || hFile == INVALID_HANDLE_VALUE || cbLen == 0)
+    {
+        return false;
+    }
+    // 17.16: refuse to map remote files — CreateFileMappingW + page faults on
+    // network/Google Drive is 10-100x slower than ReadFile. The caller falls
+    // back to the ReadFile loop (already implemented in every path).
+    if (bRemote)
     {
         return false;
     }
@@ -15272,6 +15321,10 @@ void RunLoadJob(LoadJob* pJob)
         }
     }
 
+    // 17.16: declared at function scope so the try block below can read it.
+    // stdin = always local (pipe); file = IsFileRemote(path).
+    bool bRemoteLoad = false;
+
     if (pJob->bStdin)
     {
         // Filtered input through a pipe (dir | 4more.exe) or redirection (4more.exe < file).
@@ -15296,6 +15349,10 @@ void RunLoadJob(LoadJob* pJob)
             pJob->bOpenFailed = true;
             return;
         }
+        // 17.16: detect remote once per handle — MapFileRange reads this cache
+        // to decide whether to try CreateFileMappingW (local: yes, fast) or
+        // skip it (remote: no, page faults are 10-100x slower than ReadFile).
+        bRemoteLoad = IsFileRemote(pJob->szPath);   // 17.16: thread-safe local — no global
         LARGE_INTEGER liSize;
         if (GetFileSizeEx(hFile, &liSize) && liSize.QuadPart > 0)
         {
@@ -15350,6 +15407,18 @@ void RunLoadJob(LoadJob* pJob)
             {
                 cbHead = (DWORD)cbAvail;
             }
+            // 17.16 REMOTE/LOCAL PERF: for small files (<= CB_READ_CHUNK), read
+            // the ENTIRE file in phase 1 — one ReadFile instead of two (64 KB
+            // detection window + phase 2 remainder). On a network share or
+            // Google Drive, each ReadFile is a round trip (10-100 ms latency);
+            // this cuts the round trips from 2 to 1 for files up to 8 MB (x64)
+            // or 4 MB (x86), which covers most images. Phase 2 finds
+            // cbTotal >= cbFinal and skips entirely (no second allocation,
+            // no copy, no seek). Local files benefit too: fewer syscalls.
+            else if (cbAvail <= (ULONGLONG)CB_READ_CHUNK)
+            {
+                cbHead = (DWORD)cbAvail;
+            }
         }
         pJob->pBytes = new (std::nothrow) BYTE[cbHead ? cbHead : 1];
         if (pJob->pBytes == nullptr)
@@ -15367,16 +15436,25 @@ void RunLoadJob(LoadJob* pJob)
         // round trips (a 64 KB window is at most one page-in). The view is
         // released immediately; the loop below is skipped entirely. A
         // refused mapping leaves the ReadFile loop in charge, unchanged.
-        if (!pJob->bStdin && cbHead > 0 && MapFileRange(hFile, pJob->qwBase, cbHead, dwGran, &pJob->mvPending))
+        // 17.16: MapFileRange refuses for remote files (bRemoteLoad param) —
+        // local files get the fast mapped path, remote files
+        // fall through to the ReadFile loop. No if(false) needed.
+        if (!pJob->bStdin && cbHead > 0 && MapFileRange(hFile, pJob->qwBase, cbHead, dwGran, &pJob->mvPending, bRemoteLoad))
         {
             CopyMemory(pJob->pBytes, pJob->mvPending.pView + (pJob->qwBase - pJob->mvPending.qwStart), cbHead);
             UnmapFileRange(&pJob->mvPending);
             cbTotal = cbHead;
             // 5.9.14: a mapped copy does not move the file pointer. If phase 2 cannot map the page
             // and falls back to ReadFile, it must continue AFTER the head, not re-read it.
-            LARGE_INTEGER liAfterHead;
-            liAfterHead.QuadPart = (LONGLONG)(pJob->qwBase + (ULONGLONG)cbHead);
-            SetFilePointerEx(hFile, liAfterHead, nullptr, FILE_BEGIN);
+            // 17.16: skip the seek when the whole file was read in phase 1 (cbHead >= cbAvail) —
+            // phase 2 will be skipped, so the file pointer position is irrelevant. On a remote
+            // share, SetFilePointerEx is a network round trip; this saves one for small files.
+            if (!bSized || cbOnDisk - pJob->qwBase > (ULONGLONG)cbHead)
+            {
+                LARGE_INTEGER liAfterHead;
+                liAfterHead.QuadPart = (LONGLONG)(pJob->qwBase + (ULONGLONG)cbHead);
+                SetFilePointerEx(hFile, liAfterHead, nullptr, FILE_BEGIN);
+            }
         }
         while (cbTotal < cbHead)
         {
@@ -15471,8 +15549,14 @@ void RunLoadJob(LoadJob* pJob)
             }
             else
             {
-                // 14.17: preview when page exceeds detection window (earlier first paint).
-                bMoreComing = (cbPage > (ULONGLONG)DETECT_WINDOW_BYTES);
+                // 14.17: preview when page exceeds what phase 1 already read.
+                // 17.16 FIX: was (cbPage > DETECT_WINDOW_BYTES) — but with the
+                // small-file optimization (cbHead = full file for <= CB_READ_CHUNK),
+                // cbTotal can equal cbPage. The old check fired the preview even
+                // when the WHOLE page was already loaded, causing a redundant
+                // decode (preview + full page = double work). Now: only preview
+                // when there is genuinely more to read.
+                bMoreComing = (cbPage > (ULONGLONG)cbTotal);
             }
             if (bMoreComing)
             {
@@ -15608,7 +15692,7 @@ void RunLoadJob(LoadJob* pJob)
                         // min(rest on disk, cap), derived from cbOnDisk), so
                         // neither EOF nor short reads exist on this path.
                         TVMappedView* pPg = &pJob->mvPending;   // 6.21: the job owns it: an in-page fault still unmaps
-                        const bool bMapped = MapFileRange(hFile, pJob->qwBase, cbFinal, dwGran, pPg);
+                        const bool bMapped = MapFileRange(hFile, pJob->qwBase, cbFinal, dwGran, pPg, bRemoteLoad);
                         if (bMapped)
                         {
                             // 6.00: one memcpy for the remainder (head is already in the
@@ -31760,6 +31844,7 @@ unsigned __stdcall SearchThreadProc(void* pParameter)
         PostSearchDone(2, uGen);   // 3.07: could not open: NOT "not found"
         return(0);
     }
+    const bool bRemoteBs = IsFileRemote(g_szSearchFile);   // 17.16: thread-safe local — no global
     const DWORD CB_CHUNK = CB_READ_CHUNK;          // the loader's chunk (4 MB x86 / 8 MB x64)
     const DWORD cbPat = g_cbSearchPat;
     DWORD cbOverlap = (cbPat > 1) ? cbPat - 1 : 0;
@@ -31799,7 +31884,7 @@ unsigned __stdcall SearchThreadProc(void* pParameter)
         UnmapFileRange(&mvBs);
         ULONGLONG cbWant = cbNeed;
         if (qwPos + cbWant > cbSearch) cbWant = (qwPos < cbSearch) ? (cbSearch - qwPos) : 0;
-        if (cbWant == 0 || cbWant > 0xFFFFFFFFULL || !MapFileRange(hFile, qwPos, (DWORD)cbWant, dwGranBs, &mvBs))
+        if (cbWant == 0 || cbWant > 0xFFFFFFFFULL || !MapFileRange(hFile, qwPos, (DWORD)cbWant, dwGranBs, &mvBs, bRemoteBs))
         {
             return nullptr;
         }

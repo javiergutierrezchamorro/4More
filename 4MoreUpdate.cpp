@@ -477,8 +477,8 @@ static bool UpdDownloadAndStage(WCHAR* pszMsg, int cchMsg)
     // Open with OUR engine, own=1: on every failure path ZipOpenMem frees the
     // buffer itself (MemFree); on success ZipClose does. Either way it is
     // miniz's after this call — never freed here.
-    const char* pZErr = nullptr;
-    ZipArc* z = ZipOpenMem(pZip, (size_t)cbZip, 1, &pZErr);
+    // 17.16: pZErr was write-only (ZipOpenMem accepts nullptr for pErr).
+    ZipArc* z = ZipOpenMem(pZip, (size_t)cbZip, 1, nullptr);
     if (z == nullptr)
     {
         lstrcpynW(pszMsg, L"The downloaded file is not a valid ZIP archive.", cchMsg);
@@ -616,8 +616,8 @@ static DWORD WINAPI UpdThreadProc(LPVOID pv)
         bAnswered = true;                      // a real HTTP 200: the throttle may burn
         // The fetch buffer belongs to miniz from here on (own=1 frees it on
         // failure; ZipClose frees it on success) — never freed by this code.
-        const char* pZErr = nullptr;
-        ZipArc* z = ZipOpenMem(pZip, (size_t)cbZip, 1, &pZErr);
+        // 17.16: pZErr was write-only (ZipOpenMem accepts nullptr for pErr).
+        ZipArc* z = ZipOpenMem(pZip, (size_t)cbZip, 1, nullptr);
         if (z == nullptr)
         {
             lstrcpynW(g_szUpdResult, L"Could not read the server's ZIP.", _countof(g_szUpdResult));
@@ -633,7 +633,7 @@ static DWORD WINAPI UpdThreadProc(LPVOID pv)
             bool bHaveRemote = false;
             bool bMemberSeen = false;
             const unsigned n = ZipCount(z);
-            for (unsigned i = 0; i < n && !bHaveRemote; i++)
+            for (unsigned i = 0; i < n; i++)   // 17.16: !bHaveRemote was vestigial (the unconditional break below ends the loop)
             {
                 char name[48];
                 ZipEntryStat(z, i, name, sizeof(name), nullptr, nullptr, nullptr);

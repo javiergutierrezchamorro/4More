@@ -154,7 +154,7 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <LargeAddressAware>true</LargeAddressAware>
       <DelayLoadDLLs>comdlg32.dll;bcrypt.dll;ole32.dll;winhttp.dll</DelayLoadDLLs>
-      <AdditionalDependencies>delayimp.lib;mfuuid.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>delayimp.lib;mfuuid.lib;mpr.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <!-- ==================== Debug | x64 ==================== -->
@@ -179,7 +179,7 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <LargeAddressAware>true</LargeAddressAware>
       <DelayLoadDLLs>comdlg32.dll;bcrypt.dll;ole32.dll;winhttp.dll</DelayLoadDLLs>
-      <AdditionalDependencies>delayimp.lib;mfuuid.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>delayimp.lib;mfuuid.lib;mpr.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <!-- ==================== Release | Win32 ==================== -->
@@ -232,7 +232,7 @@
       <GenerateDebugInformation>false</GenerateDebugInformation>
       <LargeAddressAware>true</LargeAddressAware>
       <DelayLoadDLLs>comdlg32.dll;bcrypt.dll;ole32.dll;winhttp.dll</DelayLoadDLLs>
-      <AdditionalDependencies>delayimp.lib;mfuuid.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>delayimp.lib;mfuuid.lib;mpr.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
       <SetChecksum>true</SetChecksum>
       <AdditionalOptions>/OPT:REF /OPT:ICF=3 %(AdditionalOptions)</AdditionalOptions>
@@ -281,7 +281,7 @@
       <GenerateDebugInformation>false</GenerateDebugInformation>
       <LargeAddressAware>true</LargeAddressAware>
       <DelayLoadDLLs>comdlg32.dll;bcrypt.dll;ole32.dll;winhttp.dll</DelayLoadDLLs>
-      <AdditionalDependencies>delayimp.lib;mfuuid.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>delayimp.lib;mfuuid.lib;mpr.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
       <SetChecksum>true</SetChecksum>
       <AdditionalOptions>/OPT:REF /OPT:ICF=3 %(AdditionalOptions)</AdditionalOptions>
@@ -310,7 +310,7 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <LargeAddressAware>true</LargeAddressAware>
       <DelayLoadDLLs>comdlg32.dll;bcrypt.dll;ole32.dll;winhttp.dll</DelayLoadDLLs>
-      <AdditionalDependencies>delayimp.lib;mfuuid.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>delayimp.lib;mfuuid.lib;mpr.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <!-- ==================== Release | ARM64 ==================== -->
@@ -354,7 +354,7 @@
       <GenerateDebugInformation>false</GenerateDebugInformation>
       <LargeAddressAware>true</LargeAddressAware>
       <DelayLoadDLLs>comdlg32.dll;bcrypt.dll;ole32.dll;winhttp.dll</DelayLoadDLLs>
-      <AdditionalDependencies>delayimp.lib;mfuuid.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>delayimp.lib;mfuuid.lib;mpr.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
       <SetChecksum>true</SetChecksum>
       <AdditionalOptions>/OPT:REF /OPT:ICF=3 %(AdditionalOptions)</AdditionalOptions>

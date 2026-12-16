@@ -440,13 +440,13 @@ static int DetectHexPure(const unsigned char* p, size_t n)
 static int DetectBase64(const unsigned char* p, size_t n)
 {
     size_t cch = 0, eq = 0;
-    bool bUrl = false, bStd = false, bSawEq = false, bSym = false;
+    bool bUrl = false, bStd = false, bSym = false;
     for (size_t k = 0; k < n; k++)
     {
         const unsigned char c = p[k];
         if (IsWs(c)) continue;
-        if (c == '=') { eq++; bSawEq = true; cch++; continue; }
-        if (bSawEq) return DECFMT_NONE;        // data after the padding
+        if (c == '=') { eq++; cch++; continue; }
+        if (eq > 0) return DECFMT_NONE;        // data after the padding
         if (IsB64Char(c)) bStd = true;
         else if (IsB64UrlChar(c)) bUrl = true;
         else return DECFMT_NONE;

@@ -213,9 +213,12 @@ jobs:
     # Runs after a successful build on every push to main (rolling
     # "continuous" release) and on every tag v* push (official versioned
     # release). Skipped for pull_request builds so PRs never publish.
+    # 17.16: runs on ubuntu-latest (not windows) — this job only downloads
+    # artifacts and calls the GitHub Releases API; no compilation needed,
+    # so Ubuntu is faster and ~2x cheaper in runner minutes.
     if: github.event_name != 'pull_request'
     needs: build
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     permissions:
       contents: write     # default GITHUB_TOKEN is read-only — without this
                           # the release step dies with HTTP 403

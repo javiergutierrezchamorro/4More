@@ -80,7 +80,7 @@
 #undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
 #endif
-#define APP_VERSION L"18.17"                // the single version constant (the update UA reads it)
+#define APP_VERSION L"18.18"                // the single version constant (the update UA reads it)
 #include "4More.h"
 #include "4MoreZip.h"
 #include "4MoreUpdate.h"                    // 15.11: check for new version / self-update
@@ -925,6 +925,7 @@ static bool g_bZipEnterBackwards = false;
 // Space/Enter open archives as member lists. Never list ZIP/GZ on F3.
 static bool g_bLoadSkipArchive = false;   // next LoadFile skips EnterZipMode
 static bool g_bLoadSkipIFilter = false;   // 14.20: F3 = raw, never IFilter
+static bool g_bLoadSkipImage = false;     // 18.18: F3 = view AS FILE — the image probe never runs, detection lands text/hex
 static bool g_bZipOpenAsFile = false;     // next ZIP member: normal detect, no auto-table push from F3
 
 // 9.00: background extract of one ZIP member (mirrors LoadJob, separate so a
@@ -945,6 +946,7 @@ struct ZipExtractJob
     ULONGLONG cbMember = 0;                    // 9.09 (2nd pass): the member's REAL uncompressed size (ZipEntryStat at launch) — the extract caps at CB_TEXT_MAX, and without this the adoption could not tell truncation from completion
     int    iDetected = 0;                      // VIEW_ANSI (the VIEW_* enum is declared further down)
     bool   bXlsx = false;                      // 15.06: build the whole workbook as text (shared strings resolved) instead of one raw member
+    bool   bSkipImage = false;                 // 18.18: F3 "view as file" — the worker's DetectDefaultView must not land VIEW_IMAGE
     // 15.12: the member's TEXT PACKAGE precomputed on THIS worker (the same
     // artifacts RunLoadJob builds): decode + normalize + line index + tab
     // scan. The UI delivery becomes O(1) — ApplyView's BuildViewText +
@@ -1850,6 +1852,7 @@ struct LoadJob
     ULONGLONG qwBase = 0;                       // file offset of the first byte to read (paged view)
     bool   bKeepView = false;                   // page navigation: keep the view on screen (no re-detection)
     bool   bSkipIFilter = false;                // 14.20: F3 raw — skip IFilter + soft harvest
+    bool   bSkipImage = false;                  // 18.18: F3 raw — the detected view is never VIEW_IMAGE
     bool   bTailJump = false;                   // scroll to the end once the page is applied (tail mode)
 
     // 3.08: serial number of this job, assigned on the UI thread in
@@ -2077,9 +2080,9 @@ static void SynApplyFromPath(const WCHAR* pszPath);  // syntax from file extensi
 // seen, leaving only the system "ding" — field report: "holding Space
 // through a folder of images makes a sound from time to time".
 static bool g_bNavLoad = false;
-LoadJob* BeginLoadJob(bool bStdin, bool bSkipIFilter = false);   // shared setup of both load paths
+LoadJob* BeginLoadJob(bool bStdin, bool bSkipIFilter = false, bool bSkipImage = false);   // shared setup of both load paths
 void LoadStdin(void);                          // stdin path (startup); 3.02: async like the file loads
-void StartAsyncLoad(const WCHAR* pacFilename, bool bNav = false, bool bSkipIFilter = false);  // file path: worker thread + WM_APP_LOADDONE
+void StartAsyncLoad(const WCHAR* pacFilename, bool bNav = false, bool bSkipIFilter = false, bool bSkipImage = false);  // file path: worker thread + WM_APP_LOADDONE
 unsigned __stdcall LoadThreadProc(void* pParameter);
 void RunLoadJob(LoadJob* pJob);                 // open+read+detect+decode; no UI calls from here
 void ApplyLoadResult(LoadJob* pJob);            // UI thread: adopt results, update controls, free
@@ -4239,7 +4242,7 @@ static void ImageReflatten(void)
 
 
 
-static int DetectDefaultView(const BYTE* pBytes, DWORD cb, const WCHAR* pszPath = nullptr);
+static int DetectDefaultView(const BYTE* pBytes, DWORD cb, const WCHAR* pszPath = nullptr, bool bSkipImage = false);
 void DeliverTextToEdit(WCHAR* pText, int cch, bool bPreNormalized, int cExpandKnown = -1, int* pLineStarts = nullptr, int cLines = 0, int iMaxLineChars = -1, int iTabScan = 0, int iMaxVisCols = 0); // deliver + own/free the buffer
 BOOL DeliverTextSafely(WCHAR* pText, int cch, bool bPreNormalized, int cExpandKnown = -1, int* pLineStarts = nullptr, int cLines = 0, int iMaxLineChars = -1, int iTabScan = 0, int iMaxVisCols = 0); // DeliverTextToEdit wrapped in SEH
 static WCHAR* BuildHexText(const BYTE* RESTRICT pBytes, DWORD cb, ULONGLONG cbAll, ULONGLONG qwBase, DWORD* pcch);
@@ -6060,8 +6063,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
             && (g_bListerMode || g_bZipMode))
         {
             // 10.10: F3 = view file (text/hex by type); Space = archive list / member.
+            // 18.18: F3 is "view AS FILE" — ListerViewSelected arms the no-image
+            // one-shot itself (single point: the accelerator, the loop keydown and
+            // the "View as file" context item all land here).
             if (g_bListerMode) { ListerViewSelected(); }
-            else               { g_bZipOpenAsFile = true; ZipOpenSelected(); }
+            else               { g_bZipOpenAsFile = true; g_bLoadSkipImage = true; ZipOpenSelected(); }
             continue;
         }
         // 14.01: Lister/ZIP file-op keys — MUST run before TranslateAccelerator.
@@ -6530,8 +6536,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                     LangMenuWalk(hMenu);             // 17.19: translate the ZIP popup
                     const int iCmd = (int)TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hWnd, nullptr);
                     DestroyMenu(hMenu);
-                    if (iCmd == ID_LV_OPEN) { g_bZipOpenAsFile = false; ZipOpenSelected(); }
-                    else if (iCmd == ID_LV_VIEW) { g_bZipOpenAsFile = true; ZipOpenSelected(); }
+                    if (iCmd == ID_LV_OPEN) { g_bZipOpenAsFile = false; g_bLoadSkipImage = false; ZipOpenSelected(); }   // 18.18: Open drops F3 intent
+                    else if (iCmd == ID_LV_VIEW) { g_bZipOpenAsFile = true; g_bLoadSkipImage = true; ZipOpenSelected(); }   // 18.18: "View as file" never the image view
                     else if (iCmd == ID_LV_EXTRACTTO) ZipExtractToFolder();
                 }
             }
@@ -6540,7 +6546,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 LPNMLVKEYDOWN pk = (LPNMLVKEYDOWN)lParam;
                 if (pk->wVKey == VK_RETURN || pk->wVKey == VK_SPACE)    // 12.10: Space opens like Enter again (LIST.COM style; the ListView swallowed it since 12.01)
                 {
-                    if (g_bLvZip) { g_bZipOpenAsFile = false; ZipOpenSelected(); }
+                    if (g_bLvZip) { g_bZipOpenAsFile = false; g_bLoadSkipImage = false; ZipOpenSelected(); }   // 18.18: Enter drops F3 intent
                     else ListerOpenSelected();
                 }
                 else if (pk->wVKey == VK_BACK)
@@ -6896,9 +6902,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             // 9.12: F3 is an ACCELERATOR ("VK_F3 ID_FINDNEXT" in 4More.rc).
             // Loop pre-translate may already have handled Lister/ZIP. 10.10/10.15:
             // F3 in Lister/ZIP always opens as raw file (text/hex) — never the
-            // archive list (Enter/Space). Elsewhere: Find Next.
+            // archive list (Enter/Space). 18.18: and never the image view —
+            // "view as file" (ListerViewSelected arms that itself). Elsewhere: Find Next.
             if (g_bListerMode) { ListerViewSelected(); break; }
-            if (g_bZipMode)    { g_bZipOpenAsFile = true; ZipOpenSelected(); break; }
+            if (g_bZipMode)    { g_bZipOpenAsFile = true; g_bLoadSkipImage = true; ZipOpenSelected(); break; }
             SearchNext(hWnd, true);
             break;
         case ID_FIND_PREV:                    // 7.04
@@ -13077,6 +13084,7 @@ void ResetViewer(void)
     if (g_bZipMode || g_pZip != nullptr) { g_bZipMode = false; g_bZipReturn = false; ZipFree(); }  // 9.00
     g_bLoadSkipArchive = false;  // 10.15: never carry F3/Enter intent across a full reset
     g_bLoadSkipIFilter = false;
+    g_bLoadSkipImage = false;    // 18.18: the F3 no-image one-shot dies here too
     g_bZipOpenAsFile = false;
     FreeFileBytesAndDocRaw();       // 18.14
     g_cbFileTotal = 0;
@@ -14936,6 +14944,8 @@ void LoadFile(const WCHAR* pacFilename)
     g_bLoadSkipArchive = false;
     const bool bSkipIFl = g_bLoadSkipIFilter;
     g_bLoadSkipIFilter = false;
+    const bool bSkipImg = g_bLoadSkipImage;     // 18.18: F3 = file view — same one-shot discipline as its siblings
+    g_bLoadSkipImage = false;
     if (pacFilename == nullptr)
     {
         return;
@@ -15034,7 +15044,7 @@ void LoadFile(const WCHAR* pacFilename)
         EnterZipMode(pacFilename);
         return;
     }
-    StartAsyncLoad(pacFilename, bNav, bSkipIFl);
+    StartAsyncLoad(pacFilename, bNav, bSkipIFl, bSkipImg);
 }
 
 
@@ -15042,7 +15052,7 @@ void LoadFile(const WCHAR* pacFilename)
 // Shared setup of both load paths (file and stdin): clear any previous
 // content, allocate the job and reset the cancel flag. Returns nullptr on
 // out-of-memory, after telling the user.
-LoadJob* BeginLoadJob(bool bStdin, bool bSkipIFilter)
+LoadJob* BeginLoadJob(bool bStdin, bool bSkipIFilter, bool bSkipImage)
 {
     // Any previous content goes away first: a failed open must not leave the
     // old file on screen with a status bar that says "0 bytes".
@@ -15065,6 +15075,7 @@ LoadJob* BeginLoadJob(bool bStdin, bool bSkipIFilter)
     pJob->hWnd = hWndMain;
     pJob->uSeq = ++s_uLoadSeq;              // 3.08: every message of this job carries it
     pJob->bSkipIFilter = bSkipIFilter;      // 14.20: F3 raw — 18.16: the one-shot is captured in LoadFile (early returns must forget it)
+    pJob->bSkipImage = bSkipImage;          // 18.18: F3 raw — the detected view is never VIEW_IMAGE
     InterlockedExchange(&g_bLoadCancel, 0);  // 3.20: interlocked for consistency + memory barrier
     InterlockedExchange(&g_bLoadJobWorkerFreed, 0); // 5.9.9: reset per job (one job at a time, UI thread)
     return(pJob);
@@ -15112,9 +15123,9 @@ void LaunchLoadJob(LoadJob* pJob)
 // "hang" seen when dragging files: everything used to run inside WM_DROPFILES
 // on the UI thread, and Windows declares the window "Not responding" after
 // five seconds without message processing.
-void StartAsyncLoad(const WCHAR* pacFilename, bool bNav, bool bSkipIFilter)
+void StartAsyncLoad(const WCHAR* pacFilename, bool bNav, bool bSkipIFilter, bool bSkipImage)
 {
-    LoadJob* pJob = BeginLoadJob(false, bSkipIFilter);    // clears the old content too
+    LoadJob* pJob = BeginLoadJob(false, bSkipIFilter, bSkipImage);    // clears the old content too
     if (pJob == nullptr)
     {
         return;                         // out of memory: BeginLoadJob already said so
@@ -16535,7 +16546,7 @@ void RunLoadJob(LoadJob* pJob)
         }
         else
         {
-            iDetected = DetectDefaultView(pJob->pBytes, cbTotal, pJob->szPath);
+            iDetected = DetectDefaultView(pJob->pBytes, cbTotal, pJob->szPath, pJob->bSkipImage);   // 18.18: F3 never lands VIEW_IMAGE
             // 3.19: a CLI-forced view (/hex /utf8 /ws7...) overrides the detected
             // one BEFORE the cap is chosen and the decode runs. Without this
             // the worker decoded the detected view, ApplyLoadResult saw the
@@ -18019,10 +18030,12 @@ static int DetectTextView(const BYTE* pBytes, DWORD cb, bool* pbSure)
     return(LooksLikeUTF8Text(pBytes, cbWin) ? VIEW_UTF8 : VIEW_ANSI);     // UTF-8 sin BOM (2.99) / ANSI (active code page)
 }
 
-static int DetectDefaultView(const BYTE* pBytes, DWORD cb, const WCHAR* pszPath)
+static int DetectDefaultView(const BYTE* pBytes, DWORD cb, const WCHAR* pszPath, bool bSkipImage)
 {
     // 13.00: recognised image payloads open in Image mode (forced /hex wins upstream).
-    if (ImageLooksLikeImage(pBytes, cb, pszPath))
+    // 18.18: F3 (Lister / ZIP member "view as file") skips the probe entirely —
+    // "F3 siempre es ver como archivo, no como imagen"; the text/hex detection decides.
+    if (!bSkipImage && ImageLooksLikeImage(pBytes, cb, pszPath))
         return VIEW_IMAGE;
     bool bSure = false;
     const int iText = DetectTextView(pBytes, cb, &bSure);
@@ -26241,6 +26254,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
                 // Enter/Space: enter member (list nested archives, auto-table).
                 // Never inherit a leftover F3 "view only" flag.
                 g_bZipOpenAsFile = false;
+                g_bLoadSkipImage = false;   // 18.18
                 ZipOpenSelected();
                 return 0;
             case VK_BACK:   ZipExitToLister(); return 0;
@@ -26997,6 +27011,12 @@ HMENU FindSubMenuWithCommand(HWND hWnd, UINT uCommand)
 }
 
 
+// 18.18: forward — UpdateViewMenu's new Structured popup hold calls this before
+// its definition below (the same C3861 class the MemIsZip fix taught us to
+// check for).
+static bool MenuEnablePopupHolding(HMENU hMenu, UINT uCmd, bool bOn);
+
+
 /* -------------------------------------------------------------------------------------------- */
 // Marks the active view in the View menu (radio dot on one item, the rest
 // unmarked), so the menu always shows the encoding being displayed, and the
@@ -27066,11 +27086,21 @@ void UpdateViewMenu(void)
         // light up only on a page that even looks like the format (the parse
         // still gates the switch itself); an active tree stays enabled so the
         // item can also leave the mode.
+        // 18.18: one sniff per format, shared by the ITEM state and the popup
+        // hold below (the hold re-running both probes would cost 2x per View-menu
+        // open for the same verdict — and TreeSkipWs walks leading whitespace,
+        // which a 100 MB space-padded page turns into a real scan).
         const bool bTreePage = (g_tv->pText != nullptr && g_tv->cch > 0 && iView != VIEW_HEX && iView != VIEW_IMAGE);
-        EnableMenuItem(hBar, ID_VIEW_JSONTREE, MF_BYCOMMAND |
-            ((bTreePage && (g_iTreeMode == TREE_JSON || TreeSniffJson())) ? MF_ENABLED : MF_GRAYED));
-        EnableMenuItem(hBar, ID_VIEW_XMLTREE, MF_BYCOMMAND |
-            ((bTreePage && (g_iTreeMode == TREE_XML || TreeSniffXml())) ? MF_ENABLED : MF_GRAYED));
+        const bool bJsonOk = (bTreePage && (g_iTreeMode == TREE_JSON || TreeSniffJson()));
+        const bool bXmlOk = (bTreePage && (g_iTreeMode == TREE_XML || TreeSniffXml()));
+        EnableMenuItem(hBar, ID_VIEW_JSONTREE, MF_BYCOMMAND | (bJsonOk ? MF_ENABLED : MF_GRAYED));
+        EnableMenuItem(hBar, ID_VIEW_XMLTREE, MF_BYCOMMAND | (bXmlOk ? MF_ENABLED : MF_GRAYED));
+        // 18.18 FIX (one-way-gray family): Structured lives inside Mode, whose
+        // items are gated by the page's shape — a hex/image page grayed both
+        // items AND had no popup hold, so the 15.02 pass grayed Structured and
+        // a later JSON/XML page never brought it back. Hold with the union of
+        // the two items' gates.
+        MenuEnablePopupHolding(hBar, ID_VIEW_JSONTREE, bJsonOk || bXmlOk);
 
         // Options (commands live on the Options popup; MF_BYCOMMAND walks the bar)
         CheckMenuItem(hBar, ID_VIEW_LINENUMS, MF_BYCOMMAND | (g_bLineNums ? MF_CHECKED : MF_UNCHECKED));
@@ -27270,6 +27300,16 @@ void UpdateMenuEnable(void)
     MenuEnableCmd(hBar, ID_EDIT_NEXTBOOKMARK, bContent && g_cBookmarks > 0);
     MenuEnableCmd(hBar, ID_EDIT_PREVBOOKMARK, bContent && g_cBookmarks > 0);
     MenuEnablePopupHolding(hBar, ID_EDIT_NEXTBOOKMARK, bContent && g_cBookmarks > 0);
+    // 18.18 FIX (regression): the 15.02 gray-only close-out (MenuGrayAllGrayPopups)
+    // grayed the EDIT popup on the bar whenever every child was gray — the empty
+    // start state — and NOTHING ever re-enabled it: the per-popup holds below
+    // manage Edit's INNER popups (Copy Advanced / Find More / Bookmarks), not Edit
+    // itself, and the gray pass never re-enables. One dead pass later the Edit
+    // menu was unreachable for the whole session ("se ha quedado sin opciones:
+    // Copy, Paste..."). The popup directly holding ID_COPY IS Edit: a hold with
+    // the same gate as its items keeps the gray-with-no-content intent and
+    // resurrects the menu the moment content exists.
+    MenuEnablePopupHolding(hBar, ID_COPY, bContent);
 
     // Search
     MenuEnableCmd(hBar, ID_SEARCH_GOTO, bContent);
@@ -27278,17 +27318,41 @@ void UpdateMenuEnable(void)
     MenuEnableCmd(hBar, ID_INSPECT_CHAR, bContent);
 
     // View
-    MenuEnableCmd(hBar, ID_VIEW_MODE_TEXT, bBytes);
-    MenuEnableCmd(hBar, ID_VIEW_HEX, bBytes);
-    MenuEnableCmd(hBar, ID_VIEW_IMAGE, bBytes && !g_bListerMode);   // 15.02: the Lister preview cannot show an image view
-    MenuEnableCmd(hBar, ID_VIEW_CSV, bBytes);
+    // 18.18 FIX (regression): View > Mode is the ONLY way to change the display
+    // mode, but every item was gated on bBytes — with no content the Mode popup
+    // went all-gray and the 15.02 gray-only pass grayed it; gray is one-way, so
+    // a mode chosen once in an empty state stayed dead forever. The mode is a
+    // viewer STATE, not a content-dependent command: Text / Hex / CSV stay
+    // enabled on an empty viewer (ApplyView shows an empty view and the mark
+    // rides along), and Image keeps only the Lister refusal (15.02 — the Lister
+    // preview cannot show an image view; its handler refuses politely).
+    MenuEnableCmd(hBar, ID_VIEW_MODE_TEXT, true);
+    MenuEnableCmd(hBar, ID_VIEW_HEX, true);
+    MenuEnableCmd(hBar, ID_VIEW_IMAGE, !g_bListerMode);            // 15.02: the Lister preview cannot show an image view
+    MenuEnableCmd(hBar, ID_VIEW_CSV, true);
+    // 18.18 FIX: CSV Columns was half-alive outside CSV mode — Sort / Filter /
+    // Clear were gated but Number Format (F9) never was, so the popup always had
+    // an enabled child and the 15.02 gray pass never grayed it. NUMFMT rides the
+    // same gate as its siblings and the popup itself gets a hold on g_bCsvMode:
+    // active in CSV mode, gray everywhere else (the user-visible contract).
     MenuEnableCmd(hBar, ID_CSV_SORT, g_bCsvMode && g_csvValid);          // 9.01
     MenuEnableCmd(hBar, ID_CSV_FILTER, g_bCsvMode && g_csvValid);
     MenuEnableCmd(hBar, ID_CSV_CLEAR, g_bCsvMode && g_csvValid);
+    MenuEnableCmd(hBar, ID_CSV_NUMFMT, g_bCsvMode && g_csvValid);        // 17.00: was never gated — kept the popup alive outside CSV mode
     MenuEnableCmd(hBar, ID_CSV_HEADER, g_bCsvMode);
     CheckMenuItem(hBar, ID_CSV_HEADER, MF_BYCOMMAND | (g_bCsvHeader ? MF_CHECKED : MF_UNCHECKED));
+    // 18.18 FIX: Export CSV View had NO gate at all (always enabled) — outside
+    // CSV mode it copied whatever text was on screen instead of a table. The
+    // handler refused politely; the menu now says the same thing.
+    MenuEnableCmd(hBar, ID_CSV_EXPORT_VIEW, g_bCsvMode && g_csvValid);   // 18.10
+    MenuEnablePopupHolding(hBar, ID_CSV_SORT, g_bCsvMode);               // 18.18: the CSV Columns popup, CSV mode only
     MenuEnablePopupHolding(hBar, ID_VIEW_ANSI, bBytes && !bHex);                        // Encoding: meaningless on the hex dump
     MenuEnablePopupHolding(hBar, ID_HEX_BPL8, bContent && bHex);                        // Hex Layout: hex only
+    // 18.18 FIX (same one-way-gray family): Syntax Highlight's items are gated on
+    // bContent && !bHex but its POPUP had no hold — one visit to the hex view
+    // grayed it for good (the pass never re-enables), and back in text the
+    // re-enabled items sat behind a dead popup. Hold with the items' own gate.
+    MenuEnablePopupHolding(hBar, ID_SYN_NONE, bContent && !bHex);
     MenuEnableCmd(hBar, ID_VIEW_NEXTPAGE, bFile && ((ULONGLONG)g_qwBase + ((cbFile < PageCapBytes()) ? cbFile : PageCapBytes())) < g_cbFileTotal);
     MenuEnableCmd(hBar, ID_VIEW_PREVPAGE, bFile && g_qwBase > 0);
     MenuEnableCmd(hBar, ID_VIEW_REFRESH, bFile);
@@ -34957,6 +35021,7 @@ static void ZipFree(void)
             InterlockedExchange(&g_bZipSnapFreePending, 1);
             g_bZipOpenAsFile = false;   // 10.16: archive teardown drops F3 intent
             g_bLoadSkipArchive = false;
+            g_bLoadSkipImage = false;   // 18.18
             if (g_pZipJob == nullptr)   // no extract deferral to wait for: the snap exit owns the whole teardown
                 return;
             // 18.17 FIX: an extract job is also pending. The 18.16 code
@@ -34984,6 +35049,7 @@ static void ZipFree(void)
     // close underneath it. Signal cancel and finish the close on ZIPDONE.
     g_bZipOpenAsFile = false;   // 10.16: archive teardown drops F3 intent
     g_bLoadSkipArchive = false;
+    g_bLoadSkipImage = false;   // 18.18
     // 12.20: always drop the row snapshot on exit so a large archive list
     // does not keep its name/fmt pools (clear alone keeps capacity;
     // swap-to-empty returns the pages to the heap). Safe even while a
@@ -35564,6 +35630,7 @@ void EnterZipMode(LPCWSTR pszPath)
     g_bZipEnterBackwards = false;
     // 10.15: entering the list is never "view as file".
     g_bLoadSkipArchive = false;
+    g_bLoadSkipImage = false;   // 18.18
     g_bZipOpenAsFile = false;
     if (pszPath == nullptr || pszPath[0] == L'\0')
         return;
@@ -35769,7 +35836,7 @@ static unsigned __stdcall ZipExtractThreadProc(void* p)
             // discards the job either way.
             if (InterlockedCompareExchange(&g_bZipExtractCancel, 0, 0) == 0)
             {
-                pJob->iDetected = DetectDefaultView(pJob->pBytes, pJob->cb, pJob->szDisplay);
+                pJob->iDetected = DetectDefaultView(pJob->pBytes, pJob->cb, pJob->szDisplay, pJob->bSkipImage);   // 18.18: F3 never lands VIEW_IMAGE
                 // 15.12: build the TEXT PACKAGE here while we still own the
                 // bytes (hex/image members need none). Same recipe as
                 // RunLoadJob: BuildViewText + PlanCRLFPass + normalize +
@@ -35898,15 +35965,18 @@ static unsigned __stdcall ZipExtractThreadProc(void* p)
 static void ZipStartExtract(unsigned iEntry, bool bXlsx)
 {
     // 10.15: any early return must drop a pending F3 "view only" flag so it
-    // cannot stick and poison the next Enter/Space.
+    // cannot stick and poison the next Enter/Space. 18.18: the no-image
+    // one-shot follows the same discipline.
     if (g_pZip == nullptr)
     {
         g_bZipOpenAsFile = false;
+        g_bLoadSkipImage = false;
         return;
     }
     if (g_pJob != nullptr)
     {
         g_bZipOpenAsFile = false;
+        g_bLoadSkipImage = false;
         StatusFlash(Tr(L"Busy loading a file — try again when it finishes."));
         return;
     }
@@ -35915,6 +35985,7 @@ static void ZipStartExtract(unsigned iEntry, bool bXlsx)
         // the shared miniz archive handle corrupt the extracted output.
     {
         g_bZipOpenAsFile = false;
+        g_bLoadSkipImage = false;
         StatusFlash(Tr(L"Busy extracting a ZIP member — try again when it finishes."));
         return;
     }
@@ -35922,6 +35993,7 @@ static void ZipStartExtract(unsigned iEntry, bool bXlsx)
     if (n == 0 || iEntry >= n)
     {
         g_bZipOpenAsFile = false;
+        g_bLoadSkipImage = false;
         return;
     }
 
@@ -35934,6 +36006,7 @@ static void ZipStartExtract(unsigned iEntry, bool bXlsx)
     if (isDir)
     {
         g_bZipOpenAsFile = false;
+        g_bLoadSkipImage = false;
         StatusFlash(Tr(L"ZIP: directory entry — pick a file."));
         return;
     }
@@ -35956,11 +36029,14 @@ static void ZipStartExtract(unsigned iEntry, bool bXlsx)
     if (pJob == nullptr)
     {
         g_bZipOpenAsFile = false;
+        g_bLoadSkipImage = false;
         StatusFlash(Tr(L"ZIP: out of memory."));
         return;
     }
     pJob->iEntry = iEntry;
     pJob->bXlsx = bXlsx;
+    pJob->bSkipImage = g_bLoadSkipImage;       // 18.18: F3 "view as file" rides the JOB (the worker reads it at detect time — never the live global)
+    g_bLoadSkipImage = false;                  // consumed: the one-shot is the job's now
     if (bXlsx)
     {
         ListerJoinPath(syn, MAX_PATH, g_szZipPath, L"Workbook.txt");   // the text view of the whole workbook, not of one sheet
@@ -35998,7 +36074,7 @@ static void ZipStartExtract(unsigned iEntry, bool bXlsx)
     {
         g_bZipOpenAsFile = false;
         g_pZipJob = nullptr;
-        delete pJob;
+        delete pJob;                            // 18.18: bSkipImage rode the job — the intent dies with it
         StatusFlash(Tr(L"ZIP: could not start extract thread."));
         return;
     }
@@ -36395,6 +36471,7 @@ static void ZipViewSibling(int delta)
     // Extract itself runs on a worker (ZipStartExtract); we only pick the index.
     // Sibling nav is always "Enter" semantics (list nested, auto-table) — not F3.
     g_bZipOpenAsFile = false;
+    g_bLoadSkipImage = false;   // 18.18
     if (g_pZip == nullptr || delta == 0)
         return;
     if (g_pZipJob != nullptr)
@@ -37619,8 +37696,10 @@ static void ListerOpenSelected(void)
     g_bListerMode = false;
     LvShow(false, false);                       // 11.07: uncover the text view
     // Enter / Space: archives MUST open as member lists. Clear any leftover
-    // F3 "view as file" intent so a prior cancelled F3 cannot force raw/Hex.
+    // F3 "view as file" intent so a prior cancelled F3 cannot force raw/Hex
+    // (or, 18.18, suppress the image view of a picture).
     g_bLoadSkipArchive = false;
+    g_bLoadSkipImage = false;   // 18.18
     g_bZipOpenAsFile = false;
     // 14.03b: Office/PDF → IFilter text preview (skip ZIP diversion for PK Office).
     // Pure archives still EnterZipMode. If IFilter disabled, Office uses ZIP path.
@@ -37668,6 +37747,7 @@ static void ListerViewSelected(void)
     LvShow(false, false);                       // 11.07
     g_bLoadSkipArchive = true;   // do not EnterZipMode — view raw bytes only
     g_bLoadSkipIFilter = true;   // 14.20: F3 = text/hex raw, never IFilter
+    g_bLoadSkipImage = true;     // 18.18: F3 = view AS FILE — a picture opens as its bytes, never the image view
     g_bZipOpenAsFile = false;    // not a member extract
     LoadFile(szPath);
     g_iDocOrd = ListerFileOrdOfRow(g_iListerSel);   // 13.48: files-only, in the list's own order
@@ -37822,6 +37902,7 @@ static void ViewSiblingFile(int delta)
                 WCHAR szPath[MAX_PATH];
                 ListerJoinPath(szPath, MAX_PATH, g_szListerDir, LName(g_pLister[i]));
                 g_bLoadSkipArchive = false;
+                g_bLoadSkipImage = false;   // 18.18: sibling walk is Enter semantics
                 g_bZipOpenAsFile = false;
                 g_bZipEnterBackwards = (delta < 0) && ZipLooksLikeZip(szPath);
                 g_bNavLoad = true;                        // 13.50: sibling walk — errors flash, no modal
@@ -37933,6 +38014,7 @@ static void ViewSiblingFile(int delta)
     // 9.08: same seeding as Path A — backwards into an archive starts at its LAST member.
     // 10.17: sibling nav is always Enter semantics — drop any leftover F3 intent.
     g_bLoadSkipArchive = false;
+    g_bLoadSkipImage = false;   // 18.18
     g_bZipOpenAsFile = false;
     g_bZipEnterBackwards = (delta < 0) && ZipLooksLikeZip(szPath);
     g_bNavLoad = true;                            // 13.50: sibling walk — errors flash, no modal

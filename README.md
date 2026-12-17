@@ -1,5 +1,43 @@
 # 4More
 
+## 18.18 — fourth sweep: the five field-reported menu/view regressions
+
+Every item below is a user-visible regression verified against the actual code
+before fixing (full detail in AUDIT_18.18.md):
+
+### Errors corrected
+- **The Edit menu went dead for the whole session** — the 15.02 gray-only
+  close-out grayed the Edit popup on the bar whenever every child was gray
+  (the empty start state), and nothing ever re-enabled it: the per-popup holds
+  manage Edit's INNER popups, not Edit itself. One hold later the menu
+  resurrects with content and keeps the gray-with-no-content intent.
+- **View > Mode could stay grayed forever** — same one-way-gray family: with
+  no content the Mode popup went all-gray and was grayed for good. Text / Hex
+  / CSV are mode STATE now and stay enabled; Image keeps only the Lister
+  refusal. The Structured popup (inside Mode) got the hold its items were
+  missing.
+- **CSV Columns was half-alive outside CSV mode** — Number Format (F9) had
+  never been gated, so the popup always had an enabled child. F9 rides the
+  F6/F7/F8 gate now and the popup itself holds on `g_bCsvMode`.
+- **Export CSV View had no gate at all** — it offered "export" of whatever
+  text was on screen outside CSV mode (the handler refused; the menu now says
+  the same thing).
+- **F3 opened pictures as the image view** — "F3 siempre es ver como archivo,
+  no como imagen": F3 (Lister / ZIP member, key, accelerator and the "View as
+  file" context items) now arms a no-image one-shot that rides the load/extract
+  JOB; the image probe is skipped and detection lands text/hex. Enter / Space
+  still auto-detect images.
+- **Syntax Highlight popup could stay grayed** after one hex visit (its popup
+  had no hold) — same one-way-gray fix.
+- **The Structured hold re-sniffed the page twice** per View-menu open — one
+  sniff per format now, shared by the item state and the popup hold.
+
+### Dead code / unification
+- None new; the scripted sweep (statics, globals, resource IDs, forward
+  declarations, debug leftovers) came back clean on this tree. The remaining
+  candidates are function-pointer-referenced thread/dialog procs and
+  cross-TU publics — no dead code.
+
 ## 18.17 — third full sweep: the compiler found 18.16 first (C3861 ×3), then the snapshot machine, decode caps and i18n residue
 
 A scripted mechanical sweep (declaration-before-use, zero-reference statics,

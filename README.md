@@ -1,6 +1,29 @@
 # 4More
 
-## 17.23 — the Lister finally shows EXE icons (+ audit fixes)
+## 17.27 — compile fix (C3861 `AllocViewText`) + ARM64 CRLF-counter fix
+
+- **C3861 `AllocViewText` (4More.cpp 2683 / 2728, every configuration):** the
+  IFilter text reader called it ~3000 lines before its prototype. The
+  17.26a pass only moved `FreeViewText` up. Both prototypes now sit together
+  above `ZipExtractJob` (the first user), the duplicate prototype further
+  down is gone, and the pair is `static` (no other translation unit uses it).
+  A whole-file use-before-declaration scan (functions, globals, types, enums,
+  macros) now reports 0 in 4More.cpp, 4MoreZip.cpp, 4MoreDecode.cpp and
+  4MoreUpdate.cpp.
+- **REAL BUG (ARM64 only, 17.26b):** `CountCRLFExpansionVecN` flushed its
+  byte-lane accumulators with `vaddvq_u8`, which returns `uint8_t` — the sum
+  of 16 lanes (up to 254 each) wrapped mod 256, so the CRLF expansion
+  preview was wrong on any ARM64 file over ~512 bytes with many line breaks
+  (a too-small output buffer, then a mismatch against `NormalizeNewlines`).
+  The three flushes use the widening `vaddlvq_u8` (`uint16_t`, max 4064).
+  The UTF-16 twin was checked: `vaddvq_u16` over 8 lanes of at most 510 fits
+  in `uint16_t`, so it is correct. The SSE2 `VecT<true/false>` bodies were
+  re-tested against the scalar references (200,000 random buffers, both
+  masks): identical.
+- Version identity → **17.27** (APP_VERSION / .rc incl. the numeric
+  FILEVERSION, which had stayed at 17.0.23.0 / manifest / header).
+
+## 17.24 — the Lister finally shows EXE icons (+ audit fixes)
 
 **Root cause of "el lister no muestra los iconos de los EXEs":** the 14.07
 icon path never queries a real file (by design — it keeps shell handlers out
@@ -67,7 +90,213 @@ structured viewer):**
     translation walkers (bucket reset landed in the first pass), the file
     access layer (export/FindBytes/WFSearch all assign their `bRemote` now),
     and the scan window probes — no further defects found.
-- Version identity → **17.23** (APP_VERSION / .rc / manifest / headers).
+- **17.24 — full-project sweep (function-by-function, four-range audit):**
+  - **Double free (ZIP→document→ZIP):** `ZipApplyExtractResult` freed `pFileBytes`
+    and then `DocFreeRaw()` freed the same block again — `g_pDocXmlRaw` ALIASES
+    the buffer for document members. Alias dropped before the free; the same
+    ordering guard landed in `ZipReturnFromEntry` / `ListerReturnFromFile`
+    (which also left the doc-XML toggle live over the archive list).
+  - **UAF + double free (ZIP snapshot):** `ZipFree` deleted `g_pZipSnapJob`
+    after a 200 ms bounded join even on TIMEOUT (worker still writing);
+    `WM_APP_ZIPSNAPDONE` now carries the stale-post identity guard the
+    sibling ZIPDONE has had since 16.00, and `ZipFree` only deletes when no
+    worker is live.
+  - **Cross-allocator frees:** `DocXmlHarvestText` handed out `new[]`
+    blocks that every caller freed with `FreeViewText` (GMEM) — and
+    `~ZipExtractJob` deleted a `NormalizeNewlines` (GMEM) block. Both sides
+    now speak AllocViewText/FreeViewText end-to-end.
+  - **HQ timer armed on the frame:** both frame-side zoom paths called
+    `ImageMarkInteractive(hWndMain)` — the frame never answers `IDT_IMG_HQ`,
+    so HALFTONE never settled and the timer leaked per zoom. Now `hEdit`.
+  - **17.20 alpha-original cache was dead code:** `ImageAdoptDib`→`ImageFreeDib`
+    deleted the snapshot taken at decode, so the theme-change fast path
+    always re-decoded. The snapshot is parked across the free and restored.
+  - **User clipboard wiped at exit:** `WM_CLOSE` emptied ANY `CF_HDROP`
+    clipboard (including the user's own Explorer copy). Gated on
+    `g_bListerCutPending` (set by the Lister's cut, cleared on paste).
+  - **CSV "Copy as TSV" off-by-two:** stale `body0 = 2` (pre-12.04 layout)
+    shifted every TSV copy two records up; header lives in the native
+    control since 12.04 → `body0 = 0`.
+  - **Hex mirror one cell wide:** the ASCII→hex mirror's `+1` ate the
+    separator cell and disabled the mirror one char early on partial rows.
+  - **`LangMenuWalk` SET mask:** the combined MIIM_STRING|ID|SUBMENU|STATE
+    mask existed only on the GET; the SET was string-only and could drop a
+    popup's submenu on the builds the 17.22 comment describes.
+  - **`TV_SetText` empty doc:** early return skipped `TV_SyncState` — the
+    old document's scroll ranges lived on an empty view.
+  - **Split/tab:** `TabRestoreLive` never re-adopted pane B (blank bottom
+    pane after every tab switch until the next delivery).
+  - **Extraction:** `PathAppendW` unchecked (wrong-path writes),
+    `WriteFile` short-write counted as success; presentation F11 leaked the
+    detached menu bar (SetMenu(null) does not destroy).
+  - **Smaller:** `wnsprintfW` 64 for a 32-WCHAR buffer (EXIF tip);
+    `szAll[1900]` undersized for 1100+768 (hash box truncation);
+    `BCryptCreateHash` passed a null hash-object with non-zero size
+    (killed hashing when cbObj>65536); ruler's frozen pass dropped the last
+    frozen column's tick.
+- **17.25 — completion pass (the pending unifications + two real bugs):**
+  - **REAL BUG — Syntax menu selected the wrong language since 17.00:** the
+    menu IDs stopped being `ID_SYN_NONE + index` when INI / Markdown /
+    PowerShell / Shell were added in a different resource block (32969+)
+    while the enum orders them alphabetically — so "Java" selected INI,
+    "JSON" selected JS, and the four new items had NO handler at all (a
+    click did nothing). A single `kSynMenuIds[SYN_LANG_COUNT]` table now maps
+    ID → language for the handler, both radio-mark loops and the enable loop
+    (the old ID-range walk could never reach the four new items).
+  - **Perf — batch ZIP extraction froze the UI:** the 512-member loop in
+    `ZipExtractToFolder` (each member up to 2 GB) ran inline with no
+    message pump; a multi-GB selection froze the window for the whole
+    duration. The loop now pumps pending input per member.
+  - **Unifications (each a single spelling now):**
+    `FindNotFoundBox` (two byte-identical "Cannot find" boxes);
+    `SelectHit` (SearchPrev and FindAllMatches re-spelled its rule + a
+    duplicated focus guard + a duplicated status refresh);
+    `CsvPaintActiveColBand` → the staged `CsvBandStage/FillRow/Edges`
+    machinery it predated;
+    `TabWalkNext` (TabPaintStrip and TabHitTest replay the same tab
+    geometry by construction — clicks cannot drift from the painted
+    strip);
+    `ShellFileOpEx`/`ShellFileOpTo` (three hand-built SHFILEOPSTRUCTW);
+    `ZipSnapBuild` (the worker and the inline fill carried a
+    byte-identical ~50-line snapshot builder);
+    `ImageConvToDib` (the WIC converter→DIB body of the in-memory decode
+    and the file-open fast path);
+    `ImageProbeSize` now reads its GUID→label from `ImageFormatFromGuid`
+    (which also covers WMP/WebP/HEIF the hand copy missed).
+- **17.26 — performance + unification pass:**
+  - **Perf (x86 / x64 / ARM64) — hex page math:** the page-align and the
+    bookmark line math divided `ULONGLONG`s by `HexBpl()` — a REAL 64-bit
+    divide (~20-40 cycles on x86, worse on ARM64) per page jump and per
+    bookmark. The bytes-per-row is 8/16/32 by construction (a power of two),
+    so the three sites are a mask and shifts now (`qwBase & ~(bpl-1)`,
+    `qwRel >> HexBplShift()`), identical results.
+  - **Unifications (one spelling each):**
+    `CountCRLFExpansionVecT<MASK7F>` — the SSE2 ANSI counter and its WS7
+    twin were full hand copies that had drifted (the ANSI scalar tail read
+    `pBytes[i-1]` with no `i>0` guard); one template body, and the guard is
+    the shared spelling. The NEON twins keep their 32-bytes/iter bodies.
+    `LvApplySnapshot` — the ZIP snapshot swap-in, the ZIP fill (inline and
+    big-archive empty), and the Lister fill each spelled the
+    SETREDRAW/SetItemCountEx/SETREDRAW/invalidate/colwidths/sync sequence;
+    `ListerSelToPFrom` — CopyMove and Delete each spelled the selection
+    collect + double-NUL build; `TvSetStatusText` — the Lister and ZIP
+    refresh each spelled the status-text AllocViewText/memcpy/TV_SetText
+    block; `CsvHdrEnsure` now reuses `CsvHdrSyncFont`'s measure (the hand
+    twin kept a 22px fallback the other two never had).
+- **17.26a — compile fix pass (MSVC x86 / x64 / ARM64):** five static
+  functions were CALLED before any declaration existed (C3861 in every
+  configuration; found by a whole-file use-before-definition scan, not just
+  the reported lines): `FreeViewText` (the ZipExtractJob destructor frees
+  its pText with it — the declaration only preceded the LoadJob destructor),
+  `ImageFormatFromGuid` (ImageProbeSize), `TabWalkNext` (TabPaintStrip),
+  `FindNotFoundBox` (SearchNext) and `LvApplySnapshot` (WM_APP_ZIPSNAPDONE
+  and the two Lv fills). Forward declarations added next to each caller.
+  Also: `APP_VERSION` had been left at **17.23** — the update-check UA read
+  the wrong version; now 17.26.
+- **17.26b — dedup + ARM64 perf pass:**
+  - **NEON unified:** the two ARM64 CRLF counters (`CountCRLFExpansion` ANSI
+    and `CountCRLFExpansionWs7Vec` WS7) were full hand duplicates that had
+    drifted — the SSE2 paths got the `VecT<MASK7F>` treatment in 17.26 but
+    NEON never did. One body now: `CountCRLFExpansionVecN<MASK7F>`; the WS7
+    13.55 copy's 16..31-byte tail masked the loaded vector but never the
+    carry into `prev`, and its scalar tail re-derived `prev` from a lane
+    byte masked with 0x7F instead of keeping the boolean flag.
+  - **ARM64 perf, the 12.24 design never ported to NEON:** the old body paid
+    6 horizontal `vaddvq` + 6 `vandq` reductions per 32 bytes; the new one
+    keeps byte-lane accumulators (`vsubq` against the 0xFF masks) and
+    flushes with 3 `vaddvq` per 127-block batch (the batch cap keeps every
+    lane under its 255 budget: 127 × 2 masks). Arithmetic verified against
+    the scalar reference by a lane-exact model (3000 random buffers + a
+    200 KB stress, both masks).
+  - **Icon prewarm gather dedup:** the ZIP and Lister branches of
+    `LvIconPrewarmStart` ran byte-identical "extension → key → hash → dedup
+    → push" blocks; one `IconPrewarmAddKey` helper now (it also carries the
+    64-key budget, so both loops stop through one return value).
+  - Whole-file duplicate-window scan: 11 duplicate 6-line families before
+    the pass, **0 after**. GDI acquire/release audit over 847 functions:
+    no real leaks (6 flags were the intentional process caches — dialog font
+    slots, `g_imgHdcSrc`, tray — and the gutter-dot brushes released in the
+    view-state destructor).
+- **17.26e — resource-ownership audit + UI-perf scan + 2 more unifications:**
+  - **Heap audit** (new/new[]/delete/malloc/free/Local/Global/CoTaskMem per
+    function): all 22 asymmetry flags resolved one by one as legitimate
+    ownership — creator helpers (`IniDocGetSection` ×7 callers all verified
+    freeing; `IniDocStageSection` copies, the two heap-buffer callers free),
+    global-cache teardowns (g_pFifHits realloc/free, g_pLister, INI-doc pad),
+    clipboard `HGLOBAL` handoff (error frees + post-`SetClipboardData`
+    rejection free — the 6.01/13.42/11.04 comments), shell pidls, stack
+    arrays at the remaining 4 stage calls. `IniDocLoad`'s `q` transfers to
+    `s_pIniDoc` on every path. **0 leaks.** CriticalSection 0/0 (none used),
+    SetTimer 6 ≤ KillTimer 10, WM_SETREDRAW FALSE 7 ≤ TRUE 9.
+  - **UI-perf scan:** the 5 in-loop candidates are all correct already —
+    compare list builds with `LB_INITSTORAGE` + SETREDRAW batching and ONE
+    trailing InvalidateRect; tree expand loops are per-item by API nature
+    with one invalidation after; the six column-width changes ride the 12.10
+    SETREDRAW sandwich.
+  - **Bounds/O(n²):** all lstrcpynW sites use matching `_countof`/constants
+    (0 mismatches); the one concat-near-loop is a bounded one-shot extension
+    append after `lstrcpynW(szFile, pName, MAX_PATH - 12)`.
+  - **Unify:** `CsvCmdCol()` replaces the 4-line readiness + caret-column
+    guard spelled at the F6-sort/F7-filter/number-format commands (×3; the
+    two tolerant siblings keep their own shape), and
+    `ZipRefreshAfterListChange()` replaces the refresh/focus/menu/status
+    4-call tail shared by the return-to-lister adopt and extract-adopt
+    re-entry paths.
+- **17.26d — un-repassed classes pass (GDI, x64 Win32, dead code, fallthrough, formats):**
+  - **GDI/DC/ImageList audit** — all 37 acquire sites (GetDC/BeginPaint/
+    CreateCompatibleDC/CreateSolidBrush/CreateFont/CreatePen/CreateDIBSection/
+    CreateCompatibleBitmap/CreateRectRgn×4/CreateFileMapping) classified:
+    the 3 suspicious shapes verified by eye and clean — the buffered-paint
+    `hdcMem` (SelectObject restore + DeleteDC + cached-buffer teardown),
+    the `bOwnDc ? GetDC(...) : hdcOpt` conditional ownership (`if (bOwnDc)
+    ReleaseDC` at the exit), and the ruler `hTicks`/`hTick` regions (both
+    deleted). 0 leaks; creator-helper returns and `g_*`/`s_*` caches intact.
+  - **x64 Win32 classes:** no `GetWindowLong` pointer storage (only
+    `GWL_STYLE`, correct on x64; pointers already ride `GetWindowLongPtrW`
+    with `LONG_PTR` casts, `DWLP_USER` included); no `(DWORD)`-cast pointers
+    through SendMessage; no `wsprintfW` with `%ll*` (`%llu`/`%llX` appear
+    only under `swprintf_s`, which supports them).
+  - **`(int)` truncation sweep:** every cast of a 64-bit size verified
+    bounded — `CB_TEXT_MAX` 128 MB (x64)/32 MB (x86), `CB_HEX_MAX` 32/8 MB,
+    the FB2/XHTML whole-file harvest gate `li.QuadPart < 32 MB` (its
+    CreateFile/new/ReadFile branches release on every path, OOM included).
+    No value crosses 2³¹ before the cast.
+  - **Dead code:** no file-static with a single occurrence. **Switches:**
+    69 case-label stacks are the intentional idiom; the dangerous
+    body-without-break scan returned 0 real hits (4 flags were nested-switch
+    artifacts); `sizeof` in memcpy sites — both correct (`cch * sizeof(WCHAR)`
+    over `WCHAR*`). **Format strings:** the two unmatched `%` sites were prose
+    comments.
+  - **PERF fix — double string scan in the INI/session serializers:** two
+    loops length-scanned every line twice (`for (...; q += lstrlenW(q)+1)
+    cch += lstrlenW(q)+1` and the `while` twin). One `lstrlenW` per line now,
+    result reused for the advance. Builders already at parity: the line
+    index is the parallel chunked + wmemchr-chain build; the tab scanner has
+    the SIMD has-tab early-out and per-line pruning.
+- **17.26c — audit + dedup + UTF-16 NEON perf pass:**
+  - **ARM64 perf (the last horizontal-reduction holdout):** the UTF-16 LE
+    CRLF counter still paid 6 horizontal `vaddvq_u16` + 6 `vandq_u16` per
+    16 code units; it now keeps u16-lane accumulators (`vsubq_u16` against
+    the 0xFFFF compare masks) flushed with 3 `vaddvq_u16` per 255-block
+    batch — the 17.26b byte-path design. Lane budget: 255 iters × 2 masks
+    = 510 ≪ 65535, no wraparound; arithmetic verified against the scalar
+    reference by a lane-exact model (3000 random buffers + 100 KB stress).
+    Prefetch dropped to one per batch (12.24's SSE2 cadence).
+  - **Dedup (4-line window scan):** `DocCurrentFileReset()` replaces the
+    5 copy-pasted "current file gone, view falls back to text" closers
+    (ZIP enter/pop/return, extract-adopt re-entry, Lister dir open — one
+    of them spelled the terminator `= 0`, the rest `L'\0'`); `CsvParseReset()`
+    replaces the CSV reset 4-liner that opened JsonFlattenParse, NdjsonParse
+    and DbfParse; `TreePushNode()` replaces the iClose/bContainer/bTextLeaf
+    triplet + push spelled by hand at all 7 tree-builder sites (JSON
+    object/array, JSON string, NDJSON text, XML CDATA, XML open/self-close).
+  - **Audits clean:** per-function handle balance (FindFirstFile/FindClose,
+    CreateFile/CloseHandle, Reg/GlobalLock/OpenProcess pairs) over 847
+    functions — none; unguarded divisions — none (all three candidates sit
+    behind `qwTotal == 0`, `iHexCharW > 0`, `k < nChunks` guards); single-`=`
+    in conditions — only the intentional `(p = wmemchr(...)) != nullptr`
+    scan idiom.
+- Version identity → **17.26** (APP_VERSION / .rc / manifest / headers).
 
 ## 17.22 — language combo finally lists the catalogues
 

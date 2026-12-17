@@ -351,6 +351,12 @@ static bool UpdVerFromMem(const BYTE* p, size_t cb, ULONGLONG* pqVer, WCHAR* psz
         if (UpdRd32(v + o) == 0xFEEF04BDu) { oSig = o; break; }
     }
     if (oSig < 0) return false;
+    // 18.16 FIX: the signature scan only proved oSig + 4 <= wLen — the quad
+    // below reads v + oSig + 8..15. A malformed remote member (the server's
+    // ZIP is mistake/attacker-controlled) with a late signature in the
+    // tolerated pad window read past the malloc'ed buffer. Demand the full
+    // FIXEDFILEINFO (16 bytes past the signature) before taking the quad.
+    if (oSig + 16 > (long)wLen) return false;
     // VS_FIXEDFILEINFO: signature, struct version, then dwFileVersionMS/LS.
     *pqVer = ((ULONGLONG)UpdRd32(v + oSig + 8) << 32) | UpdRd32(v + oSig + 12);
 
@@ -524,14 +530,19 @@ static bool UpdStageMember(ZipArc* z, unsigned i, WCHAR* pszMsg, int cchMsg)
     }
     DWORD cbW = 0;
     const BOOL bW = WriteFile(h, pEx, (DWORD)cbOut, &cbW, nullptr);
-    if (bW && cbW == cbOut)
-        FlushFileBuffers(h);               // the bytes are on the plate before the rename
+    // 18.16 FIX: the module contract ("written to .tmp, flushed, never a half
+    // .new") only holds when the flush SUCCEEDS — the ignored return renamed a
+    // possibly-unflushed .tmp over the running EXE on a failing volume.
+    const BOOL bF = (bW && cbW == cbOut) ? FlushFileBuffers(h) : FALSE;
     CloseHandle(h);
     delete[] pEx;
-    if (!bW || cbW != cbOut)
+    if (!bW || cbW != cbOut || !bF)
     {
         DeleteFileW(s_upd.szTmp);
-        lstrcpynW(pszMsg, L"Writing the staging file failed.", cchMsg);
+        // 18.17 FIX: name the actual failure — a short/failed WRITE never ran
+        // the flush, so bF is FALSE for it too and the old ternary reported a
+        // flush failure for a write failure.
+        lstrcpynW(pszMsg, (bW && cbW == cbOut) ? L"Flushing the staging file failed (the bytes are not on disk)." : L"Writing the staging file failed.", cchMsg);
         return false;
     }
 

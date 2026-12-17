@@ -1,21 +1,444 @@
 # 4More
 
-## 17.28 — double-free fix (doc-XML alias) + unification of the three free sites
+## 18.17 — third full sweep: the compiler found 18.16 first (C3861 ×3), then the snapshot machine, decode caps and i18n residue
 
-- **REAL BUG (regression from the 17.24 double-free fix):** the three sites
-  that free `pFileBytes` after a document-mode member (`ZipApplyExtractResult`,
-  `ZipReturnFromEntry`, `ListerReturnFromFile`) called `DocFreeRaw()` *first*.
-  When `g_pDocXmlRaw` aliased `pFileBytes` (the common case for
-  `document.xml` / `content.xml` members), `DocFreeRaw` freed the block;
-  the subsequent `if (g_pDocXmlRaw == pFileBytes)` was then always false
-  (the pointer had already been nulled), and `delete[] pFileBytes`
-  double-freed. Returning from a document member or adopting the next
-  extract after a document view could crash or corrupt the heap.
-- **Fix + unify:** one helper `FreeFileBytesAndDocRaw` — break the alias
-  first (or free the non-aliased raw), clear `g_bDocMode`, then free
-  `pFileBytes`. The three call sites now share that single spelling.
-  Correct order matches the intent documented in the 17.24 comments.
-- Version identity → **17.28** (APP_VERSION / .rc FILEVERSION / header).
+A scripted mechanical sweep (declaration-before-use, zero-reference statics,
+write-only locals, debug leftovers) plus four parallel deep reviews of the 18.16
+delta, every finding re-verified against callers before fixing (full detail in
+AUDIT_18.17.md):
+
+### Errors corrected
+- **`'MemIsZip': no se encontró el identificador` ×3** (one per platform) — the
+  18.16 unify called `MemIsZip` in `ZipLooksLikeZip` while the definition sat
+  ~450 lines below; a forward declaration next to the definition never reaches
+  the call site. The definition now precedes every caller, and the scripted
+  order sweep confirms nothing else in the four TUs has the shape.
+- **A stale ZIPSNAPGONE tore down the NEW archive** — 18.16 armed the
+  deferred-teardown flag on the join timeout but never cleared it on the two
+  join-success paths; the queued post then re-entered ZipFree on whatever
+  archive was live. Both paths clear it; the no-op promise is true now.
+- **ZipFree's timeout + in-flight extract lost "teardown wins"** — the claimed
+  ZIPDONE re-entry never existed and the extract deferral was left unarmed;
+  armed now, and ZIPDONE's free-pending branch goes through `ZipFree()` (the
+  join contract) instead of `ZipTeardownAll()`.
+- **A refused nested entry poisoned the snapshot state** — dead handle + job +
+  cancel flag stayed forever: blank lists, every tab switch refused. Cancelled
+  workers with no deferred teardown post a REAP post now; the handler cleans.
+- **`.JSONL` / `.NDJSON` still hit the wrong parser** — the 18.16 verdict
+  compared the trailing chars raw while the pack folds only chars 1..4. Folded.
+- **The 4 MB detector caps rejected valid >4 MB hex/Base64** — the odd-count /
+  quad-remainder verdicts ran on the TRUNCATED count (~50% of spaced hex dumps
+  failed). Remainder verdicts run only on a whole scan now.
+- **`UpdStageMember` reported a write failure as a flush failure** (ternary
+  keyed on the wrong flag); **the first session-restore entry could pop a
+  startup modal** (the nav one-shot reached entries 2..N only); **the image
+  re-decode fallback adopted the stale label** (the fresh one was write-only).
+
+### Dead code / unification
+`TabDoc::bLoadSkipArchive` (could only ever freeze false) and its moves;
+`PostSearchDone` → the shared `PostWorkerDone` spelling; the snap worker's
+posts ride the bounded retry; `EnterZipMode` refuses while a deferred snap
+teardown is in flight; `ParseGotoText` trims leading whitespace into the
+caller's buffer (the goto history dedupes now); `ID_PREF_REOPENLAST` 1158 →
+1159 (18.16's fix landed on `IDC_JSONTREE`'s value); honest comments
+(4MoreUpdate.h's WM_APP range, the ZIPSNAPGONE promise, the ZIPDONE claim).
+
+### i18n
+The CSV summary head ("CSV/TSV table: %d") translates (one new key per
+catalogue, 599 total, byte-identical sets); the `\=` escape cleaned out of the
+four sum-col VALUES (the loader never unescapes the value side — every
+sum-bearing summary showed a stray backslash); the busy modal "Still loading or
+extracting…" wrapped in Tr (its key already existed in all four catalogues).
+
+### Perf (x86 / x64 / ARM64)
+No new SIMD. Guards, unaligned-safe loads, lane-accumulator budgets and the
+shift/mask hex geometry re-verified across all six areas; the 18.16 detector
+caps keep their win without the false rejections (18.17 truncated-scan fix).
+
+### Version identity
+APP_VERSION, 4More.h, .rc, .manifest, resource.h, vcxproj, _DoIt.bat, catalogue
+headers → 18.17.
+
+## 18.16 — second full sweep of 16.00–18.15: build blocker, extract adoption, snap-worker races, i18n completeness
+
+A fresh six-area audit (plus a scripted dead-code sweep) over everything the
+16.00→18.15 range embodies. Headlines, every one verified against callers before
+fixing (full detail in AUDIT_18.16.md):
+
+### Errors corrected
+- **CsvRender used undeclared `bNeg`** — C2065; the tree did not compile. The 18.10
+  fOp refactor had left the status line behind.
+- **ZipApplyExtractResult adopted NULL** — the extract block lost its owner (leak on
+  every successful extract; blank hex/image views; dead doc-XML adopt; unreachable
+  nested-ZIP handoff). The pointer is saved before the old page is freed.
+- **The F9 inline extract pump ate WM_QUIT** — Alt+F4 during a long extract left a
+  windowless process blocked in GetMessage forever. WM_QUIT is re-posted now.
+- **`.jsonl` opened as JSON (5)** — its pack collides with `.json`, so the NDJSON
+  line parser (4) was unreachable and the README's promise broke.
+- **Thumbnail GetImage flags were BIGGERSIZEOK|INCACHEONLY** (mislabeled) — a folder
+  Explorer never thumbnailed produced zero real thumbnails; 18.12's feature was
+  inert. BIGGERSIZEOK alone now.
+- **ZipFree join-success kept the snapshot job** — a stale ZIPSNAPDONE passed the
+  identity guard and swapped archive A's rows into archive B's list; a cancelled
+  worker orphaned the job. Deleted on join-success; the guard bites now.
+- **ZipFree timeout tore the archive down under the live worker** (UAF) — deferred
+  via a worker-posted WM_APP_ZIPSNAPGONE; the UI completes the ZipFree on the pump
+  thread. The same contract now guards nested-entry (refused on a pathological
+  stat) and tab operations (TabOpsBlocked refuses while the snap worker runs).
+- **A Lister scan could land on the wrong tab** (the seq check alone let folder A's
+  scan adopt into tab B) — the job's folder must still be the live one; tab switches
+  also re-install the listing view (ZIP→ZIP showed archive A's rows, ZIP→Lister went
+  blank, Lister→Lister kept the old count).
+- **The whole-file export read the LIVE iView/code page off the worker** — a racing
+  load reset them; both ride the UI-thread snapshot now.
+- **Single-shot worker done posts** (FIF/Compare/Hash/Export/ZIP) — a transient
+  queue failure stuck the gate and the ESC chain; bounded retry everywhere, and the
+  ZIP worker's pop fallback no longer builds UI from a worker thread.
+- **UpdVerFromMem read past the buffer** on a malformed remote VERSIONINFO; the
+  update staging flush is now checked (the "never a half .new" contract).
+- **TV_SetText OOM skipped TV_SyncState** (stale scroll ranges on an empty view);
+  **ImageReflatten destroyed the container label** (label snapshotted before the
+  free); **Go To pushed rejected input into the history**; **the pending-cut flag
+  armed before the clipboard handover**; **copy-paths truncated at 512**; **a
+  session-restore refusal popped a startup modal** (nav downgrade); **LoadFile
+  leaked the F3 one-shots on early returns**.
+
+### Dead code / unification
+WfScanBytes' masked branch + parameter (no caller since 18.15's ctx.pMask pin —
+Find Bytes scans via ScanForPattern), the ctx field, the unreachable first extract
+flash, the duplicate FINDDLG_TIMER_ID, the unreachable .jsonl check, the dead
+match_prev_avail ternary, catalogue dead keys (Yes/No/Retry, the \x2014 variant,
+the \n crash key, "Extracting ZIP member…"). ZipLooksLikeZip → MemIsZip; the tab
+popup uses the sibling LangMenuWalk shape; honest comments (TV_WrapBreak, HexByteOfCol,
+UpdateViewMenu, ApplyPendingBookmarks, TV_ScrollRows duplicate paragraph).
+
+### i18n
+fr/it carried CRCRLF (every value a stray CR) — rewritten; real-LF keys (crash,
+context-menu, Compare prompts) split into per-line keys; the tab menu finally
+translates; ~15 status/flash formats now go through Tr (FIF summaries, Find All,
+marks, printer, freeze, tail, nested archive, "Loading..."); 58 new translated keys
+per catalogue (585, identical key sets, zero duplicates).
+
+### Perf
+DetectHexPure/DetectBase64 capped at the 4 MB sample their siblings already used
+(DecDetect runs per keypress); the gutter blit no longer skips the (0,0) delta.
+SSE2/NEON guards, unaligned-safe loads and the 18.15 shift/mask sites re-verified
+for x86/x64/ARM64 — no new SIMD needed.
+
+### Version identity
+APP_VERSION / .rc / manifest / headers → 18.16; resource.h banner + ID 1135
+collision resolved; .filters gained the two 18.x modules and lost the phantom
+small.ico; _DoIt.bat KZIP fallback packs the full payload.
+
+## 18.15 — deep audit of 17.00–18.14: memory safety, regressions, dead code, unification, perf
+
+Full pass over everything the 17.00→18.14 line touched. Six-area review
+(doc-XML lifetime, Lister/icons, hex/find machinery, shell UI, i18n/dialogs,
+cross-cutting perf), every finding verified against the code before fixing.
+
+### 1) Errors corrected (real bugs)
+
+- **Double `GlobalFree` on every successful doc-XML adopt.** `ZipApplyExtractResult`
+  freed the `AllocViewText` harvest block inside the success branch AND again
+  unconditionally below it — heap corruption on the primary .docx/.odt/.epub
+  path. One owner now (the unconditional free).
+- **`ZipTeardownAll` freed the doc raw without breaking the alias.** With the
+  page showing raw XML, `pFileBytes` aliased `g_pDocXmlRaw`; `DocFreeRaw()`
+  ran unconditionally → dangling `pFileBytes`, then the alias-aware helpers
+  mis-classified it (UAF + double free on the next ResetViewer / EnterZipMode
+  / WM_CLOSE). Teardown now breaks the alias first, exactly like 17.28.
+- **The tab layer never moved the doc-XML quartet.** `TabSaveLive`/`TabRestoreLive`
+  moved every pointer except `g_pDocXmlRaw`/`g_cbDocXmlRaw`/`g_bDocMode`/
+  `g_bDocText`: a doc tab frozen in raw-XML view double-freed on close
+  (`TabDocDestroy`), a stale `g_bDocMode` stayed enabled in unrelated tabs,
+  and opening a file in tab B freed the raw still owned by frozen tab A.
+  The quartet now rides the `TabDoc` slot (alias-aware destroy) and
+  `TabRestoreLive` invalidates the CRC cache (see below).
+- **`delete[]` on `AllocViewText` blocks** in `DocXmlHarvestText` (empty-harvest
+  path) and `RunLoadJob`'s FB2/HTML rejection — both now `FreeViewText` (the
+  17.24 end-to-end claim missed these two).
+- **Find Bytes mask leaked into the TEXT whole-file find.** `WFSearchThreadProc`
+  applied `g_abSearchMask` when the encoded text pattern's LENGTH matched a
+  stale hex mask — e.g. after `4D 5A ?? 00`, a UTF-16 find of "MZ" matched
+  "M" + any character. The text find has no wildcard UI: no mask there.
+- **Half-wildcard nibbles silently matched any byte.** `4?`/`?D` got byte mask
+  0x00 (skip) — the scan searched ANY byte where the user fixed a nibble.
+  Nibble masks are real now (0xF0/0x0F): the masked compares in
+  `ScanForPattern` and `WfScanBytes` do `(byte & mask) == (pat & mask)`;
+  the memchr fast path stays gated on a fully-exact lead byte.
+- **The mask committed before validation** — a rejected/too-long pattern left
+  its partial mask armed for the next scan. Commit moved after the checks.
+- **Find-Bytes "continue after last hit" ignored the mask** — exact
+  `4D 5A 00 00` and wildcard `4D 5A ?? 00` encode to the same bytes and the
+  resume key compared bytes only. The mask now rides the key
+  (`g_abLastHitMask`).
+- **Find Bytes text mode encoded Mac Roman with the OS page** while the view
+  decodes through the app's inverse table. The ANSI branch now routes through
+  `WfEncodePattern` — one encoder for the whole-file find and Find Bytes.
+- **`IsFileRemote` cached "local drive" and skipped the cloud-placeholder
+  probe forever** — the 17.17 per-drive cache short-circuited the 17.18 ProjFS
+  check, so OneDrive/Dropbox placeholders on a LOCAL letter were treated as
+  local after the first open (read-ahead re-enabled, mapped reads on cloud
+  files). Only the WNet answer is cached now; the per-file attribute probe
+  always runs.
+- **MapFileRange span overflow** — `(offset-in-granule) + cbLen` truncated to
+  DWORD for a near-4 GB length → tiny mapped view while the caller believed
+  it held `cbLen` bytes. Refused now (callers fall back to ReadFile).
+- **"Close All" hung the UI thread forever** — `while (g_cTabs > 1)
+  TabCloseAt(...)` never exited when `TabOpsBlocked()` refused a close (a
+  running load/extraction returns without decrementing). Bounded loop; the
+  surviving tab is now also CLEARED (18.00 promised "Close All").
+- **Wrong CRC after a tab switch** — the CRC cache was never invalidated on
+  `TabRestoreLive` (click on tab A, switch to tab B → B showed A's CRC). Also
+  invalidated after the in-place tail-grow commit.
+- **Split divider double-click reverted itself** — the snap branch returned
+  with the drag capture still held; the next WM_MOUSEMOVE recomputed the ratio
+  from the resting cursor. The drag now ends before the snap.
+- **Presentation mode did not hide the tab strip** (18.00 promise) and its
+  Left/Right arrows panned the image instead of stepping files — the image
+  key branch returned before the presentation handlers. Both fixed;
+  `TabStripHeight` answers 0 while presentation is on.
+- **Presentation mode leaked one translated menu bar per F11 cycle** —
+  `SetMenu(nullptr)` detaches but does not destroy; the detached HMENU is now
+  owned and destroyed on leave.
+- **ZIP "Extract to" path traversal gaps** — a member named `..` or `a/..`
+  escaped to the PARENT of the chosen folder, absolute members (`C:\evil.txt`)
+  escaped entirely, and a legitimate `a..b` was falsely rejected. Rule now:
+  relative name + no `..` segment (segment walk).
+- **`ZipExtractToFolder` inline pump had no re-entrancy guard** — a
+  double-click dispatched by the message pump launched the background extract
+  worker while the inline loop was inside `ZipExtract` → two readers on the
+  shared miniz handle. One `s_bZipInlineExtract` gate shared with
+  `ZipStartExtract`; the pump checks `g_pZip` survived.
+- **All EXE/DLL/ICO rows shared one icon** — the per-extension cache held a
+  per-FILE image-list index. Embedded-icon extensions bypass the extension
+  cache now (the shell caches internally).
+- **Thumbnail imagelist grew without bound** — eviction overwrote only the
+  cache metadata; the evicted image stayed in the imagelist (~36 KB each).
+  The evicted image is REPLACED in place (stable indices); the shared generic
+  icon is protected, and a failed probe can no longer hand a slot index 0.
+- **`ZipUtf8ToWide` turned a too-long VALID UTF-8 name into mojibake**
+  (ERROR_INSUFFICIENT_BUFFER was re-decoded as ANSI). Pre-measure + truncate
+  at a UTF-8 boundary; only real invalid UTF-8 reaches the ANSI fallback.
+- **FIF/ZIP shared progress bar stomped each other** — FIFDONE killed the
+  ZIP extract's marquee (and vice versa), and a job started while a load
+  owned the bar never armed it. Mutual guards + re-arm when the load lands.
+- **`ScaleDialog` skipped a child whose screen→client delta was (0,0)**
+  (the packed-delta return of MapWindowPoints read as failure).
+- **Hex unit band painted past-EOF padding cells** on a partial last row —
+  clamped to the row's real data (the first space in the hex text).
+- **`LangMenuWalk` read an uninitialized stack buffer** for items with no
+  string (bitmap/owner-draw) — zero-init + those item types skipped.
+- **`LVN_KEYDOWN` dead twins had no Alt guard**: the loop pre-translate
+  declines Alt chords, so Alt+F2 reached the unreachable twin and OPENED THE
+  RENAME DIALOG (the twins are gone — see dead code below).
+- **INI trust**: `LvColOrder` must be a permutation of 0..5 (comctl documents
+  UB otherwise) and `LvColW` is clamped — a corrupt INI no longer feeds either
+  straight into the ListView.
+
+### 2) Regressions fixed (17.x/18.x promises that the code broke)
+
+- 18.00 "hide/show columns" — `LvApplyColWidths` re-applied a positive width
+  to every column on the next fill/sort/refresh, resurrecting hidden ones;
+  hidden columns are skipped in both branches now.
+- 18.00 "column order via header drag" — `LvUpdateHeaders` wrote header text
+  and sort arrows by POSITION, so after any reorder the labels stopped
+  matching their columns. The display order is resolved first, per position.
+- 17.24 "cut pending flag cleared on paste" — never cleared (and armed even
+  when the cut had nothing selected): exit could wipe the USER's Explorer
+  copy. Armed only after the cut lands; cleared on a successful move-paste.
+- 18.00 "tab strip hidden in Presentation", "Left/Right = prev/next file" —
+  see above.
+- 18.10 "HexUnitHl radio group" — the menu never showed which unit mode was
+  active (`CheckMenuRadioItem` added).
+- 18.13 "masked scan uses memchr when the first byte is exact" — kept, and
+  the nibble-mask model extends it correctly (half-wild leads take the
+  linear path).
+- 17.19–17.22 i18n — see the catalogue fixes below; seven real keys per
+  language were UNREACHABLE (the loader truncated them at their internal '=')
+  and every key starting with a non-letter (`4More`, ` (some failed)`,
+  `8 bytes / line`…) hashed to a bucket Tr could never probe.
+
+### 3) Dead code removed
+
+- `LVN_KEYDOWN` twins of the message loop's F2/F4–F9/VK_DELETE/Ctrl+C/X/V and
+  Ctrl+± handling (unreachable since 14.01; the Alt+F2 bug they caused).
+- `LvThumbAddBmp` (its only caller now replaces/appends directly).
+- resource.h: `ID_STATUS_ENC`, `ID_STATUS_PCT`, `ID_FIND_CLEARHIST`,
+  `ID_SYN_FIRST`, `ID_SYN_LAST` (all zero references; the status-bar click
+  routes every part to `ID_STATUS_CRC`).
+- The `if (wParam == 0) { /* not used */ }` stub in the split divider.
+- The self-copy `CopyMemory(g_abSearchMask, pMask, …)` in `RunByteSearch`
+  (its only caller passes the very same array) and the dead `else
+  g_cbSearchMask = 0` twin in FindBytesProc's hex branch.
+- `Tr()`'s negative-bucket bail-out (LangBucketOf is total now).
+- `TrCaption`'s `WCHAR szText[256]` that existed only as a `_countof` constant.
+- The dead ternary/re-tests in the nested-ZIP handoff clone (cbFile >= 4 is
+  guaranteed by the enclosing guard).
+- The dead `FreeViewText(harvested)` in DocToggleXmlView's failure branch
+  (nullptr by the branch condition), the redundant `InvalidatePageCrc` after
+  the ZIP adopt (FreeFileBytesAndDocRaw already invalidates), and the
+  `+3` slack bytes of both doc-UTF-8 allocations (no BOM is emitted; exact
+  size now).
+- Catalogues: the duplicated 7-key block per file, two stale keys with no
+  binary probe, and the key `Filter off` whose probe carries a period.
+
+### 4) Simplification / unification
+
+- `LvUserViewCmd`: the view-mode / column-toggle / reset blocks were spelled
+  TWICE (Lister NM_RCLICK menu + header menu). One handler.
+- `PoolAppend`: the Lister scan's pool-append lambda is a file-local helper
+  shared with `ZipSnapBuild` (which paid a manual size+capacity probe per
+  field; now one amortized reserve per append on all four fields).
+- `WfEncodePattern` reused by Find Bytes' ANSI branch (see errors above).
+- Find Bytes pattern encoding now shares the whole-file find's encoder; the
+  last-hit key carries the mask; the FIF status text, the FIF dialog
+  literals, the "(empty)" recent marker, the Freeze-Columns caption and the
+  "Extracted/copied" flashes all go through `Tr()` like the rest.
+- The doc-XML free rules now live in exactly three spellings
+  (`FreeFileBytesAndDocRaw`, `FreeFileBytesForReplace`, alias-aware
+  `ZipTeardownAll`/`TabDocDestroy`), and every `pFileBytes` write/free site
+  in the tree was re-verified against them.
+- Honest comments where the code told a story it did not implement
+  (prewarm "join", struct packing claims 40/24 → measured 48/40, the aux
+  bar's never-used determinate state, `g_bDocText` is session-level).
+- `Tr()` compares with `wcscmp` (ordinal) instead of locale-collation
+  `lstrcmpW` — the keys are identity strings.
+
+### 5) Performance (x86 / x64 / ARM64)
+
+- `PositionAtOffset` and the two hex row-count sites use `HexBplShift()`
+  shift/mask instead of 64-bit divides (17.26's claim finally true
+  everywhere).
+- NEON `ParWidenAscii` widens with `vmovl` (2 instructions) instead of
+  `vzipq_u8` (4) — the same spelling Ws7Decode already used; no
+  `vreinterpret` wrapper (which would not type-check under ACLE).
+- `ImageFlattenAlpha` builds one alpha-mask register instead of two identical.
+- `ListerCopySelectedPaths` walks the SELECTION (ListView_GetNextItem,
+  O(selection)) instead of one LVM_GETITEMSTATE per row of up to 20 000.
+- `LvApplyColWidths` early-outs outside Details view (the 200-row text
+  measure ran on every fill in icon/list modes too).
+- The masked Find-Bytes compare keeps the memchr fast path for exact leads;
+  half-wild leads take the linear loop (unchanged cost for the common case).
+- `IsFileRemote`: the WNet answer stays cached; only the (cheap, local)
+  placeholder attribute probe runs per file.
+- The hex-error string key, the FIF status format and Yes/No/Retry joined the
+  catalogues; the per-extension icon cache still serves association icons.
+
+### Files changed
+`4More.cpp`, `resource.h`, `4More.rc` (version), `4More.h` (banner),
+`4More.manifest` (version — was still 17.0.27.0), the four `4More-XX.ini`
+catalogues, this README, `AUDIT_18.15.md`.
+
+## 18.14 — audit of 17.00–18.13: doc-XML UAF + unified free
+
+- **Bug (UAF / double-free risk):** `DocToggleXmlView` could `delete[] pFileBytes`
+  while it still **aliased** `g_pDocXmlRaw` (when the page was showing raw XML
+  after adopt with `g_bDocText == false`). Freeing pFileBytes destroyed the kept
+  raw buffer; the next toggle or FreeFileBytes path then used/freed garbage.
+  Fix: never free the pointer when it is the kept raw; toggle to XML re-aliases
+  `pFileBytes = g_pDocXmlRaw` without a redundant copy.
+- **Regression risk:** many 17.x paths still did bare `delete[] pFileBytes`
+  (WM_DESTROY, ResetViewer, Zip pop/close, Lister entry, nested ZIP list,
+  clipboard replace, tail grow) without breaking the doc-XML alias. All clear
+  paths now go through `FreeFileBytesAndDocRaw`; reassignment paths through
+  new `FreeFileBytesForReplace`.
+- Version → **18.14**.
+
+## 18.13 — audit of 18.00–18.12 (errors, regressions, dead code)
+
+- **C3861 risk fixed:** forward decls for `EnsurePageCrc` / `InvalidatePageCrc` /
+  `LvDestroyThumbs` (used before definition).
+- **Regression:** Preferences pages were double-`ScaleDialog`'d (page INIT +
+  parent after CreateDialog). Pages no longer scale themselves; the shell still does.
+- **Dead code removed:** `SplitSyncFromActive` (declared, never defined/called);
+  `AuxProgressSet` (never called); `g_cFifFilesTotal` (never written).
+- **Find Bytes:** clear prior `??` mask on every search; drop dead nibble-mask store.
+- **Scan performance:** masked `ScanForPattern` / `WfScanBytes` use `memchr` when
+  the first byte is exact (same vectorized path as unmasked).
+- **CRC:** invalidate on load/ZIP adopt; status-bar click only when a page is
+  loaded and no FIF/ZIP job is running.
+- **Aux progress:** marquee is idempotent; timer only refreshes status text.
+- Version → **18.13**.
+
+## 18.12 — dialogs / status BOM+CRC / real thumbnails
+
+- **Dialogs:** every Preferences page now calls `ScaleDialog` on init (shell
+  already did; pages are consistent if shown alone). Remaining hard-coded
+  AppMsgBox titles/messages wrapped with `Tr()`.
+- **Status bar BOM:** encoding part shows explicit `BOM` or `no BOM` for
+  UTF-8/16/32 views.
+- **Status bar CRC:** click the status bar (or `ID_STATUS_CRC`) computes
+  CRC-32 of the loaded page on demand and shows it in the size part.
+- **Large icons:** real thumbnails via `IShellItemImageFactory` (96×96 own
+  imagelist + path cache). Fallback to large shell icons when the factory
+  cannot produce a thumb. ZIP members stay on generic/folder thumbs (no path).
+- Version → **18.12**.
+
+## 18.11 — hex unit band + ZIP/FIF live progress
+
+- **Hex unit highlight (paint):** with Word/Dword selected, the soft caret
+  band covers the aligned 2 or 4 bytes under the caret in **both** the hex
+  pane and the ASCII pane (paint-time only; selection unchanged).
+- **ZIP extract progress:** marquee on the status-bar progress control +
+  status line while a member decompresses; ESC still cancels; bar hides on
+  ZIPDONE.
+- **Find in Files progress:** file counter (`g_cFifFilesDone`) updated per
+  file; 20 Hz timer refreshes the status line and progress bar; hides on
+  FIFDONE. Cancel remains checked at the start of each file.
+- Version → **18.11**.
+
+## 18.10 — Find / Hex / Image / CSV / responsiveness
+
+- **Find Bytes (hex):** `?` nibble wildcards — e.g. `4D 5A ?? 00` matches any byte in the `??` slot. Masked scan path (`WfScanBytes` + `g_abSearchMask`).
+- **Hex unit highlight:** menu Hex Layout → Unit highlight Off / Word (2) / Dword (4); persisted as `HexUnitHl`.
+- **Image viewer:** middle-button drag pans (same as left-drag); wheel zoom already present.
+- **CSV filter operators:** `text` / `~text` contains, `!text` exclude, `=text` exact, `>N` `>=N` `<N` `<=N` numeric.
+- **CSV export view:** copies the current filtered/sorted view text to the clipboard (`ID_CSV_EXPORT_VIEW`).
+- Highlight-all matches, Find/GoTo/Bytes history were already present; operators and wildcards make them more usable.
+- Version → **18.10**.
+
+## 18.01 — compile fix: LV_VIEW_* name clash with commctrl.h
+
+- **C2059 / C2065:** the 18.00 enum used `LV_VIEW_DETAILS` / `LV_VIEW_LIST` /
+  `LV_VIEW_SMALLICON` / `LV_VIEW_LARGEICON`, which are already macros in
+  `commctrl.h` (`LV_VIEW_DETAILS` = 0x0001, etc.). The enum expanded to
+  illegal syntax (`enum { 0x0001 = 0, ... }`). Renamed to `LVMD_*`.
+- Command IDs stay `ID_LV_VIEW_*` (resource.h); they are distinct tokens and
+  do not collide with the macros.
+- Header right-click now calls `LvHeaderContextMenu` (was defined but unused).
+- Version → **18.01**.
+
+## 18.00 — UI polish: Lister views/columns, rich tabs, Split, Presentation
+
+- **Lister (Explorer-style):**
+  - View modes: Details / List / Small icons / Large icons (`ID_LV_VIEW_*`).
+  - Column selector (show/hide Name/Ext/Size/Date/Time/Attr) via header context
+    menu and the Lister context menu **View** / **Columns** submenus.
+  - Column order (drag headers — already had `LVS_EX_HEADERDRAGDROP`) and
+    widths persist to the INI (`LvView`, `LvColVis`, `LvColOrder`, `LvColW`,
+    `LvColUser`).
+  - Reset columns restores defaults.
+- **Tabs:**
+  - Middle-click close kept.
+  - Right-click context menu: Close, Close Others, Close to the Right, Close All.
+- **Split View:**
+  - Divider is thicker, with a grip (face + dots).
+  - Snap to 25 / 50 / 75 % on release near those marks; double-click → 50 %.
+  - **Synchronize Scroll** option (`ID_VIEW_SPLIT_SYNC`, INI `SplitSync`) —
+    vertical first-visible line is mirrored between panes (horizontal was
+    already synced).
+  - Split ratio persisted (`SplitRatio`).
+- **Presentation mode (F11):**
+  - Tab strip fully hidden.
+  - Plain mouse wheel zooms (no Ctrl required).
+  - Left / Right arrows step to previous / next file in the folder
+    (slideshow behaviour).
+- **Status bar / dialogs:** existing `ScaleDialog` + `Tr()` paths kept;
+  further dialog unification is incremental (all new UI uses them).
+- Version identity → **18.00**.
+
+## 17.28 — double-free fix (doc-XML alias) + unification of the three free sites
 
 ## 17.27 — compile fix (C3861 `AllocViewText`) + ARM64 CRLF-counter fix
 

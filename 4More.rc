@@ -368,8 +368,8 @@
 // the About box shows: name, purpose, version. Synced with APP_VERSION
 // (4More.cpp) and the manifest at each release.
 1 VERSIONINFO
- FILEVERSION 17,0,28,0
- PRODUCTVERSION 17,0,28,0
+ FILEVERSION 18,0,17,0
+ PRODUCTVERSION 18,0,17,0
  FILEFLAGSMASK  0x3fL
  FILEFLAGS      0x0L
  FILEOS         0x40004L
@@ -380,11 +380,11 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription",  "4More - read-only file viewer: pages, encodings, hex."
-            VALUE "FileVersion", "17.28"
+            VALUE "FileVersion", "18.17"
             VALUE "InternalName",     "4More"
             VALUE "OriginalFilename", "4More.exe"
             VALUE "ProductName",      "4More"
-            VALUE "ProductVersion", "17.28"
+            VALUE "ProductVersion", "18.17"
         END
     END
     BLOCK "VarFileInfo"
@@ -550,8 +550,14 @@ BEGIN
             MENUITEM "Group by 2",                      ID_HEX_GRP2
             MENUITEM "Group by 4",                      ID_HEX_GRP4
             MENUITEM "Group by 8",                      ID_HEX_GRP8
+            MENUITEM SEPARATOR
+            MENUITEM "Unit highlight: &Off",             ID_HEX_UNIT_OFF
+            MENUITEM "Unit highlight: &Word (2)",        ID_HEX_UNIT_WORD
+            MENUITEM "Unit highlight: &Dword (4)",       ID_HEX_UNIT_DWORD
         END
         MENUITEM "S&plit View",                         ID_VIEW_SPLIT
+        MENUITEM "Split Synchronize &Scroll",           ID_VIEW_SPLIT_SYNC
+        MENUITEM "Export CSV &View\t",                   ID_CSV_EXPORT_VIEW
         MENUITEM "&Presentation Mode\tF11",            ID_VIEW_PRESENT
         MENUITEM SEPARATOR
         POPUP "S&yntax Highlight"

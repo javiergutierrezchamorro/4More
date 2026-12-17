@@ -419,9 +419,21 @@ static int DetectA85(const unsigned char* p, size_t n)
 
 static int DetectHexPure(const unsigned char* p, size_t n)
 {
+    // 18.16 PERF: bounded 4 MB sample — the same cap DetectQuotedPrintable and
+    // the percent detector already use. DecDetect runs on every Enter/Space
+    // press; a 100 MB pure-hex document paid two extra whole-buffer O(n) walks
+    // per keypress. The confidence semantics for realistic dumps are intact:
+    // a >4 MB hex file that only STARTS failing beyond the sample was already
+    // a marginal case (the whole file must be hex to decode anyway).
+    const size_t cap = (n > 4 * 1024 * 1024) ? 4 * 1024 * 1024 : n;
+    // 18.17 FIX: the odd-count verdict below must only run on a WHOLE scan —
+    // where the cut lands is phase-dependent, so a valid >4 MB spaced dump
+    // ("48 65 6C …", 2 digits + 1 space per byte) failed the parity test for
+    // every third window size and Enter/Space silently stopped decoding it.
+    const bool bTruncated = (cap < n);
     size_t cch = 0;
     bool bDigit = false, bLetter = false;
-    for (size_t k = 0; k < n; k++)
+    for (size_t k = 0; k < cap; k++)
     {
         const unsigned char c = p[k];
         if (kDecHex[c] < 0)
@@ -433,15 +445,25 @@ static int DetectHexPure(const unsigned char* p, size_t n)
         cch++;
     }
     // a bare number ("20241211") or a word made of a-f letters is text, not a dump
-    if (cch < 8 || (cch & 1) != 0 || !bDigit || !bLetter) return DECFMT_NONE;
+    if (cch < 8 || !bDigit || !bLetter) return DECFMT_NONE;
+    if (!bTruncated && (cch & 1) != 0) return DECFMT_NONE;
     return DECFMT_HEX;
 }
 
 static int DetectBase64(const unsigned char* p, size_t n)
 {
+    // 18.16 PERF: bounded 4 MB sample, like the sibling detectors above.
+    const size_t cap = (n > 4 * 1024 * 1024) ? 4 * 1024 * 1024 : n;
+    // 18.17 FIX: the quad-remainder verdicts below only hold on a WHOLE scan —
+    // a cut count has an arbitrary phase, so a valid >4 MB unpadded Base64
+    // document failed the (cch & 3) == 1 test one window in four. Padding
+    // lives at the very end of the stream anyway (a truncated sample never
+    // sees it), so the padding-completes-a-quad check is equally meaningless
+    // on a cut.
+    const bool bTruncated = (cap < n);
     size_t cch = 0, eq = 0;
     bool bUrl = false, bStd = false, bSym = false;
-    for (size_t k = 0; k < n; k++)
+    for (size_t k = 0; k < cap; k++)
     {
         const unsigned char c = p[k];
         if (IsWs(c)) continue;
@@ -456,6 +478,7 @@ static int DetectBase64(const unsigned char* p, size_t n)
     if (cch < 8 || eq > 2) return DECFMT_NONE;
     if (eq == 0 && !bSym) return DECFMT_NONE;  // unpadded and letters only: a word ("Presupuestos"), not Base64
     if (bUrl && bStd) return DECFMT_NONE;      // both alphabets => neither
+    if (bTruncated) return bUrl ? DECFMT_BASE64URL : DECFMT_BASE64;
     if ((cch & 3) == 1) return DECFMT_NONE;    // impossible remainder
     if (eq > 0 && (cch & 3) != 0) return DECFMT_NONE;   // padding must complete a quad
     return bUrl ? DECFMT_BASE64URL : DECFMT_BASE64;

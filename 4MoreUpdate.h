@@ -12,8 +12,9 @@
 
 #include <windows.h>
 
-// 15.11: (WM_APP + 20) is free — 4More.cpp's own block ends at +19
-// (WM_APP_PREFAPPLY). One definition here, visible to both TUs.
+// 15.11: (WM_APP + 20) is free. One definition here, visible to both TUs.
+// (18.17: the comment used to say 4More.cpp's block ends at +19 — it ends at
+// +23, WM_APP_ZIPSNAPGONE; +20 stays reserved for this module.)
 #define WM_APP_UPDATEDONE (WM_APP + 20)
 
 extern bool  g_bAutoUpdate;               // Preferences > Behavior; INI [4More] UpdateCheck

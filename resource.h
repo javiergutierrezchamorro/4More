@@ -1,7 +1,7 @@
 //{{NO_DEPENDENCIES}}
 // Microsoft Visual C++ generated include file.
 // Used by 4More.rc
-// 4More Build 16.05
+// 4More Build 18.17
 //
 #define IDS_APP_TITLE                   103
 
@@ -149,8 +149,8 @@
 #define ID_SYN_RUST                     32926
 #define ID_SYN_SQL                      32927
 #define ID_SYN_SWIFT                    32928
-#define ID_SYN_FIRST                    ID_SYN_NONE
-#define ID_SYN_LAST                     ID_SYN_SWIFT
+// 18.15: ID_SYN_FIRST / ID_SYN_LAST removed — declared, never used (the syntax
+// radio group walks kSynMenuIds in 4More.cpp instead).
 // 6.24
 #define ID_SEARCH_FINDINFILES           32874   // Search > Find in Files...
 #define ID_HEX_BPL8                     32876
@@ -215,7 +215,7 @@
 #define IDC_PREF_HEXGROUP               1133    // hex group combo
 #define IDC_PREF_SYNTAX                 1134    // syntax language combo
 #define IDC_PREF_SCALE                  1135    // 16.00: global window scale combo
-#define ID_PREF_REOPENLAST              1135    // ReopenLastFile
+#define ID_PREF_REOPENLAST              1159    // ReopenLastFile (18.16: was 1135 - IDC_PREF_SCALE owns 1135; 18.17: was 1158 - IDC_JSONTREE owns 1158; one id per define)
 #define ID_PREF_REMEMBERPOS             1136    // RememberPosition
 #define ID_PREF_PREFETCH                1137    // Prefetch
 #define ID_PREF_WATCH                   1138    // WatchChanges
@@ -252,6 +252,38 @@
 #define ID_CSV_NUMFMT                   32974   // 17.00: CSV number format on the caret column
 #define ID_VIEW_JSONTREE                32975   // 17.00: JSON collapsible tree (View > Mode)
 #define ID_VIEW_XMLTREE                 32976   // 17.02: XML collapsible tree (View > Mode > Structured)
+
+// 18.00: Lister view modes + column selector + tab context + split sync
+#define ID_LV_VIEW_DETAILS              32980
+#define ID_LV_VIEW_LIST                 32981
+#define ID_LV_VIEW_SMALLICON            32982
+#define ID_LV_VIEW_LARGEICON            32983
+#define ID_LV_COL_NAME                  32984
+#define ID_LV_COL_EXT                   32985
+#define ID_LV_COL_SIZE                  32986
+#define ID_LV_COL_DATE                  32987
+#define ID_LV_COL_TIME                  32988
+#define ID_LV_COL_ATTR                  32989
+#define ID_LV_COL_RESET                 32990
+#define ID_TAB_CLOSE                    32991
+#define ID_TAB_CLOSE_OTHERS             32992
+#define ID_TAB_CLOSE_RIGHT              32993
+#define ID_TAB_CLOSE_ALL                32994
+#define ID_VIEW_SPLIT_SYNC              32995   // View > Split View > Synchronize Scroll
+// 18.15: ID_STATUS_ENC / ID_STATUS_PCT removed — never referenced; the status-
+// bar click handler routes EVERY part to ID_STATUS_CRC (18.12) so no per-part
+// dispatch exists.
+#define ID_STATUS_CRC                   32998
+// 18.10
+#define ID_HEX_UNIT_OFF                 33000
+#define ID_HEX_UNIT_WORD                33001
+#define ID_HEX_UNIT_DWORD               33002
+#define ID_CSV_EXPORT_VIEW              33003   // export filtered/sorted CSV view
+// 18.15: ID_FIND_CLEARHIST removed — a command that was never wired (a
+// "Clear Find History" feature that never shipped). The [FindHistory]/
+// [BytesHistory]/[GotoHistory] sections are rewritten by HistSaveSection on
+// every exit, so stale entries die on their own.
+
 #define IDD_FIND                        143     // 17.00: own Find dialog (history combobox)
 #define IDC_FIND_COMBO                  1154
 #define IDC_FIND_CASE                   1155
@@ -270,8 +302,8 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NO_MFC                     1
 #define _APS_NEXT_RESOURCE_VALUE        144
-#define _APS_NEXT_COMMAND_VALUE         32976
-#define _APS_NEXT_CONTROL_VALUE         1158
+#define _APS_NEXT_COMMAND_VALUE         33004
+#define _APS_NEXT_CONTROL_VALUE         1160
 #define _APS_NEXT_SYMED_VALUE           110
 #endif
 #endif

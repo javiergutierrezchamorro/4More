@@ -92,6 +92,18 @@ int ZipExtIsOpenable(LPCWSTR psz)
     return ExtInTable(psz, kDocExts) || ExtInTable(psz, kArchiveExts);
 }
 
+// 13.43: ONE spelling of the 4-byte "PK..." signature (empty / spanned /
+// multipart member variants) — ZipLooksLikeZip, the gzip payload probe and
+// ZipOpenMem share it. 18.17: defined BEFORE its first caller — the 18.16
+// definition sat below ZipLooksLikeZip, and a forward declaration next to the
+// definition still leaves the call site C3861 (3 platforms = 3 errors).
+static int MemIsZip(const BYTE* p, size_t cb)
+{
+    return cb >= 4 && p[0] == 0x50 && p[1] == 0x4B &&
+        ((p[2] == 0x03 && p[3] == 0x04) || (p[2] == 0x05 && p[3] == 0x06) ||
+         (p[2] == 0x07 && p[3] == 0x08));
+}
+
 int ZipLooksLikeZip(LPCWSTR pszPath)
 {
     // Extension first (no I/O). ZipExtIsOpenable covers .gz/.tgz/.svgz/.tar
@@ -105,9 +117,10 @@ int ZipLooksLikeZip(LPCWSTR pszPath)
     BOOL ok = ReadFile(h, b, 4, &rd, NULL);
     CloseHandle(h);
     if (!ok || rd < 2) return 0;
-    if (rd >= 4 && b[0] == 0x50 && b[1] == 0x4B &&
-        ((b[2] == 0x03 && b[3] == 0x04) || (b[2] == 0x05 && b[3] == 0x06) ||
-         (b[2] == 0x07 && b[3] == 0x08)))
+    // 18.16 (unify): the PK signature test is MemIsZip's — one spelling, as
+    // 13.43 already did for the two memory-side probes (the gzip payload and
+    // ZipOpenMem). MemIsZip re-checks rd >= 4 itself.
+    if (MemIsZip(b, rd))
         return 1;
     return b[0] == 0x1F && b[1] == 0x8B;
 }
@@ -555,15 +568,6 @@ static ZipArc* ZipOpenGzSingle(BYTE* mem, size_t cb, LPCWSTR pszPath, const char
     z->pEnt = e;
     z->nEnt = 1;
     return z;
-}
-
-// 13.43: ONE spelling of the 4-byte "PK..." signature (empty / spanned /
-// multipart member variants) — the gzip payload probe and ZipOpenMem share it.
-static int MemIsZip(const BYTE* p, size_t cb)
-{
-    return cb >= 4 && p[0] == 0x50 && p[1] == 0x4B &&
-        ((p[2] == 0x03 && p[3] == 0x04) || (p[2] == 0x05 && p[3] == 0x06) ||
-         (p[2] == 0x07 && p[3] == 0x08));
 }
 
 // Inflate a gzip buffer (frees src) and open what is inside: TAR, ZIP or a single member.

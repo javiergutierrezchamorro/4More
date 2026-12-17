@@ -1,5 +1,74 @@
 # 4More
 
+## 17.23 — the Lister finally shows EXE icons (+ audit fixes)
+
+**Root cause of "el lister no muestra los iconos de los EXEs":** the 14.07
+icon path never queries a real file (by design — it keeps shell handlers out
+of the first paint), so every extension resolves through the
+`"x.ext" + SHGFI_USEFILEATTRIBUTES` association probe. That probe cannot
+return an embedded icon: for `.exe` / `.dll` / `.ico` the icon lives INSIDE
+the file's PE resources, not in the extension's association, so the shell
+answered the generic blank icon for every executable in the listing — and
+the background prewarm warmed the same dead probe.
+
+**Fixes (focus: file access, Split View, translations, image viewer,
+structured viewer):**
+
+- **Lister EXE/DLL/ICO icons.** `LvIconIndex` now routes exactly those three
+  extensions through the REAL path (`SHGetFileInfoW` without
+  `SHGFI_USEFILEATTRIBUTES` extracts the `RT_GROUPICON` and answers its
+  system-image-list index). The call stays off the first paint (the
+  `s_bIconWarm` gate), the extension cache holds the answer after the first
+  row, and the background prewarm now carries one representative REAL path
+  per embedded-icon extension so the shell icon cache is warm before the
+  rows repaint (`WM_APP_ICONPREWARM`). ZIP members keep the generic icon —
+  a member has no on-disk file to open, and the call must not resolve a
+  relative member name against the CWD.
+- **Translations: stale bucket crash.** `LangCatalogUnload` now resets the
+  `Tr()` first-character buckets. A live language switch whose new catalogue
+  failed to load (missing file, OOM on the `g_pLangNext` array) left the
+  OLD run's bucket heads pointing at freed memory — every later `Tr()`
+  walked garbage and could crash.
+- **File access: the whole-file find mapped remote files.** `WfScanCtx`
+  gained `bRemote` in 17.16 precisely so `MapFileRange` could refuse
+  network/cloud files — but no code path ever assigned it. The whole-file
+  search (F3 off-page) mapped remote shares anyway (10-100x slower than the
+  ReadFile path). It is assigned now, one `IsFileRemote` probe per scan
+  (per-drive cached).
+- **Dead / duplicated code removed:**
+  - `LvApplyColWidths(bool)`: every caller passed the same
+    `g_lvColUser ? false : true`; the parameter is gone and the body reads
+    `g_lvColUser` itself.
+  - `LvGetDispInfo`'s ZIP branch copied four `ZipRowSnap` fields into
+    locals per visible cell; the const reference is read directly now.
+  - The two identical icon-cache fill blocks (slot + round-robin + store)
+    were unified into one `IconCacheFill` helper.
+- **Performance (same code on x86 / x64 / ARM64, no new SIMD needed):**
+  - `ListerEntry` / `ZipRowSnap` member reorder — 8-byte members first:
+    the Lister scan array drops 48 → 40 bytes/entry (0.16 MB less cache
+    footprint on a full 20 000-entry listing, walked by every sort/paint).
+  - `IconKeyHash`: branchless ASCII fold (subtract+mask) — same hash values.
+  - The icon prewarm expiry window uses `GetTickCount64` (the 32-bit tick
+    wraps at 49.7 days; a session that straddled the wrap kept every icon
+    "warming" for what read as hours).
+- **Second pass over the five focus areas:**
+  - **Structured viewer perf:** `TreeBuild` batched its up-to-100 000
+    `TreeView_InsertItem` calls under `WM_SETREDRAW` (the Lister's ListView
+    fills already batched exactly this way — the tree re-laid the visible
+    control once per insert).
+  - **Image viewer unify:** the byte-identical GetDIBits clone machinery of
+    `ImageOrigSnapshot` (the 17.20 alpha-original cache) and
+    `ImageCloneReflattened` (the theme re-flatten) became ONE helper
+    (`ImageCloneToDib32`).
+  - **Dead twin cursor restores:** three callers re-restored the IBEAM class
+    cursor right after `ImageFree()` — which has done that itself since
+    13.41 (idempotent). The twins are gone.
+  - Audit clean: Split View (pane adopt/focus/divider/drag-capture), the
+    translation walkers (bucket reset landed in the first pass), the file
+    access layer (export/FindBytes/WFSearch all assign their `bRemote` now),
+    and the scan window probes — no further defects found.
+- Version identity → **17.23** (APP_VERSION / .rc / manifest / headers).
+
 ## 17.22 — language combo finally lists the catalogues
 
 **Root cause of "el combo no muestra italiano / español / francés":**

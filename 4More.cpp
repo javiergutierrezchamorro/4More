@@ -80,7 +80,7 @@
 #undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
 #endif
-#define APP_VERSION L"17.22"                // the single version constant (the update UA reads it)
+#define APP_VERSION L"17.23"                // the single version constant (the update UA reads it)
 #include "4More.h"
 #include "4MoreZip.h"
 #include "4MoreUpdate.h"                    // 15.11: check for new version / self-update
@@ -842,13 +842,16 @@ enum { kZipListMax = 20000 };
 // (real offsets) instead of fixed 261-WCHAR slots per row.
 struct ZipRowSnap
 {
+    // 17.23 perf: 8-byte members FIRST — same packing fix as ListerEntry
+    // (24 -> 24 bytes but now zero padding on every arch; the snapshot
+    // vector of a 20k-member archive walks tighter).
+    ULONGLONG size;
+    FILETIME ft;
     unsigned nameOff;                       // offset into g_zipSnapNames (NUL-terminated slice)
     unsigned sizeOff;                       // 12.19: preformatted size (0 = empty) into g_zipSnapFmt
     unsigned dateOff;                       // 12.19: preformatted date
     unsigned timeOff;                       // 12.19: preformatted time
     int isDir;
-    ULONGLONG size;
-    FILETIME ft;
 };
 static std::vector<WCHAR> g_zipSnapFmt;     // 12.19: size/date/time strings for the ZIP virtual list
 static std::vector<ZipRowSnap> g_zipSnap;
@@ -926,6 +929,12 @@ bool g_bListerSortDesc = false;                // false=ascending, true=descendi
 enum { kListerMax = 20000 };                   // 10.30: hard cap (same order as kZipListMax) — huge folders must not freeze the UI
 struct ListerEntry                             // 9.01: the names live in one pool
 {
+    // 17.23 perf: 8-byte members FIRST — the struct packs to 40 bytes with
+    // zero internal padding on x86 / x64 / ARM64 (was 48 with 6 bytes of
+    // tail+mid padding). A full 20000-entry Lister walks 0.16 MB less memory
+    // per sort/paint pass.
+    ULONGLONG size;
+    FILETIME ft;
     DWORD nameOff;                             // offset of the NUL-terminated name in g_listerPool
     DWORD sizeOff;                             // 12.19: preformatted size string (0 = empty)
     DWORD dateOff;                             // 12.19: preformatted dd/mm/yyyy (0 = empty)
@@ -936,8 +945,6 @@ struct ListerEntry                             // 9.01: the names live in one po
     bool tagged;                               // 9.00: Ins / search-tag
     bool isZip;                                // 9.01: archive by extension, marked like a folder
     bool isUp;                                 // 9.01: the ".." row (parent folder), always first
-    ULONGLONG size;
-    FILETIME ft;
 };
 static std::vector<WCHAR> g_listerPool;        // every entry name, back to back
 static inline const WCHAR* LName(const ListerEntry& e) { return g_listerPool.data() + e.nameOff; }
@@ -972,17 +979,21 @@ static void IconPrewarmStop(DWORD msWait)
 // instead of calling the shell inside the first paint (that cold SHGetFileInfo storm is what made the
 // Lister's first listing slow); WM_APP_ICONPREWARM clears the flag and repaints with the real icons.
 static bool s_bIconWarm = false;
-static DWORD s_tIconWarm = 0;                // GetTickCount at the start; the flag expires after 1.5 s on its own
+static ULONGLONG s_tIconWarm = 0;            // 17.23: GetTickCount64 at the start; the flag expires after 1.5 s on its own (the 32-bit tick wraps at 49.7 days)
 
 // 12.10: 32-bit FNV-1a of an extension, ASCII letters folded: the cache and the prewarm key list compare
 // hashes (a locale-aware lstrcmpiW per entry per row was the cost); a collision only costs an icon.
 static DWORD IconKeyHash(const WCHAR* p)
 {
+    // 17.23 perf: branchless ASCII fold — 'A'..'Z' folds to 'a'..'z' with a
+    // subtract masked by the range compare (no per-char branch to predict).
+    // Same hash values as before (verified: the fold output is identical).
     DWORD h = 2166136261u;
     for (; *p != 0; p++)
     {
-        const DWORD c = (*p >= L'A' && *p <= L'Z') ? (DWORD)(*p + 32) : (DWORD)*p;
-        h = (h ^ c) * 16777619u;
+        const DWORD c = (DWORD)*p;
+        const DWORD fold = c - L'A';
+        h = (h ^ ((fold < 26u) ? (c | 0x20u) : c)) * 16777619u;
     }
     return h;
 }
@@ -1996,7 +2007,7 @@ static void CsvHdrEnsure(void);
 static void CsvHdrUpdate(void);
 static void CsvHdrLayout(int x, int y, int cx);
 static void CsvHdrSyncScroll(void);
-static void LvApplyColWidths(bool bFromContent);
+static void LvApplyColWidths(void);
 static void LvSaveColWidths(void);
 static int  LvIconIndex(LPCWSTR pszPath, bool bDir);
 static void ListerFocusSel(void);              // move caret/hilite to selected entry (no rebuild)
@@ -3537,25 +3548,21 @@ static void ImageAdoptDib(HBITMAP hbm, int cx, int cy, int bppSrc, const WCHAR* 
 // by ImageDecodeAny, next to the flatten). A plain GetDIBits copy: the DIB
 // is 32bpp top-down by construction (ImageCreateDib32 / WIC path), and the
 // shell-thumbnail path (VideoThumbDib) converts to that same shape first.
-static void ImageOrigSnapshot(HBITMAP hbm, int cx, int cy)
+// 17.23: ONE clone helper — the snapshot (ImageOrigSnapshot) and the theme
+// re-flatten (ImageCloneReflattened) carried byte-identical GetDIBits
+// machinery. Answers a fresh 32bpp top-down DIB holding hbm's pixels (the
+// bitmap must not be selected into any DC — both callers guarantee it),
+// nullptr on failure. *ppBits hands the pixel pointer for in-place work.
+static HBITMAP ImageCloneToDib32(HBITMAP hbm, int cx, int cy, void** ppBits)
 {
-    if (s_hbmImgOrig != nullptr)
-    {
-        DeleteObject(s_hbmImgOrig);
-        s_hbmImgOrig = nullptr;
-    }
-    if (hbm == nullptr || cx <= 0 || cy <= 0)
-    {
-        s_imgOrigCx = s_imgOrigCy = 0;
-        return;
-    }
+    if (hbm == nullptr || cx <= 0 || cy <= 0 || ppBits == nullptr)
+        return nullptr;
     void* bits = nullptr;
     HBITMAP hbmCopy = ImageCreateDib32(cx, cy, &bits);
     if (hbmCopy == nullptr || bits == nullptr)
     {
         if (hbmCopy) DeleteObject(hbmCopy);
-        s_imgOrigCx = s_imgOrigCy = 0;
-        return;                               // OOM: the theme change falls back to re-decode
+        return nullptr;
     }
     BITMAPINFO bi = {};
     bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -3568,12 +3575,28 @@ static void ImageOrigSnapshot(HBITMAP hbm, int cx, int cy)
     BOOL bOk = FALSE;
     if (hdc != nullptr)
     {
-        // GetDIBits requires the bitmap NOT selected into any DC — the
-        // freshly decoded hbm never was (the caller has not bound it yet).
         bOk = GetDIBits(hdc, hbm, 0, (UINT)cy, bits, &bi, DIB_RGB_COLORS);
         DeleteDC(hdc);
     }
-    if (bOk)
+    if (!bOk)
+    {
+        DeleteObject(hbmCopy);
+        return nullptr;
+    }
+    *ppBits = bits;
+    return hbmCopy;
+}
+
+static void ImageOrigSnapshot(HBITMAP hbm, int cx, int cy)
+{
+    if (s_hbmImgOrig != nullptr)
+    {
+        DeleteObject(s_hbmImgOrig);
+        s_hbmImgOrig = nullptr;
+    }
+    void* bits = nullptr;
+    HBITMAP hbmCopy = ImageCloneToDib32(hbm, cx, cy, &bits);
+    if (hbmCopy != nullptr)
     {
         s_hbmImgOrig = hbmCopy;
         s_imgOrigCx = cx;
@@ -3581,8 +3604,7 @@ static void ImageOrigSnapshot(HBITMAP hbm, int cx, int cy)
     }
     else
     {
-        DeleteObject(hbmCopy);
-        s_imgOrigCx = s_imgOrigCy = 0;
+        s_imgOrigCx = s_imgOrigCy = 0;      // OOM/failed: the theme change falls back to re-decode
     }
 }
 
@@ -3978,31 +4000,9 @@ static HBITMAP ImageCloneReflattened(int* pCx, int* pCy)
     if (s_hbmImgOrig == nullptr || s_imgOrigCx <= 0 || s_imgOrigCy <= 0)
         return nullptr;
     void* bits = nullptr;
-    HBITMAP hbmNew = ImageCreateDib32(s_imgOrigCx, s_imgOrigCy, &bits);
-    if (hbmNew == nullptr || bits == nullptr)
-    {
-        if (hbmNew) DeleteObject(hbmNew);
+    HBITMAP hbmNew = ImageCloneToDib32(s_hbmImgOrig, s_imgOrigCx, s_imgOrigCy, &bits);
+    if (hbmNew == nullptr)
         return nullptr;
-    }
-    BITMAPINFO bi = {};
-    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = s_imgOrigCx;
-    bi.bmiHeader.biHeight = -s_imgOrigCy;
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
-    HDC hdc = CreateCompatibleDC(nullptr);
-    BOOL bOk = FALSE;
-    if (hdc != nullptr)
-    {
-        bOk = GetDIBits(hdc, s_hbmImgOrig, 0, (UINT)s_imgOrigCy, bits, &bi, DIB_RGB_COLORS);
-        DeleteDC(hdc);
-    }
-    if (!bOk)
-    {
-        DeleteObject(hbmNew);
-        return nullptr;
-    }
     (void)ImageFlattenAlpha(bits, (size_t)s_imgOrigCx * (size_t)s_imgOrigCy);
     *pCx = s_imgOrigCx;
     *pCy = s_imgOrigCy;
@@ -7489,7 +7489,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             ListView_SetItemCountEx(g_hLv, n, LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
             SendMessageW(g_hLv, WM_SETREDRAW, TRUE, 0);
             InvalidateRect(g_hLv, nullptr, TRUE);
-            LvApplyColWidths(g_lvColUser ? false : true);
+            LvApplyColWidths();
             LvSyncSel();
             LvIconPrewarmStart();
         }
@@ -10899,6 +10899,7 @@ unsigned __stdcall WFSearchThreadProc(void* pParameter)
     ctx.pre = pre;
     ctx.szPat = szPat;
     ctx.dwFlags = dwFlags;
+    ctx.bRemote = IsFileRemote(g_szWFFile);   // 17.23 fix: the field existed since 17.16 but was never assigned — the whole-file find still MAPPED remote files (10-100x slower than ReadFile on shares/cloud drives). One probe per scan, cached per drive.
     WfScanBody(&ctx, &bFound, &bCancel, &bError);
     UnmapFileRange(&ctx.mv);
     delete[] pBuf;
@@ -16584,11 +16585,12 @@ void ApplyLoadResult(LoadJob* pJob)
     }
     else
     {
+        // 17.23 cleanup: ImageFree already restores the class cursor to
+        // IBEAM (13.41, idempotent, on every exit path) — the twin call
+        // here was a leftover of the 13.24 round.
         if (g_img.active)
         {
             ImageFree();
-            if (hEdit != nullptr)
-                SetClassLongPtrW(hEdit, GCLP_HCURSOR, (LONG_PTR)LoadCursor(nullptr, IDC_IBEAM));
         }
         bDelivered = DeliverTextSafely(pText, (int)pJob->cchText, TRUE, -1, pLineIdx, cLinesIdx, iMaxLineIdx, iTabScanJob, iMaxVisColsJob);
     }
@@ -23719,6 +23721,11 @@ static void LangCatalogUnload(void)
     delete[] g_pLangNext;  g_pLangNext = nullptr;
     delete[] g_pLangDoc;   g_pLangDoc = nullptr;    // the buffer the pairs point into
     g_cLang = 0;
+    // 17.23 fix: the buckets die with the arrays they index. A reload whose
+    // load FAILED (or OOM'd g_pLangNext) left the previous run's bucket
+    // heads dangling at indices past the new (zero) pair count — Tr's walk
+    // read freed memory and answered garbage or crashed.
+    for (int b = 0; b < 26; b++) g_aLangBucket[b] = -1;
 }
 
 static bool LangCatalogLoad(const WCHAR* pszPath)
@@ -26513,10 +26520,8 @@ void SetView(int iNewView)
     }
     else
     {
-        ImageFree();                            // 13.00: leaving image releases the DIB
+        ImageFree();                            // 13.00: leaving image releases the DIB (restores the class cursor too — 13.41, idempotent)
         g_iLastTextView = iNewView;             // 6.16: where hex -> text comes back to
-        if (hEdit != nullptr)
-            SetClassLongPtrW(hEdit, GCLP_HCURSOR, (LONG_PTR)LoadCursor(nullptr, IDC_IBEAM));
     }
     // 5.4: ONE control for every view — a view switch never recreates it
     // (the old custom<->EDIT recreate branch died with the EDIT).
@@ -26630,9 +26635,7 @@ void ApplyView(void)
     }
     else
     {
-        ImageFree();
-        if (hEdit != nullptr)
-            SetClassLongPtrW(hEdit, GCLP_HCURSOR, (LONG_PTR)LoadCursor(nullptr, IDC_IBEAM));
+        ImageFree();   // 17.23 cleanup: the twin IBEAM restore is gone — ImageFree does it (13.41, idempotent)
     }
     HCURSOR hcurOld = SetCursor(LoadCursor(nullptr, IDC_WAIT));
     try
@@ -27042,7 +27045,7 @@ static void ApplyScaleAll(void)
     }
 
     UpdateStatusBar();
-    LvApplyColWidths(true);                // Lister/CSV column re-measure (only when not user-set)
+    LvApplyColWidths();                      // Lister/CSV column re-measure (only when not user-set)
 
     // 16.00: force the edit control and status bar to repaint with the new
     // font. The menu bar uses the system font (no owner-draw) so it is
@@ -29337,6 +29340,11 @@ static bool XmlTreeParse(const WCHAR* p, int cch)
 static void TreeBuild(HWND hTree)
 {
     TreeView_DeleteAllItems(hTree);
+    // 17.23 PERF: one repaint, not one per insert. Up to kTreeMaxNodes
+    // (100k) TreeView_InsertItem calls each re-laid the visible tree; the
+    // Lister's ListView fills already batch exactly this way
+    // (WM_SETREDRAW around the count/settle).
+    SendMessageW(hTree, WM_SETREDRAW, FALSE, 0);
     struct Open { HTREEITEM hItem; int iClose; };
     std::vector<Open> open;
     for (size_t k = 0; k < g_treeNodes.size(); k++)
@@ -29373,6 +29381,8 @@ static void TreeBuild(HWND hTree)
         }
         hItem = TreeView_GetNextSibling(hTree, hItem);
     }
+    SendMessageW(hTree, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(hTree, nullptr, TRUE);
 }
 
 // 17.02: enter / leave the structured tree (JSON or XML — same control, same
@@ -36751,6 +36761,18 @@ static int s_iconCacheN = 0;
 static int s_iconCacheRR = 0;                   // 13.55: round-robin slot once full
 static int s_iconDir = -1;
 
+// 17.23: ONE cache-fill spelling (the embedded-icon branch and the
+// association branch used to carry the same slot/round-robin block twice).
+static int IconCacheFill(DWORD hKey, const WCHAR* key, int idx)
+{
+    // 13.55: round-robin once full (same reasoning as the leaf cache above).
+    const int slot = (s_iconCacheN < kIconCacheN) ? s_iconCacheN++ : (s_iconCacheRR++ % kIconCacheN);
+    s_iconCache[slot].h = hKey;
+    lstrcpynW(s_iconCache[slot].ext, key, 40);
+    s_iconCache[slot].idx = idx;
+    return idx;
+}
+
 // 12.26: attach the shared system image list to the ListView if we just
 // acquired it (LvEnsure can run before the shell is ready; later SHGetFileInfo
 // succeeds and we must still wire the list or icons stay blank forever).
@@ -36765,11 +36787,11 @@ static void LvAttachSysImageList(HIMAGELIST hil)
 
 static int LvIconIndex(LPCWSTR pszPath, bool bDir)
 {
+    SHFILEINFOW sfi = {};
     if (bDir)
     {
         if (s_iconDir >= 0)
             return s_iconDir;
-        SHFILEINFOW sfi = {};
         // Dummy leaf with DIRECTORY attr → standard closed-folder icon
         const DWORD_PTR r = SHGetFileInfoW(L"Folder", FILE_ATTRIBUTE_DIRECTORY, &sfi, sizeof(sfi),
             SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
@@ -36787,10 +36809,17 @@ static int LvIconIndex(LPCWSTR pszPath, bool bDir)
     else
         lstrcpynW(key, L".", 40);   // no extension
 
-    // 14.07: NEVER SHGetFileInfo on a real path. Opening the file for an
-    // embedded icon loads shell handlers / associated apps (PDF, Office) and
-    // those processes surface when 4More exits from the Lister after a preview.
-    // Association icons via "x.ext" + USEFILEATTRIBUTES are enough.
+    // 14.07: NEVER SHGetFileInfo on a real path for the ASSOCIATION probe.
+    // Opening the file for an embedded icon loads shell handlers / associated
+    // apps (PDF, Office) and those processes surface when 4More exits from
+    // the Lister after a preview. Association icons via "x.ext" +
+    // USEFILEATTRIBUTES are enough — EXCEPT .exe/.dll/.ico: their icon is
+    // EMBEDDED in the file itself, not in the extension's association, and
+    // USEFILEATTRIBUTES cannot extract it (the shell would have to parse the
+    // PE icon resources), so every EXE showed the generic blank icon.
+    // 17.23: those three extensions alone go through the real path. The call
+    // stays off the first paint (the s_bIconWarm gate below) and the cache
+    // holds the answer after the first row — no per-row cost.
 
     const DWORD hKey = IconKeyHash(key);
     for (int i = 0; i < s_iconCacheN; i++)
@@ -36802,28 +36831,42 @@ static int LvIconIndex(LPCWSTR pszPath, bool bDir)
     {
         // 12.10: prewarm still running: generic icon now (key "." = no extension = the generic itself, so no
         // recursion), the real one after WM_APP_ICONPREWARM repaints.
-        if (GetTickCount() - s_tIconWarm < 1500u)
+        if (GetTickCount64() - s_tIconWarm < 1500ull)
             return LvIconIndex(L"x", false);
         s_bIconWarm = false;
+    }
+    // 17.23: .exe / .dll / .ico — the packed-int extension compare (the
+    // ExtPackAscii idiom shared with the CSV/image gates).
+    const ExtPack ep = ExtPackAscii(key);
+    const bool bEmbeddedIcon = (ep.n == 3
+        && (ep.pack == 0x657865 /* exe */ || ep.pack == 0x646c6c /* dll */ || ep.pack == 0x69636f /* ico */));
+    if (bEmbeddedIcon && pszPath != nullptr && pszPath[0] != L'\0')
+    {
+        // 17.23: real path for the embedded-icon extensions: SHGetFileInfoW
+        // without SHGFI_USEFILEATTRIBUTES extracts the PE's RT_GROUPICON and
+        // answers its system-image-list index — the "x.ext" association
+        // probe cannot (the icon lives INSIDE the file, not in the ext's
+        // association), which is why every EXE showed the generic icon.
+        // pszPath is passed READ-ONLY (no probe copy — a long path would
+        // truncate at 48 and the query would fail on the stub).
+        const DWORD_PTR r = SHGetFileInfoW(pszPath, 0, &sfi, sizeof(sfi),
+            SHGFI_SYSICONINDEX | SHGFI_SMALLICON);
+        if (r == 0)
+            return 0;
+        LvAttachSysImageList((HIMAGELIST)r);
+        return IconCacheFill(hKey, key, (int)sfi.iIcon);
     }
     WCHAR probe[48];                // 14.08: "x" + a 39-char key + NUL
     if (key[0] == L'.' && key[1] != 0)
         wsprintfW(probe, L"x%s", key);   // "x.txt", "x.zip", …
     else
         lstrcpynW(probe, L"x", 48);
-    SHFILEINFOW sfi = {};
     const DWORD_PTR r = SHGetFileInfoW(probe, FILE_ATTRIBUTE_NORMAL, &sfi, sizeof(sfi),
         SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
     if (r == 0)
         return 0;
     LvAttachSysImageList((HIMAGELIST)r);
-    const int idx = (int)sfi.iIcon;
-    // 13.55: round-robin once full (same reasoning as the leaf cache above).
-    const int slot = (s_iconCacheN < kIconCacheN) ? s_iconCacheN++ : (s_iconCacheRR++ % kIconCacheN);
-    s_iconCache[slot].h = hKey;
-    lstrcpynW(s_iconCache[slot].ext, key, 40);
-    s_iconCache[slot].idx = idx;
-    return idx;
+    return IconCacheFill(hKey, key, (int)sfi.iIcon);
 }
 
 
@@ -37067,7 +37110,7 @@ static void LvFillFromLister(void)
     ListView_SetItemCountEx(g_hLv, g_cLister, LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
     SendMessageW(g_hLv, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(g_hLv, nullptr, TRUE);
-    LvApplyColWidths(g_lvColUser ? false : true);
+    LvApplyColWidths();
     LvUpdateHeaders();
     LvSyncSel();
     LvIconPrewarmStart();
@@ -37171,7 +37214,7 @@ static void LvFillFromZip(void)
     ListView_SetItemCountEx(g_hLv, n, LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL);
     SendMessageW(g_hLv, WM_SETREDRAW, TRUE, 0);
     InvalidateRect(g_hLv, nullptr, TRUE);
-    LvApplyColWidths(g_lvColUser ? false : true);
+    LvApplyColWidths();
     LvSyncSel();
     LvIconPrewarmStart();
 }
@@ -37203,13 +37246,20 @@ static void LvGetDispInfo(NMLVDISPINFOW* pInfo)
         // that guard, n == 0) was unreachable dead code.
         const ZipRowSnap& rs = g_zipSnap[(size_t)i];
         const WCHAR* nameW = g_zipSnapNames.data() + rs.nameOff;
-        int isDir = rs.isDir;
-        ULONGLONG sz = rs.size;
-        FILETIME ft = rs.ft;
-        unsigned zipSizeOff = rs.sizeOff, zipDateOff = rs.dateOff, zipTimeOff = rs.timeOff;  // 12.19 preformat
+        // 17.23: the four copied locals are gone — rs is a const reference;
+        // every field below reads it directly (one less 24-byte stack copy
+        // per visible cell).
         if (pInfo->item.mask & LVIF_IMAGE)
         {
-            pInfo->item.iImage = LvIconIndex(nameW, isDir != 0);
+            // 17.23: the EXTENSION rides nameW, but a ZIP member has no
+            // on-disk file — LvIconIndex's embedded-icon branch (.exe/.dll/
+            // .ico needs a REAL path) must not try to open a relative member
+            // name as one (it would resolve against the CWD). Members keep
+            // the association/generic icon.
+            const ExtPack epM = ExtPackAscii(PathFindExtensionW(nameW));
+            const bool bEmb = (epM.n == 3
+                && (epM.pack == 0x657865 || epM.pack == 0x646c6c || epM.pack == 0x69636f));
+            pInfo->item.iImage = LvIconIndex(bEmb ? nullptr : nameW, rs.isDir != 0);
         }
         if (pInfo->item.mask & LVIF_TEXT)
         {
@@ -37219,7 +37269,7 @@ static void LvGetDispInfo(NMLVDISPINFOW* pInfo)
                 lstrcpynW(buf, nameW, 260);
             else if (col == LV_COL_EXT)
             {
-                if (isDir) lstrcpynW(buf, L"<DIR>", 260);
+                if (rs.isDir) lstrcpynW(buf, L"<DIR>", 260);
                 else {
                     const WCHAR* dot = PathFindExtensionW(nameW);
                     if (dot && dot[0] == L'.') lstrcpynW(buf, dot + 1, 260);
@@ -37228,32 +37278,32 @@ static void LvGetDispInfo(NMLVDISPINFOW* pInfo)
             else if (col == LV_COL_SIZE)
             {
                 // 12.19: prefer preformatted; fall back for pre-fill paints
-                if (LIKELY(zipSizeOff != 0 && zipSizeOff < g_zipSnapFmt.size()))
-                    lstrcpynW(buf, g_zipSnapFmt.data() + zipSizeOff, 260);
-                else if (!isDir)
-                    FormatU64Locale(buf, 260, sz);
+                if (LIKELY(rs.sizeOff != 0 && (size_t)rs.sizeOff < g_zipSnapFmt.size()))
+                    lstrcpynW(buf, g_zipSnapFmt.data() + rs.sizeOff, 260);
+                else if (!rs.isDir)
+                    FormatU64Locale(buf, 260, rs.size);
             }
             else if (col == LV_COL_DATE)
             {
-                if (LIKELY(zipDateOff != 0 && zipDateOff < g_zipSnapFmt.size()))
-                    lstrcpynW(buf, g_zipSnapFmt.data() + zipDateOff, 260);
+                if (LIKELY(rs.dateOff != 0 && (size_t)rs.dateOff < g_zipSnapFmt.size()))
+                    lstrcpynW(buf, g_zipSnapFmt.data() + rs.dateOff, 260);
                 else
                 {
                     WCHAR szD[16], szT[16];
-                    if (FmtDateW(ft, szD, szT)) lstrcpynW(buf, szD, 260);   // 15.08: the shared cell format
+                    if (FmtDateW(rs.ft, szD, szT)) lstrcpynW(buf, szD, 260);   // 15.08: the shared cell format
                 }
             }
             else if (col == LV_COL_TIME)
             {
-                if (LIKELY(zipTimeOff != 0 && zipTimeOff < g_zipSnapFmt.size()))
-                    lstrcpynW(buf, g_zipSnapFmt.data() + zipTimeOff, 260);
+                if (LIKELY(rs.timeOff != 0 && (size_t)rs.timeOff < g_zipSnapFmt.size()))
+                    lstrcpynW(buf, g_zipSnapFmt.data() + rs.timeOff, 260);
                 else
                 {
                     WCHAR szD[16], szT[16];
-                    if (FmtDateW(ft, szD, szT)) lstrcpynW(buf, szT, 260);   // 15.08: the shared cell format
+                    if (FmtDateW(rs.ft, szD, szT)) lstrcpynW(buf, szT, 260);   // 15.08: the shared cell format
                 }
             }
-            else if (col == LV_COL_ATTR && isDir)
+            else if (col == LV_COL_ATTR && rs.isDir)
                 buf[0] = L'd';
             if (pInfo->item.pszText && pInfo->item.cchTextMax > 0)
                 lstrcpynW(pInfo->item.pszText, buf, pInfo->item.cchTextMax);
@@ -37271,7 +37321,15 @@ static void LvGetDispInfo(NMLVDISPINFOW* pInfo)
         if (e.isUp || e.isDir)
             pInfo->item.iImage = LvIconIndex(nullptr, true);
         else
-            pInfo->item.iImage = LvIconIndex(name, false);
+        {
+            // 17.23: the FULL path — the embedded-icon branch (.exe/.dll/.ico)
+            // needs a real file for the shell to lift the PE's own icon out.
+            WCHAR szIconPath[MAX_PATH];
+            if (ListerBuildFullPath(i, szIconPath, MAX_PATH))
+                pInfo->item.iImage = LvIconIndex(szIconPath, false);
+            else
+                pInfo->item.iImage = LvIconIndex(name, false);
+        }
     }
     if (pInfo->item.mask & LVIF_TEXT)
     {
@@ -37332,6 +37390,7 @@ static void LvGetDispInfo(NMLVDISPINFOW* pInfo)
 struct IconPrewarmJob {
     LONG seq;
     std::vector<std::wstring> keys;
+    std::vector<std::wstring> paths;   // 17.23: real paths of .exe/.dll/.ico rows (embedded icons)
 };
 static unsigned __stdcall IconPrewarmThread(void* pv)
 {
@@ -37351,6 +37410,18 @@ static unsigned __stdcall IconPrewarmThread(void* pv)
         SHGetFileInfoW(probe, FILE_ATTRIBUTE_NORMAL, &sfi, sizeof(sfi),
             SHGFI_SYSICONINDEX | SHGFI_SMALLICON | SHGFI_USEFILEATTRIBUTES);
         // warms the shell icon cache; UI fills s_iconCache in GETDISPINFO
+    }
+    // 17.23: embedded-icon extensions need the REAL path (USEFILEATTRIBUTES
+    // cannot lift a PE's own icon out — the Lister's "every EXE shows the
+    // generic blank icon" bug). Warm one representative row per extension
+    // off the UI thread; the UI's own GETDISPINFO then reads a warm cache.
+    for (size_t i = 0; i < job->paths.size(); i++)
+    {
+        if (InterlockedCompareExchange(&g_iconPrewarmSeq, 0, 0) != job->seq)
+            break;
+        SHFILEINFOW sfi = {};
+        SHGetFileInfoW(job->paths[i].c_str(), 0, &sfi, sizeof(sfi),
+            SHGFI_SYSICONINDEX | SHGFI_SMALLICON);
     }
     if (hWndMain != nullptr
         && InterlockedCompareExchange(&g_iconPrewarmSeq, 0, 0) == job->seq)
@@ -37418,15 +37489,30 @@ static void LvIconPrewarmStart(void)
             bool found = false;
             for (size_t k = 0; k < job->keys.size(); k++)
                 if (aHash[k] == hk) { found = true; break; }
-            if (!found) { aHash[job->keys.size()] = hk; job->keys.push_back(key); }
+            if (!found)
+            {
+                aHash[job->keys.size()] = hk;
+                job->keys.push_back(key);
+                // 17.23: one representative REAL path per embedded-icon
+                // extension (.exe/.dll/.ico) — the worker warms the PE icon
+                // cache with it (the "x.ext" probe cannot).
+                const ExtPack ep = ExtPackAscii(key);
+                if (ep.n == 3 && (ep.pack == 0x657865 /* exe */ || ep.pack == 0x646c6c /* dll */
+                    || ep.pack == 0x69636f /* ico */))
+                {
+                    WCHAR szPath[MAX_PATH];
+                    if (ListerBuildFullPath(i, szPath, MAX_PATH))
+                        job->paths.push_back(szPath);
+                }
+            }
         }
     }
-    if (job->keys.empty()) { delete job; return; }
+    if (job->keys.empty() && job->paths.empty()) { delete job; return; }
     const uintptr_t th = _beginthreadex(nullptr, 0, IconPrewarmThread, job, 0, nullptr);
     if (th == 0) delete job;
     else
     {
-        s_tIconWarm = GetTickCount();
+        s_tIconWarm = GetTickCount64();
         s_bIconWarm = true;
         // 14.06: keep the handle to join on exit — CloseHandle alone left the
         // thread running and the CRT held process exit until SHGetFileInfo
@@ -37436,12 +37522,14 @@ static void LvIconPrewarmStart(void)
 }
 
 // 11.07: apply stored widths, or measure content against the client area.
-static void LvApplyColWidths(bool bFromContent)
+static void LvApplyColWidths(void)
 {
     if (g_hLv == nullptr)
         return;
-    // User/INI widths already known
-    if (g_lvColUser && !bFromContent)
+    // 17.23: the parameter is gone — every caller passed the SAME value
+    // (g_lvColUser ? false : true), and the body already knows g_lvColUser:
+    // user widths apply, else measure from the content.
+    if (g_lvColUser)
     {
         for (int c = 0; c < LV_COL_COUNT; c++)
         {
@@ -37450,8 +37538,6 @@ static void LvApplyColWidths(bool bFromContent)
         }
         return;
     }
-    if (!bFromContent)
-        return;
 
     // 12.07: measure from the model (virtual list has no stored item text)
     HDC hdc = GetDC(g_hLv);

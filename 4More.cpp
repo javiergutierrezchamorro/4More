@@ -80,7 +80,7 @@
 #undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
 #endif
-#define APP_VERSION L"17.27"                // the single version constant (the update UA reads it)
+#define APP_VERSION L"17.28"                // the single version constant (the update UA reads it)
 #include "4More.h"
 #include "4MoreZip.h"
 #include "4MoreUpdate.h"                    // 15.11: check for new version / self-update
@@ -5647,6 +5647,7 @@ static bool ExtIsOneOf(const WCHAR* ext, const WCHAR* const* list)
 
 static void DocToggleXmlView(void);
 static void DocFreeRaw(void);
+static void FreeFileBytesAndDocRaw(void);  // 17.28: safe free of pFileBytes + doc-XML alias
 bool OffsetOfLine(DWORD iLine, ULONGLONG& rqw);  // 5.9.2: file offset of a line's first byte
 void RebindBookmarksToView(void);                // 5.9.2: recompute bookmark lines for the view on screen
 void StatusFlash(LPCWSTR pszText);              // one-shot status bar note (next update restores)
@@ -34294,6 +34295,33 @@ static void DocFreeRaw(void)
     g_cbDocXmlRaw = 0;
 }
 
+// 17.28 FIX + unify: the three 17.24 sites (ZipApplyExtractResult,
+// ZipReturnFromEntry, ListerReturnFromFile) all spelled the same
+// "clear doc-XML toggle then free pFileBytes" sequence, but with the
+// order inverted — DocFreeRaw() ran first and freed the aliased block,
+// then the `if (g_pDocXmlRaw == pFileBytes)` was always false, then
+// delete[] pFileBytes double-freed. One helper, correct order: break
+// the alias first (or free the non-aliased raw), then free pFileBytes.
+static void FreeFileBytesAndDocRaw(void)
+{
+    if (g_pDocXmlRaw == pFileBytes)
+    {
+        g_pDocXmlRaw = nullptr;
+        g_cbDocXmlRaw = 0;
+    }
+    else
+    {
+        DocFreeRaw();
+    }
+    g_bDocMode = false;
+    if (pFileBytes != nullptr)
+    {
+        delete[] pFileBytes;
+        pFileBytes = nullptr;
+        cbFile = 0;
+    }
+}
+
 static void DocToggleXmlView(void)
 {
     if (!g_bDocMode || g_pDocXmlRaw == nullptr || g_cbDocXmlRaw == 0)
@@ -34860,14 +34888,11 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
     g_iZipSel = (int)pJob->iEntry;
 
     pJob->pBytes = nullptr;   // ownership transferred
-    // 17.24 FIX (double free): with a previous member adopted as DOCUMENT,
-    // g_pDocXmlRaw ALIASES pFileBytes (the same new[] block — 34826 does not
-    // copy). Freeing pFileBytes here and then DocFreeRaw() released that one
-    // block twice. Drop the alias FIRST, then free.
-    DocFreeRaw();
-    g_bDocMode = false;
-    if (g_pDocXmlRaw == pFileBytes) { g_pDocXmlRaw = nullptr; g_cbDocXmlRaw = 0; }
-    delete[] pFileBytes;
+    // 17.28 FIX: FreeFileBytesAndDocRaw breaks any g_pDocXmlRaw alias first,
+    // then frees pFileBytes (the 17.24 spelling called DocFreeRaw first and
+    // double-freed when the member was the document XML). Ownership of the
+    // new extract bytes is adopted immediately after.
+    FreeFileBytesAndDocRaw();
     pFileBytes = pJob->pBytes;
     cbFile = pJob->cb;
     if (pFileBytes != nullptr && cbFile > 0 && pJob->szDisplay[0] != 0)
@@ -35178,21 +35203,10 @@ static void ZipReturnFromEntry(void)
     g_bZipReturn = false;
     ClearBookmarks();          // 13.24 FIX: the member view's bookmarks/filter stayed
     FilterClear(false);        // live when returning to the list (Enter clears both; Esc didn't)
-    // 17.24 FIX: the doc-XML toggle state stayed live when returning to the
-    // list (only ZipTeardownAll cleared it) — UpdateViewMenu kept offering
-    // ID_VIEW_DOCXML over the archive list, and firing it corrupted the
-    // list state. The toggle's own raw buffer also must die BEFORE pFileBytes
-    // (they can alias — the member IS the raw XML).
-    DocFreeRaw();
-    g_bDocMode = false;
-    if (g_pDocXmlRaw == pFileBytes) { g_pDocXmlRaw = nullptr; g_cbDocXmlRaw = 0; }
+    // 17.28: one helper clears the doc-XML toggle (and any alias) then frees
+    // pFileBytes — correct order, no double free.
+    FreeFileBytesAndDocRaw();
     g_bZipMode = true;
-    if (pFileBytes != nullptr)
-    {
-        delete[] pFileBytes;
-        pFileBytes = nullptr;
-        cbFile = 0;
-    }
     DocCurrentFileReset();
     ZipRefreshView();
     StatusFlash(Tr(L"Back to ZIP listing."));
@@ -36414,12 +36428,8 @@ static void ListerReturnFromFile(void)
         g_bListerReturn = false;
         if (g_bCsvAuto) { g_bCsvMode = false; g_bCsvAuto = false; }
         g_csvValid = false;
-        // 17.24 FIX: same as ZipReturnFromEntry — drop the doc-XML toggle
-        // state (and its aliased raw buffer) BEFORE freeing pFileBytes.
-        DocFreeRaw();
-        g_bDocMode = false;
-        if (g_pDocXmlRaw == pFileBytes) { g_pDocXmlRaw = nullptr; g_cbDocXmlRaw = 0; }
-        if (pFileBytes != nullptr) { delete[] pFileBytes; pFileBytes = nullptr; cbFile = 0; }
+        // 17.28: one helper — break alias first, then free (17.24 order was inverted).
+        FreeFileBytesAndDocRaw();
         DocCurrentFileReset();
         const int i = ListerFindName(szKeep);
         if (i >= 0) g_iListerSel = i;

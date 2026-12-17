@@ -1,5 +1,24 @@
 # 4More
 
+## 17.28 — double-free fix (doc-XML alias) + unification of the three free sites
+
+- **REAL BUG (regression from the 17.24 double-free fix):** the three sites
+  that free `pFileBytes` after a document-mode member (`ZipApplyExtractResult`,
+  `ZipReturnFromEntry`, `ListerReturnFromFile`) called `DocFreeRaw()` *first*.
+  When `g_pDocXmlRaw` aliased `pFileBytes` (the common case for
+  `document.xml` / `content.xml` members), `DocFreeRaw` freed the block;
+  the subsequent `if (g_pDocXmlRaw == pFileBytes)` was then always false
+  (the pointer had already been nulled), and `delete[] pFileBytes`
+  double-freed. Returning from a document member or adopting the next
+  extract after a document view could crash or corrupt the heap.
+- **Fix + unify:** one helper `FreeFileBytesAndDocRaw` — break the alias
+  first (or free the non-aliased raw), clear `g_bDocMode`, then free
+  `pFileBytes`. The three call sites now share that single spelling.
+  Correct order matches the intent documented in the 17.24 comments.
+- Version identity → **17.28** (APP_VERSION / .rc FILEVERSION / header).
+
+## 17.27 — compile fix (C3861 `AllocViewText`) + ARM64 CRLF-counter fix
+
 ## 17.27 — compile fix (C3861 `AllocViewText`) + ARM64 CRLF-counter fix
 
 - **C3861 `AllocViewText` (4More.cpp 2683 / 2728, every configuration):** the

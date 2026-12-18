@@ -63,6 +63,24 @@ int DecDetect(const unsigned char* p, size_t n, int* pScore = nullptr);
 //          -1 = nothing to do: the caller keeps the key's old behaviour.
 int DecStep(const unsigned char* pCur, size_t nCur, const unsigned char** pp, size_t* pn);
 
+// 18.24: the DECODE MENUS (Edit > Decode). One forced step of ONE format
+// (fmt = a DECFMT_* value) over whatever the chain is showing — the same
+// fingerprint capture, layer storage and wrap rules as DecStep, minus the
+// detection: the pick IS the verdict. A pick re-arms a wrapped chain (the
+// "cycle ended" contract is about the key, not the menu).
+// Returns:  1 = the layer decoded and is showing (*pp/*pn into module storage),
+//          -1 = the decoder refused the page (the host keeps its document; the
+//               chain state is untouched unless the capture happened).
+int DecApplyFormat(int fmt, const unsigned char* pCur, size_t nCur,
+                   const unsigned char** pp, size_t* pn);
+
+// 18.24: Edit > Decode > Back to Original. True when a layer was showing and
+// the ORIGINAL bytes are now what the host should install (*pp/*pn into module
+// storage); false when there is nothing to rewind (no chain, already at the
+// original, or p/n is not the chain's shown layer). The chain stays armed.
+bool DecRewind(const unsigned char* pCur, size_t nCur,
+               const unsigned char** pp, size_t* pn);
+
 // "Base64 \x2192 Uuencode" for the layers on screen, nullptr when at the original or when
 // p/n is not the document the chain belongs to (another tab on screen).
 // The buffer is static (single UI thread) — copy if kept.
@@ -87,6 +105,12 @@ bool EncEncodeChar(unsigned cp, unsigned short wch, unsigned char* pb);
 // Build the popup ONCE and append it to the View menu. pfnApply runs on every pick
 // with the code page (a Windows page, ENC_MAC_ROMAN, or 37/500/1047).
 bool EncInstallViewMenu(HMENU hViewMenu, ENC_APPLY_FN pfnApply);
+
+// 18.20: drop the cached Code Pages menu — its owning menu bar is about to be
+// destroyed (language reload / presentation-mode leave). The popup hangs INSIDE
+// the bar's tree; after DestroyMenu the saved HMENU is dead (or recycled by
+// user32 to a foreign menu), and the next EncInstallViewMenu rebuilds it.
+void EncMenuForget(void);
 
 // WM_COMMAND pre-filter: true when the ID belongs to this menu (and the apply callback
 // ran). Call it BEFORE the wmId switch — statements only around it, never a declaration

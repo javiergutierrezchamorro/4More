@@ -1,7 +1,7 @@
 //{{NO_DEPENDENCIES}}
 // Microsoft Visual C++ generated include file.
 // Used by 4More.rc
-// 4More Build 18.18
+// 4More Build 18.24
 //
 #define IDS_APP_TITLE                   103
 
@@ -78,8 +78,8 @@
 #define IDC_ABOUT_COMPILER              1103
 #define IDC_GOTO_LINE                   1104
 #define IDC_GOTO_OFFS                   1105
-#define IDC_GOTO_EDIT                   1106
-#define IDC_BYTES_EDIT                  1107
+#define IDC_GOTO_COMBO                  1106   // 18.21: the Go To pattern history combo (was IDC_GOTO_EDIT, a plain edit — [GotoHistory] existed since 14.02 but was never shown)
+#define IDC_BYTES_COMBO                 1107   // 18.21: the Find Bytes pattern history combo (was IDC_BYTES_EDIT)
 #define IDC_BYTES_HEX                   1108
 // 5.9.13: the Wrap Width dialog's own edit (the dialog used IDD_GOTO's
 // controls, showing a wrong caption and stray radio buttons, since V4)
@@ -281,14 +281,64 @@
 #define ID_CSV_EXPORT_VIEW              33003   // export filtered/sorted CSV view
 // 18.15: ID_FIND_CLEARHIST removed — a command that was never wired (a
 // "Clear Find History" feature that never shipped). The [FindHistory]/
-// [BytesHistory]/[GotoHistory] sections are rewritten by HistSaveSection on
-// every exit, so stale entries die on their own.
+// [BytesHistory]/[GotoHistory]/[FifHistory] sections are rewritten by
+// HistSaveSection on every exit, so stale entries die on their own.
 
 #define IDD_FIND                        143     // 17.00: own Find dialog (history combobox)
 #define IDC_FIND_COMBO                  1154
 #define IDC_FIND_CASE                   1155
 #define IDC_FIND_WORD                   1156
 #define IDC_FIND_REGEX                  1157
+
+// 18.24: Edit > Decode — the Enter/Space content-decode chain gains menus.
+// AUTO is the menu spelling of the Enter step (DecStep), RESET shows the
+// original document again (DecRewind), the ten formats force one decode of
+// whatever the chain is showing (DecApplyFormat). The command IDs map to the
+// DECFMT_* enum through kDecCmdFmt in 4More.cpp — one table, the menu order.
+#define ID_DECODE_AUTO                  33004
+#define ID_DECODE_RESET                 33005
+#define ID_DECODE_BASE64                33006
+#define ID_DECODE_B64URL                33007
+#define ID_DECODE_QP                    33008
+#define ID_DECODE_HEX                   33009
+#define ID_DECODE_PERCENT               33010
+#define ID_DECODE_UU                    33011
+#define ID_DECODE_XX                    33012
+#define ID_DECODE_YENC                  33013
+#define ID_DECODE_A85                   33014
+#define ID_DECODE_PEM                   33015
+
+// 18.24: the Lister / archive context commands moved here from 4More.cpp —
+// Edit > File Operations puts the file commands ON THE BAR (.rc), so the RC
+// compiler needs the names (the .rc only sees resource.h). Hand-assigned
+// 50xxx stream, outside _APS_NEXT_COMMAND_VALUE (32xxx); the values are the
+// ones the context dispatch has always used — one ID per command everywhere.
+#define ID_LV_OPEN                      50100
+#define ID_LV_VIEW                      50101
+#define ID_LV_MASK                      50102
+#define ID_LV_TAG                       50103
+#define ID_LV_TAGMATCH                  50104
+#define ID_LV_CLEARTAGS                 50105
+#define ID_LV_SORTNAME                  50106
+#define ID_LV_SORTSIZE                  50107
+#define ID_LV_SORTDATE                  50108
+#define ID_LV_REFRESH                   50109
+#define ID_LV_RENAME                    50110
+#define ID_LV_OPENWITH                  50111
+#define ID_LV_COPYTO                    50112
+#define ID_LV_MOVETO                    50113
+#define ID_LV_NEWFOLDER                 50114
+#define ID_LV_DELETE                    50115
+#define ID_LV_EXTRACTTO                 50116
+#define ID_LV_CUT                       50117
+#define ID_LV_COPY                      50118
+#define ID_LV_PASTE                     50119
+
+// 18.21: the prompt's own template + its edit (was IDD_GOTO + IDC_GOTO_EDIT
+// with the radios hidden at open time), and the Find in Files history combo
+// (IDC_FIF_PATTERN — the same ID it always had, a CBS_DROPDOWN now).
+#define IDD_PROMPT                      144
+#define IDC_PROMPT_EDIT                 1160
 
 #define IDD_BOOKMARKS                   142     // Bookmarks manager dialog
 #define IDC_BM_LIST                     1149
@@ -302,7 +352,7 @@
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NO_MFC                     1
 #define _APS_NEXT_RESOURCE_VALUE        144
-#define _APS_NEXT_COMMAND_VALUE         33004
+#define _APS_NEXT_COMMAND_VALUE         33016
 #define _APS_NEXT_CONTROL_VALUE         1160
 #define _APS_NEXT_SYMED_VALUE           110
 #endif

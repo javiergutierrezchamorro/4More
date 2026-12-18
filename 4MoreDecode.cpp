@@ -4,6 +4,13 @@
 // decode (detection + decoders + the chain state machine), the View > Encoding submenu,
 // and the four table-backed pages Windows cannot convert.
 //
+// 18.24: the chain grows its MENUS (Edit > Decode). DecApplyFormat forces one
+// format's decoder over whatever the chain is showing (the pick IS the verdict —
+// no detection pass, same capture/layer/wrap rules), DecRewind hands the
+// original bytes back. Both share the fingerprint, the layer storage and the
+// 6-layer cap with DecStep, so the Enter key and the menu can interleave
+// freely on one document.
+//
 // Revision notes over the first 15.00 cut (the review pass):
 //   FIXED   the chain identified its document by pointer compare; the Windows heap can
 //           hand back the SAME address for a new file (same-size block reuse), which
@@ -913,6 +920,109 @@ int DecStep(const unsigned char* pCur, size_t nCur, const unsigned char** pp, si
     return 0;
 }
 
+// 18.24: the DECODE MENUS (Edit > Decode). One forced step of ONE format over
+// whatever the chain is showing. The capture/re-sync/block rules are the SAME
+// code paths DecStep runs (one fingerprint, one chain, one set of rules — the
+// menu pick and the Enter key can interleave freely), minus the detection:
+// the pick IS the verdict. Differences spelled out:
+//   - a pick RE-ARMS a wrapped chain (s_wrapped=false): the "cycle ended"
+//     contract is about the key's old meaning, and a menu pick is an explicit
+//     request the key contract must not veto;
+//   - a refused pick over a FRESH capture wraps the chain at once (the same
+//     bFresh rule DecStep has — the key keeps its old meaning, no pointless
+//     rebuild on the first press);
+//   - the 6-layer cap is the same constant DecStep enforces.
+int DecApplyFormat(int fmt, const unsigned char* pCur, size_t nCur,
+                   const unsigned char** pp, size_t* pn)
+{
+    if (pp) *pp = nullptr;
+    if (pn) *pn = 0;
+    if (pCur == nullptr || nCur == 0) return -1;
+    if (fmt < DECFMT_BASE64 || fmt > DECFMT_PEM) return -1;   // never trust a raw command ID
+
+    const unsigned long long fp = DecFp(pCur, nCur);
+    bool bFresh = false;
+    if (!s_decHas || (fp != s_fpShown && fp != s_fpOrig))
+    {
+        DecResetDoc();
+        s_decHas = true;
+        s_fpOrig = fp;
+        s_fpShown = fp;
+        s_original.assign(pCur, pCur + nCur);
+        bFresh = true;
+    }
+    if (s_wrapped)
+    {
+        s_wrapped = false;                       // a menu pick re-arms the chain
+    }
+    if (s_shown >= 0 && fp == s_fpOrig)
+    {
+        s_shown = -1;                            // the host re-adopted the original (DecStep's own re-sync)
+        s_fpShown = s_fpOrig;
+    }
+    if (s_fmts.size() >= 6)
+    {
+        return -1;                               // the chain cap
+    }
+
+    const std::vector<unsigned char>* pBase =
+        (s_shown >= 0) ? &s_layers[(size_t)s_shown] : &s_original;
+    // The two LENIENT decoders (Quoted-Printable, percent) accept text with
+    // no real escapes at all — a forced pick over such text would "decode"
+    // it into a near-identical layer (one trailing '=' dropped, nothing
+    // else). The strict decoders enforce their alphabet by construction and
+    // cannot produce that degenerate layer, so only these two borrow their
+    // own detector's floor: no real escapes, no layer. (DecStep never needs
+    // the guard: its detection pass already demands the same floor.)
+    if (fmt == DECFMT_QUOTEDPRINT
+        && DetectQuotedPrintable(pBase->data(), pBase->size()) == 0)
+    {
+        return -1;
+    }
+    if (fmt == DECFMT_PERCENT
+        && DetectPercent(pBase->data(), pBase->size()) == 0)
+    {
+        return -1;
+    }
+    std::vector<unsigned char> out;
+    if (!DecDecode(fmt, pBase->data(), pBase->size(), out) || out.empty()
+        || (out.size() == pBase->size() && memcmp(out.data(), pBase->data(), out.size()) == 0))
+    {
+        if (bFresh && s_shown < 0 && s_fmts.empty())
+        {
+            s_wrapped = true;                    // fresh capture that cannot decode: the key keeps its old meaning
+        }
+        return -1;
+    }
+    s_fpShown = DecFp(out.data(), out.size());
+    s_layers.push_back(std::vector<unsigned char>());
+    s_layers.back().swap(out);
+    s_fmts.push_back(fmt);
+    s_shown = (int)s_layers.size() - 1;
+    if (pp) *pp = s_layers[(size_t)s_shown].data();
+    if (pn) *pn = s_layers[(size_t)s_shown].size();
+    return 1;
+}
+
+// 18.24: Back to Original. True when the ORIGINAL bytes are handed out (the
+// host installs its own copy); false when nothing to rewind. The chain stays
+// armed (s_wrapped stays false) — Enter peels the same layer again, and
+// "Back to Original" stays honest about being a view action, not a reset.
+bool DecRewind(const unsigned char* pCur, size_t nCur,
+               const unsigned char** pp, size_t* pn)
+{
+    if (pp) *pp = nullptr;
+    if (pn) *pn = 0;
+    if (!s_decHas || pCur == nullptr || nCur == 0) return false;
+    if (s_shown < 0 || s_fmts.empty()) return false;          // already at the original
+    if (DecFp(pCur, nCur) != s_fpShown) return false;         // not the chain's shown layer
+    s_shown = -1;
+    s_fpShown = s_fpOrig;
+    if (pp) *pp = s_original.data();
+    if (pn) *pn = s_original.size();
+    return true;
+}
+
 const wchar_t* DecChainText(const unsigned char* p, size_t n)
 {
     static wchar_t buf[160];
@@ -1074,10 +1184,32 @@ const wchar_t* EncShortName(unsigned cp)
     return sz;
 }
 
+// 18.20: the cached Code Pages popup's identity. The popup hangs INSIDE the
+// window's menu bar tree; a bar reload (language switch, presentation-mode
+// leave) destroys the whole tree, and user32 recycles freed HMENU values — a
+// stale handle can later name a COMPLETELY FOREIGN menu. "Built once" must
+// mean "once per live bar": the first entry is always "System (ANSI)"
+// (ENC_CMD_FIRST); a dead handle fails IsMenu, a recycled one answers with a
+// foreign first ID. Both cases rebuild instead of writing through the dead
+// handle — the field-report class that emptied random menus ("Edit está
+// vacío", items vanishing after every load).
+static bool EncMenuIsLive(void)
+{
+    return (s_hEncMenu != nullptr && IsMenu(s_hEncMenu)
+        && GetMenuItemCount(s_hEncMenu) > 0
+        && GetMenuItemID(s_hEncMenu, 0) == ENC_CMD_FIRST);
+}
+
+void EncMenuForget(void)
+{
+    s_hEncMenu = nullptr;             // the owning bar is being destroyed — the next install rebuilds
+}
+
 bool EncInstallViewMenu(HMENU hViewMenu, ENC_APPLY_FN pfnApply)
 {
     if (hViewMenu == nullptr || pfnApply == nullptr) return false;
-    if (s_hEncMenu != nullptr) return true;                 // built once, keeps its ticks
+    if (EncMenuIsLive()) return true;                  // built once per live bar, keeps its ticks
+    s_hEncMenu = nullptr;                             // 18.20: stale (dead or recycled) — rebuild
 
     HMENU h = CreatePopupMenu();
     if (h == nullptr) return false;
@@ -1142,6 +1274,14 @@ bool EncInstallViewMenu(HMENU hViewMenu, ENC_APPLY_FN pfnApply)
     }
     s_hEncMenu = h;
     s_pfnApply = pfnApply;
+    // 18.25 FIX: the rebuilt popup ships with NO ticks, and the tick cache
+    // still held the selection from the previous bar — the next
+    // EncUpdateMenuChecks with the same page early-returned ("a repeat costs
+    // nothing") and the rebuilt Code Pages submenu stayed unticked until a
+    // DIFFERENT page was picked (the language-switch / presentation-leave /
+    // bar-reload flow). Reset the cache on every rebuild: the first update
+    // after an install always paints.
+    s_uLastSel = 0xFFFFFFFEu;
     return true;
 }
 
@@ -1169,7 +1309,7 @@ bool EncHandleCommand(UINT wmId)
 
 void EncUpdateMenuChecks(UINT uSelCp)
 {
-    if (s_hEncMenu == nullptr || uSelCp == s_uLastSel) return;   // a repeat costs nothing
+    if (!EncMenuIsLive() || uSelCp == s_uLastSel) return;   // 18.20: a dead menu is never written; a repeat costs nothing
     s_uLastSel = uSelCp;
     for (UINT i = 0; i < kFixedCount; i++)
     {

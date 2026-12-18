@@ -1,5 +1,336 @@
 # 4More
 
+## 18.25 — the stability pass: two real fixes, one honest gate, one perf cut
+
+Field order: make this the stable release — errors, regressions, dead code,
+unused code, simplification, x86/x64/ARM64 performance, ZIP of the modified
+files. Full detail in AUDIT_18.25.md:
+
+### Two real fixes
+- **Code Pages ticks died on every bar rebuild** (language switch,
+  presentation leave, bar reload): the 18.20 tick cache survived the rebuild
+  and the next update early-returned, so the rebuilt submenu shipped unticked
+  until a different page was picked. The cache resets on install — the first
+  update after a rebuild always paints.
+- **Edit > Decode stayed LIT while a worker owned the buffer** (load / byte
+  scan / whole-file find / export) and a pick died silently in the handler's
+  guard. The four busy states join the `bDecode` gate: gray while busy, the
+  menu says what the handler enforces on every state it enforces. (Back to
+  Original keeps its own gate — the way back never grays away.)
+
+### The dead-code sweep, and what it proved
+- No dead statics (16 sweep hits were function-pointer references, verified
+  one by one), no write-only globals (`s_dpi` is a local static), no
+  write-only locals (a new linear scanner over every function body), no
+  no-op-called functions (the candidates were one-line return helpers), no
+  unused resource IDs, no unused includes, no debug leftovers.
+- No duplication worth a risk-bearing merge: the SSE2/NEON counters are
+  already one templated body each, the decode paths share one rebuild tail,
+  and MemIsZip is still the one PK signature.
+
+### Performance
+- `ListerCollectSelection` stops at its cap: the `nMax == 1` probe runs on
+  every Lister click/drag/menu refresh, and a 10k-row selection walked all
+  ten thousand rows per tick to learn ">= 1". Behavior-preserving by
+  construction (the return value is capped by nMax; the fallback fires only
+  at n == 0). Verified intact: the O(1) decode fingerprint sampling, the
+  block-quantized paint buffer, the SIMD accumulator budgets.
+
+### i18n + version identity
+- Every `Tr()` key is in all four catalogues now (617 keys ×4, identical key
+  sets) — the About-dialog failure message was the one real gap.
+- APP_VERSION "18.25", VERSIONINFO 18,0,25,0, manifest 18.25.0.0,
+  .vcxproj/_DoIt.bat/catalogue headers on 18.25 together.
+
+### Verification
+- `menu_audit.py`: zero items without a dispatcher, zero context IDs without
+  a handler (185 items).
+- The decode unit suite re-run against the modified module (g++ + shim, 8
+  scenarios): ALL CHECKS PASSED.
+- Brace balance of all four TUs OK; no case value repeats within one switch;
+  every forward call site declared up front.
+
+## 18.24 — the Edit menu gets its two missing blocks: Decode menus, File Operations
+
+Field report: "El menú Edit sigue vacío" + "¿Dónde están ahora el base64,
+uudecode y xxdecode? ¿No hay menús para decodificar en esos formatos?" Full
+detail in AUDIT_18.24.md:
+
+### Edit > Decode — the 15.00 content-decode chain gains names
+- The Base64 / uudecode / xxencode decoders existed since 15.00 but answered
+  ONLY to Enter/Space. The new popup puts them on the menu: `Auto-detect`
+  (the Enter step as a menu item — one spelling, `ListerDecodeStep`),
+  `Back to Original`, and ten forced formats (Base64, Base64 URL-safe,
+  Quoted-Printable, Hex, Percent-encoding, Uuencode, Xxencode, yEnc, ASCII85,
+  PEM). New module APIs: `DecApplyFormat` (the pick IS the verdict — same
+  fingerprint capture, layer storage, 6-layer cap and wrap rules as
+  `DecStep`, key and menu interleave on one document) and `DecRewind` (the
+  original back, chain armed). Refused picks flash why; the lenient QP /
+  percent decoders borrow their detector's floor in the forced path so a
+  pick can never produce a near-identical garbage layer.
+- One install+rebuild tail for every decode path (`DecRebuildAfterSwap`),
+  file-scope paging statics, and the `UpdateMenuEnable` call the keyboard
+  path never ran.
+
+### Edit > File Operations — the Lister's file commands on the bar
+- The reported "menú Edit vacío" is the Lister context: every Edit item is a
+  document command, all gray there, the popup reads dead while the real file
+  work hides in the right-click menu. The new popup carries Cut / Copy /
+  Paste / Rename... / Copy to... / Move to... / Delete / New folder... /
+  Copy listing / Copy tagged listing on the bar — the SAME IDs, ONE new
+  WM_COMMAND dispatch each (the context path dispatched by hand; they had no
+  bar dispatch), the same 18.23 gates mirrored in `UpdateMenuEnable`. In
+  document mode they gray as a family; in the Lister the Edit popup is
+  alive. The keyboard hints were already true (the 14.01 pre-translate runs
+  before `TranslateAccelerator`).
+- The whole `ID_LV_*` block (50100..50119) moved to resource.h — the .rc
+  sees resource.h only, values unchanged, one definition now.
+
+### Version identity — two lags found and closed
+- `FILEVERSION/PRODUCTVERSION` said `18,0,20,0` under `FileVersion "18.23"`
+  (the numeric pair stopped at 18.20). Both spellings ride the release now.
+- `APP_VERSION` said `"18.22"` in the 18.23 tree (About box + update UA).
+  Release constant everywhere: APP_VERSION, manifest, .vcxproj/_DoIt.bat,
+  catalogue headers.
+
+### Verification
+- `menu_audit.py`: zero items without a dispatcher, zero context IDs without
+  a handler — the 22 new bar items included.
+- The decode module compiled and unit-tested off-Windows (g++ + Win32 shim):
+  8 scripted scenarios, ALL CHECKS PASSED (forced round-trip, chain hint,
+  rewind + double-rewind refusal, refusals leave the chain untouched,
+  Enter→menu interleave, wrapped-chain re-arm, a programmatic uuencode
+  decoded and rewound, degenerate QP/percent refusal).
+- Brace balance equals the 18.23 baseline delta; every new command has
+  exactly one case label; every forward call site declared up front
+  (MemIsZip lesson).
+
+## 18.23 — the fresh-bar invariant had two ungated entries, and the Lister/ZIP popups join the gray contract
+
+Field order: "Repasa de nuevo a fondo todos los menús (principal, submenus,
+contextuales, ...)". Full detail in AUDIT_18.23.md:
+
+### The finding — three entries put a fresh bar into service, only one re-gated it
+- LangApplyMenuBar's LoadMenuW lands a bar that ships ALL-LIT (the
+  template's own states). The 18.19 invariant ("re-apply the gates before
+  the user touches a popup that should be gray") lived only at the
+  presentation-mode exit. The **startup empty start** returned to the
+  message loop with zero gate passes — the Edit / Copy Advanced / Find
+  More / Bookmarks / Export / Compare / Recent popups sat lit on the bar
+  and the first click opened an all-gray dropdown that only then grayed
+  the bar item (the "menú vacío" shape, one click earlier than the 18.21
+  trap). The **runtime language switch** (Preferences > Language) rebuilt
+  the bar and left every gate behind — Mode / CSV Columns / Encoding /
+  Hex Layout / Syntax returned lit in the states that gray them.
+- **The fix is one spelling at the one reload path**: the re-gate now
+  rides `LangApplyUI` itself — marks first (UpdateViewMenu, fresh
+  Structured verdict into s_bTreeHold), then the item gates +
+  MenuAutoState verdict + the six family holds (UpdateMenuEnable), the
+  WM_INITMENUPOPUP order — so startup, the language switch and the
+  presentation exit all land a converged bar; the exit's own private pair
+  is subsumed and gone.
+
+### The context popups join the 7.04 contract — each gate IS its handler's refusal predicate
+- **Lister popup**: Open with... / Cut / Copy / Rename... / Copy to... /
+  Move to... / Delete / Tag / untag gray with no selection
+  (ListerCollectSelection — the same call the handlers make); **Paste**
+  grays unless the clipboard carries files (CF_HDROP). Open and View as
+  file stay lit — on the ".." entry they navigate (the handlers' own
+  semantics); folder-scoped commands (Copy listing, New folder, File
+  mask, Tag matching, Clear tags, sorts, Refresh, View/Columns) stay lit.
+- **ZIP popup**: Open / View as file / Extract to... gray when the list
+  has no selection — a right-click on the empty space no longer offers
+  three dead commands.
+- Built fresh at show time as always; no persistent handles, nothing
+  outside the bar for MenuAutoState to track.
+
+## 18.22 — the Edit popup is dead: the 18.21 verdict could only ever GRAY
+
+Field report: "El Edit sigue mal. Revisa de nuevo todos los menús." — with
+the report's own screenshot as the smoking gun: a loaded document
+(4More.ini, text view, a 22-character selection on screen) and a **grayed
+"Edición" on the bar**. Full detail in AUDIT_18.22.md:
+
+### The root cause — a one-directional popup verdict
+- **MenuAutoGray only ever GRAYED** (18.21's own design note: "Only ever GRAYS
+  — never re-enables"), while the same pass deleted the hand-written popup
+  holds of the Edit / Copy Advanced / Find More / Bookmarks / Export /
+  Compare / Recent Files families. So a popup that went all-gray ONCE — the
+  empty start state, the Lister panel, the ZIP listing, any no-selection
+  instant after a load — could never come back: nothing re-enabled it, a
+  grayed bar item never opens (WM_INITMENUPOPUP never fires), and the
+  load-landing refresh's own 18.19 comment documents exactly that trap.
+  Result: the Edit popup dead with a document AND a selection on screen.
+- **MenuAutoState (the fix).** Same one recursive pass over the bar, run
+  after the per-item gates — but the verdict is BIDIRECTIONAL: gray when
+  every child is gray (18.21's contract), ENABLED when any child is live
+  (18.22's half). A popup is exactly as alive as its children, in both
+  directions; it can never disagree with the items it summarizes.
+- **The display-mode family holds moved BELOW the verdict and keep the last
+  word** (18.21's order claim, made literally true): Mode on the Lister/ZIP
+  listing, CSV Columns outside CSV mode, Encoding on the hex dump, Hex
+  Layout off hex, Syntax on non-text, Structured off-format (its verdict
+  cached from UpdateViewMenu — no second JSON/XML sniff). Their children
+  are not item-gated in every family, so the verdict alone would light
+  those popups; the holds re-state the family's own gate after it.
+- **Every dead-popup class fixed at once:** Edit (document + selection),
+  Copy Advanced (selection appears after the all-gray load moment — the
+  18.21 rule's own example, now correct in both directions), Find More
+  (Lister → document), Bookmarks (fresh doc → first bookmark set), Export
+  and Compare (file arrives), Recent Files (empty placeholder → first
+  entry: the load-landing refresh recomputes the popup with the children
+  RebuildRecentMenu just wrote).
+
+## 18.21 — popups gray with their children, the Lister answer for Find More, and ONE contract for every search dialog
+
+Field report: "Sigue habiendo muchos problemas con los menús y regresiones.
+Revisa todo a fondo y luego corrige: un item de menú debe estar desactivado si
+todos sus hijos están desactivados. Por ejemplo copiar avanzado está activo
+aunque todos sus hijos estén inactivos. Buscar más en lister tiene que estar
+desactivado. Arregla y unifica todas las funciones de buscar: en buscar en
+archivos falta el combo con el histórico de patrones como en buscar; en buscar
+bytes falta el combo con el histórico de patrones como en buscar; al diálogo
+find le falta el icono de 4More." Full detail in AUDIT_18.21.md:
+
+### The menu contract: a popup is exactly as alive as its children
+- **MenuAutoGray (new).** One recursive pass over the whole bar, run after the
+  per-item gates: a popup whose every item is disabled grays ITSELF, a popup
+  with one live child stays openable. The verdict is computed from the item
+  states the gates just wrote — never from content heuristics — so popup and
+  children can never disagree again ("copiar avanzado está activo aunque todos
+  sus hijos estén inactivos" is the report's own example, and its fix). It
+  only ever grays; the display-mode family holds keep their explicit spelling.
+  DrawMenuBar rides the same tail ("que se visualice") so the pixels follow
+  the states at the refresh that computed them.
+- **Find More in the Lister / ZIP listing / empty viewer.** ID_FIND_REGEX was
+  never gated (UpdateMenuEnable skipped it since 6.00 — only its check mark
+  was managed), so the Find More popup always had a lit child. It now rides
+  the same document-on-screen gate as its siblings, and MenuAutoGray carries
+  the all-gray verdict to the popup item.
+- **The selection must re-light the bar.** A selection change raises no
+  message the frame can see (the text control owns its state in-process), and
+  a grayed popup can never open to fire the WM_INITMENUPOPUP refresh.
+  TV_ScrollCaret — the shared tail of every selection-affecting path (keys,
+  Shift+click, Ctrl+A, find hits, jumps, page landings) — plus the three
+  direct-mutation mouse handlers now refresh the bar states with the status
+  bar they already refreshed.
+
+### The search family, one contract ("arregla y unifica")
+- **Every pattern box is a history combo.** Find Bytes ([BytesHistory] existed
+  since 14.02, seeded one fallback string), Find in Files (no history at all —
+  new [FifHistory], 256-char stride like its pattern) and Go To ([GotoHistory]
+  pushed, saved and reloaded since 14.02 — and never once SHOWN) all list
+  their persisted section in a CBS_DROPDOWN combo exactly like IDD_FIND.
+- **Every dialog carries the 4More icon.** The inline WM_SETICON pair that
+  only the Find-in-Files dialog had (11.05) became DlgSetAppIcon, installed
+  once from ScaleDialog's tail — the single hook every dialog (Find included,
+  the report's "al diálogo find le falta el icono") already passes through.
+- **The generic prompt got its own template.** TextPromptProc borrowed
+  IDD_GOTO since V4, hiding the Line/Offset radios at open time; IDD_PROMPT
+  is the lean prompt template, and IDD_GOTO grows the history combo instead.
+- **Stride-safety in the shared history helpers.** HistPushW's promote path
+  staged entries in WCHAR tmp[128] (stack overflow with a 256 stride) and
+  HistSaveSection sized its staging buffer at 144 chars/entry (heap overflow
+  with a 256 stride, on every exit) — both now derive from the stride.
+
+## 18.20 — the stale-HMENU root cause behind the "random" menu breakage, and the always-open menu contract
+
+Field report: "Sigue habiendo muchos problemas con los menús. Revisa todo a
+fondo: que se visualice, que tenga sus manejadores, que sea consistente con el
+estado y se desactive cuando no aplique y active cuando sí — Edit sigue siendo
+un menú vacío / View > Mode está activo en lister donde no aplicar / About
+sigue sin mostrar nada / Vista dividida no tiene sentido activado en lister."
+Full detail in AUDIT_18.20.md:
+
+### The root cause: every translated start-up wrote menus through DEAD handles
+- **File > Recent Files and View > Encoding > Code Pages hang inside the menu
+  bar's tree.** On any translated start-up (the language pass runs at
+  InitInstance), LangApplyMenuBar loaded the fresh English bar and
+  DestroyMenu'd the old one — the tree those two popups live in. The saved
+  HMENU values went dead (user32 RECYCLES freed handle values) while
+  EnsureRecentMenu / EncInstallViewMenu early-returned "built once": the
+  shipped bar had NO Recent Files and NO Code Pages — and every file load
+  (RebuildRecentMenu: RemoveMenu xN) and every popup open
+  (EncUpdateMenuChecks: CheckMenuItem) wrote through the dead values,
+  mangling whatever menu now owned the recycled handle. That is the machine
+  behind every unexplained field report since 18.15: Edit items deleted one by
+  one, Help losing its "About 4More..." entry, marks on random items — a
+  symptom that changed with heap state, which is why every gate-only fix
+  looked correct in the source and still failed on the user's screen. Fix:
+  both popups are FORGOTTEN before the bar dies and really rebuilt into the
+  fresh one; both early-outs now verify the handle still names THEIR menu
+  (identity probe) before trusting it; the presentation-mode leave rides the
+  same single reload path instead of loading the bar twice.
+- **Edit stays an openable menu at last.** The 15.02 "no popup opens
+  all-gray" close-out (and the content-based popup holds it fed on) is
+  GONE: a popup whose items do not apply still OPENS and shows them grayed —
+  the exact contract of the text-view context menu, now the one rule for
+  the bar too. What survives are the mode/format holds (CSV Columns outside
+  CSV mode, Encoding on hex, Hex Layout off hex, Syntax off text, Structured
+  off-format, Mode on the Lister/ZIP listing): popups that say "this family
+  does not apply HERE".
+- **View > Mode grays on the Lister panel and the ZIP listing** — there is
+  no document to re-render there (items AND the popup; an empty viewer
+  keeps them: the mode is a viewer state chosen before the next load).
+- **Split View / Split Synchronize Scroll follow their own handler's gate**
+  (SplitIsAllowed: text views only — not the Lister, not the ZIP list, not
+  hex/image/CSV/tree); a split that is ON stays enabled so its exit stays
+  reachable; synchronization needs a split on screen to act on.
+- **About** needs no further code: the 18.19 chain (WM_CLOSE, creation
+  diagnosis) is sound — what kept eating the Help menu at runtime was the
+  recycled-handle corruption above.
+
+### Audit result
+- Menu↔handler cross-check (scripted, on the fixed tree): zero dead items,
+  zero unwired commands; ID_STATUS_CRC stays the only dispatcher-only id
+  (status-bar click routing). Dead-code sweep: identical baseline to 18.19.
+  The close-out deletion REMOVES an O(items) recursive walk from every popup
+  open and every one of the 20 transition refreshes — the refresh got
+  cheaper, not heavier.
+
+## 18.19 — the About fix and the one missing refresh behind the dead Edit menu
+
+Two field reports ("About no funciona", "the Edit menu is empty") plus a full
+menu audit (bar + every context menu). Full detail in AUDIT_18.19.md:
+
+### Errors corrected
+- **Help > About could not be closed** — About is the app's ONLY modal dialog
+  with a title-bar X, and it never handled WM_CLOSE: the default path ran
+  DestroyWindow on a DialogBox-owned dialog (documented as a must-not), which
+  can leave the dialog dead or the app frozen behind it. WM_CLOSE now ends the
+  dialog the documented way; the creation itself reports a Win32 failure in
+  the status bar instead of doing "nothing".
+- **The Edit menu was still dead after every load** — the 18.18 holds were
+  correct but ran ONLY inside UpdateMenuEnable, which no load path called.
+  A popup grayed on the bar cannot open, so it can never fire
+  WM_INITMENUPOPUP and nothing ever re-enabled it. Every content/mode
+  transition now refreshes the menu state (load, reset, view switch, CSV,
+  tree, ZIP member/list, Lister, clipboard, tabs, presentation leave).
+- **The 15.02 all-gray close-out misjudged child popups** — GetMenuState
+  returns a CHILD POPUP's item COUNT in the low byte and its flags in the
+  high byte; the old `st & MF_GRAYED` test read the count's bits. Popups with
+  1-3/5-7 items were judged grayed while alive; all-gray popups with a count
+  divisible by 4 kept doomed parents lit. The judgment now reads
+  MIIM_FTYPE | MIIM_STATE (unambiguous for commands and popups).
+- **Book&marks popup grayed with a live child** — its hold carried
+  `bContent && bookmarks > 0` while "Manage Bookmarks..." (now gated
+  bContent) sat enabled inside it; a grayed popup cannot open, so the live
+  child was unreachable until the first F2. The hold carries the union of
+  its children's gates, like every other popup.
+
+### Regressions corrected
+- **The system menu never got its state initialized** — WM_INITMENUPOPUP
+  returned 0 for the window menu too, skipping DefWindowProc's own
+  gray/enable work (restore / minimize / close). The sys menu is handed to
+  its owner now; the app popups keep the refresh.
+
+### Audit result
+- Every bar item and every context-menu command cross-checked against its
+  handler (scripted): no dead items, no unwired commands. The Encode/Hex/
+  Syntax items' gates and all 11 popup holds verified against the item gates
+  they must cover; no popup can go all-gray without a hold that re-enables
+  it, and every state transition re-runs the holds.
+
 ## 18.18 — fourth sweep: the five field-reported menu/view regressions
 
 Every item below is a user-visible regression verified against the actual code

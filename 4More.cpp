@@ -34,7 +34,20 @@
      static tables + two size-parameter special cases). ~40 wsprintfW removed.
    - HexCaretOffset FORCEINLINE. More fixed-buffer status/dialog formatters
      converted to wnsprintfW with capacity.
-   - Version identity: APP_VERSION / rc / manifest → 17.01.
+   - Version identity: APP_VERSION / rc / manifest → 18.25.
+
+   18.25 — stability pass (details in AUDIT_18.25.md)
+   - FIX: the Code Pages submenu's radio ticks died on every bar rebuild
+     (language switch / presentation leave): the tick cache survived the
+     rebuild and the next update early-returned. The cache resets on install.
+   - FIX: Edit > Decode's formats and Auto-detect stayed LIT while a worker
+     owned the buffer (load / byte scan / whole-file find / export) and a
+     pick then died silently in the handler's guard — the busy states now
+     join the menu gate.
+   - PERF: ListerCollectSelection stops at its cap (the nMax=1 probes run on
+     every Lister click/drag/menu refresh; a 10k-row selection walked them
+     all). Return value unchanged by construction.
+   - i18n: the About-dialog failure message is in all four catalogues now.
 
    16.04 — stable close-out (second full pass)
 
@@ -80,7 +93,7 @@
 #undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
 #endif
-#define APP_VERSION L"18.18"                // the single version constant (the update UA reads it)
+#define APP_VERSION L"18.25"                // the single version constant (the update UA reads it)
 #include "4More.h"
 #include "4MoreZip.h"
 #include "4MoreUpdate.h"                    // 15.11: check for new version / self-update
@@ -362,6 +375,15 @@ static HFONT DlgScaleFont(void)
 // init without a per-procedure twin.
 static void LangDialog(HWND hDlg);
 
+// 18.21: ONE dialog-icon installer. The field report: "Al diálogo find le
+// falta el icono de 4More" — the Find-in-Files dialog had spelled the pair
+// inline since 11.05 and no other dialog carried the app icon at all. One
+// helper, called from ScaleDialog's tail (the single hook every dialog —
+// modal, modeless, the Preferences pages, the TaskDialogs — already passes
+// through): every 4More dialog gets the caption + Alt+Tab icon there.
+// LR_SHARED handles are owned by user32 — nothing to free.
+static void DlgSetAppIcon(HWND hDlg);   // defined after hInst (its only extern)
+
 // 17.22 FIX: the 17.19 walkers are defined with the language code (~23780)
 // but used far earlier — AppMsgBox rides Tr at 455, the three code-built
 // popups (image view / ZIP / tray) ride LangMenuWalk at 6226/6265/6592.
@@ -452,6 +474,11 @@ static void ScaleDialog(HWND hDlg)
     // controls when a dialog calls ScaleDialog FIRST: the About version
     // lines and prompt-composed labels then overwrite theirs, exactly right.
     LangDialog(hDlg);
+    // 18.21: same one-hook discipline for the app icon — every dialog (and
+    // only dialogs that can show a caption; the message-box TaskDialogs and
+    // the captionless Preferences pages make the call a no-op) carries the
+    // 4More icon in the caption bar and Alt+Tab.
+    DlgSetAppIcon(hDlg);
 }
 
 // 16.00: TDN_CREATED — scale the TaskDialog the same way (its fonts follow
@@ -580,27 +607,11 @@ static void AllowDropFromUnelevated(HWND hWnd)
 #define CTX_COPYURI    50007
 #define CTX_NEXTFILE   50008
 #define CTX_PREVFILE   50009
-// 14.00: Lister / archive context commands (TrackPopupMenu ids)
-#define ID_LV_OPEN        50100
-#define ID_LV_VIEW        50101
-#define ID_LV_MASK        50102
-#define ID_LV_TAG         50103
-#define ID_LV_TAGMATCH    50104
-#define ID_LV_CLEARTAGS   50105
-#define ID_LV_SORTNAME    50106
-#define ID_LV_SORTSIZE    50107
-#define ID_LV_SORTDATE    50108
-#define ID_LV_REFRESH     50109
-#define ID_LV_RENAME      50110
-#define ID_LV_OPENWITH    50111
-#define ID_LV_COPYTO      50112
-#define ID_LV_MOVETO      50113
-#define ID_LV_NEWFOLDER   50114
-#define ID_LV_DELETE      50115
-#define ID_LV_EXTRACTTO   50116
-#define ID_LV_CUT         50117
-#define ID_LV_COPY        50118
-#define ID_LV_PASTE       50119
+// 14.00: Lister / archive context commands (TrackPopupMenu ids).
+// 18.24: the whole ID_LV_* block moved to resource.h — Edit > File Operations
+// puts these commands ON THE BAR (4More.rc), and the RC compiler only sees
+// resource.h. The values are unchanged (50100..50119); 4More.cpp and the .rc
+// now share the one definition.
 static void ListerCopySelectedPaths(int iWhich);   // defined with TV_ShowContextMenu
 static bool ListerPickFolder(WCHAR* pszDir, int cchDir, LPCWSTR pszTitle);
 static int  ListerCollectSelection(int* piOut, int nMax);
@@ -612,6 +623,12 @@ static void ListerOpOpenWith(void);
 static void ListerOpCopyMove(bool bMove);
 static void ListerOpNewFolder(void);
 static void ListerOpDelete(void);
+// 18.24: the Edit menu's Decode + File Operations dispatch (WndProc's
+// WM_COMMAND switch) reaches these before their definitions — the MemIsZip
+// C3861 lesson, checked at every new forward call site.
+static bool ListerDecodeStep(void);
+static void DecApplyFromMenu(UINT uId);
+static void DecRewindFromMenu(void);
 static void ZipExtractToFolder(void);
 static void CopyPathVariants(HWND hOwner, LPCWSTR pszPath, int iWhich);
 
@@ -697,6 +714,22 @@ static bool PostWorkerDone(HWND h, UINT uMsg, WPARAM wp, LPARAM lp)
 
 /* -------------------------------------------------------------------------------------------- */
 HINSTANCE hInst;                                // current instance
+
+// 18.21 (field report: "Al diálogo find le falta el icono de 4More"): the
+// ONE dialog-icon installer, defined here because LoadImageW needs hInst.
+// Called from ScaleDialog's tail — see the comment there.
+static void DlgSetAppIcon(HWND hDlg)
+{
+    if (hDlg == nullptr)
+    {
+        return;
+    }
+    SendMessageW(hDlg, WM_SETICON, ICON_BIG, (LPARAM)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_MY4MORE), IMAGE_ICON,
+        GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED));
+    SendMessageW(hDlg, WM_SETICON, ICON_SMALL, (LPARAM)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_MY4MORE), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
+}
+
 WCHAR szTitle[MAX_LOADSTRING];                  // Title bar text
 WCHAR szWindowClass[MAX_LOADSTRING];            // main window class name
 HWND hEdit;
@@ -719,6 +752,33 @@ static WCHAR g_szBytesHist[kHistMax][128];
 static int   g_cBytesHist = 0;
 static WCHAR g_szGotoHist[kHistMax][80];
 static int   g_cGotoHist = 0;
+// 18.21 (field order: "Arregla y unifica todas las funciones de buscar... falta
+// el combo con el histórico de patrones como en buscar"): ONE history-combo
+// seeder — the dropdown of EVERY pattern combo lists its [xHistory] section,
+// most recent first, exactly as IDD_FIND has since 17.00. Find Bytes (whose
+// [BytesHistory] existed since 14.02 but only ever seeded one fallback
+// string), Find in Files (whose pattern was not a history at all) and Go To
+// (whose [GotoHistory] was pushed, saved, reloaded — and never once shown)
+// now share the spelling with Find. Lives here because kHistMax is the
+// count cap; the histories it feeds live just above.
+static void HistFillCombo(HWND hDlg, int idCombo, const WCHAR* histBase, int stride, int c)
+{
+    HWND hCombo = GetDlgItem(hDlg, idCombo);
+    if (hCombo == nullptr)
+    {
+        return;
+    }
+    ComboBox_ResetContent(hCombo);
+    for (int i = 0; i < c && i < kHistMax; i++)
+    {
+        const WCHAR* psz = histBase + (size_t)i * stride;
+        if (psz[0] != L'\0')
+        {
+            ComboBox_AddString(hCombo, psz);
+        }
+    }
+}
+
 // 14.02 P1.5
 bool g_bTopMost = false;
 bool g_bIFilterDisable = true;    // 14.04: Options > Disable IFilter (default ON — filters can Shell-launch apps)
@@ -2067,6 +2127,7 @@ LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
 static void WheelLinesPerNotchRefresh(void);
 static UINT WheelLinesPerNotch(void);       // 11.05: the Find in Files list shares the viewer's lines per notch
 INT_PTR CALLBACK About(HWND, UINT, WPARAM, LPARAM);
+static void ShowAboutBox(HWND hWnd);            // 18.19: the Help > About dispatcher (creation + failure diagnosis)
 void ShowCommandLineHelp(void);
 void ShowShortcutsHelp(void);                   // 13.19: Help > Shortcuts...
 void LoadFile(const WCHAR* pacFilename);
@@ -4300,6 +4361,18 @@ void GoToOffset(ULONGLONG qwOff);
 // Results are capped and shown in a scrollable message box (path:line:snippet).
 // --------------------------------------------------------------------------------------------
 static WCHAR g_szFifPattern[256] = {};
+// 18.21: the pattern HISTORY (field order: "En buscar en archivos falta el
+// combo con el histórico de patrones como en buscar") — [FifHistory] in the
+// INI, 16 slots at the pattern's own 256 length; HistPushW/HistSaveSection
+// are stride-safe since 18.21 (the 144-char staging and tmp[128] in
+// HistPushW predated longer strides).
+static WCHAR g_szFifHist[kHistMax][256];
+static int   g_cFifHist = 0;
+// 18.21: the FIF IDOK below calls HistPushW ~4000 lines before its definition
+// with the history block — the forward declaration travels HERE, above the
+// earliest use (the C3861 ordering rule this file's own header warns about;
+// the sweep's ORDER-BUG catch, verified against the 18.20 baseline).
+static void HistPushW(WCHAR* histBase, int stride, int* pc, int maxCch, LPCWSTR psz);
 static WCHAR g_szFifFolder[MAX_PATH] = {};
 static bool g_bFifSubdirs = true;
 static volatile LONG g_bFifCancel = 0;
@@ -4361,14 +4434,16 @@ INT_PTR CALLBACK FindInFilesDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPAR
     {
     case WM_INITDIALOG:
     {
-        ScaleDialog(hDlg);                   // 16.00: scale to the global factor
+        ScaleDialog(hDlg);                   // 16.00: scale to the global factor; 18.21: its tail also installs the app icon
         // 11.06: the merged dialog owns the hit table from creation on.
         g_hDlgFifResults = hDlg;
-        // 11.05: the application icon (caption + Alt+Tab; shared handles, nothing to free)
-        SendMessageW(hDlg, WM_SETICON, ICON_BIG, (LPARAM)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_MY4MORE), IMAGE_ICON,
-            GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED));
-        SendMessageW(hDlg, WM_SETICON, ICON_SMALL, (LPARAM)LoadImageW(hInst, MAKEINTRESOURCEW(IDI_MY4MORE), IMAGE_ICON,
-            GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
+        // 18.21: the 11.05 inline WM_SETICON pair is GONE — ScaleDialog's
+        // single DlgSetAppIcon hook installs the icon for every dialog now,
+        // this one included.
+        // 18.21 (field order: "En buscar en archivos falta el combo con el
+        // histórico de patrones como en buscar"): IDC_FIF_PATTERN is a COMBO
+        // now, seeded with the persisted [FifHistory] exactly like IDD_FIND.
+        HistFillCombo(hDlg, IDC_FIF_PATTERN, &g_szFifHist[0][0], 256, g_cFifHist);
         SetDlgItemTextW(hDlg, IDC_FIF_PATTERN, g_szFifPattern[0] ? g_szFifPattern : szFind);
         // 11.06: the folder ALWAYS defaults to the current one — the Lister's
         // folder in Lister mode, else the open document's folder, else the
@@ -4445,6 +4520,12 @@ INT_PTR CALLBACK FindInFilesDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPAR
                 SetDlgItemTextW(hDlg, IDC_FIF_SUMMARY, Tr(L"Enter a pattern and a folder."));
                 return (INT_PTR)TRUE;
             }
+            // 18.21: a STARTED search lands in the pattern history (validated
+            // first — the 18.16 Go To lesson), and the combo's dropdown
+            // refreshes in place so the new head shows, exactly like IDD_FIND.
+            HistPushW(&g_szFifHist[0][0], 256, &g_cFifHist, 256, g_szFifPattern);
+            HistFillCombo(hDlg, IDC_FIF_PATTERN, &g_szFifHist[0][0], 256, g_cFifHist);
+            SetDlgItemTextW(hDlg, IDC_FIF_PATTERN, g_szFifPattern);
             // a fresh run: clear the old hits before the worker starts
             FifFreeHits();
             g_szFifResult[0] = L'\0';
@@ -6423,25 +6504,39 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 HMENU hMenu = CreatePopupMenu();
                 if (hMenu != nullptr)
                 {
+                    // 18.23 (field order: "Repasa de nuevo a fondo todos los
+                    // menús ... contextuales"): the popup follows the bar's
+                    // 7.04 contract now — a command that would refuse right
+                    // now is GRAYED, with the same predicate its handler
+                    // enforces (ListerCollectSelection: selected rows, the
+                    // focused row as the fallback, the ".." entry never
+                    // counts). Open and View stay lit: their handlers act on
+                    // the focused row whatever it is — on the ".." entry Open
+                    // goes to the parent folder, real work the gate would
+                    // have hidden. Paste asks the clipboard itself (it pastes
+                    // FILES — CF_HDROP), like the bar's View Clipboard gate.
+                    int aSelProbe[1];
+                    const bool bSel = (ListerCollectSelection(aSelProbe, 1) > 0);
+                    const bool bPaste = IsClipboardFormatAvailable(CF_HDROP);
                     AppendMenuW(hMenu, MF_STRING, ID_LV_OPEN,      L"&Open\tEnter");
                     AppendMenuW(hMenu, MF_STRING, ID_LV_VIEW,      L"&View as file\tF3");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_OPENWITH,  L"Open wit&h...\tF4");
+                    AppendMenuW(hMenu, MF_STRING | (bSel ? 0 : MF_GRAYED), ID_LV_OPENWITH,  L"Open wit&h...\tF4");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
                     AppendMenuW(hMenu, MF_STRING, ID_LISTER_COPYLIST, L"&Copy listing");
                     AppendMenuW(hMenu, MF_STRING, ID_LISTER_COPYLIST_TAGGED, L"Copy &tagged listing");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_CUT,       L"Cu&t\tCtrl+X");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_COPY,      L"&Copy\tCtrl+C");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_PASTE,     L"&Paste\tCtrl+V");
+                    AppendMenuW(hMenu, MF_STRING | (bSel ? 0 : MF_GRAYED), ID_LV_CUT,       L"Cu&t\tCtrl+X");
+                    AppendMenuW(hMenu, MF_STRING | (bSel ? 0 : MF_GRAYED), ID_LV_COPY,      L"&Copy\tCtrl+C");
+                    AppendMenuW(hMenu, MF_STRING | (bPaste ? 0 : MF_GRAYED), ID_LV_PASTE,   L"&Paste\tCtrl+V");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_RENAME,    L"Rena&me...\tF2");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_COPYTO,    L"Copy &to...\tF5");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_MOVETO,    L"Mo&ve to...\tF6");
+                    AppendMenuW(hMenu, MF_STRING | (bSel ? 0 : MF_GRAYED), ID_LV_RENAME,    L"Rena&me...\tF2");
+                    AppendMenuW(hMenu, MF_STRING | (bSel ? 0 : MF_GRAYED), ID_LV_COPYTO,    L"Copy &to...\tF5");
+                    AppendMenuW(hMenu, MF_STRING | (bSel ? 0 : MF_GRAYED), ID_LV_MOVETO,    L"Mo&ve to...\tF6");
                     AppendMenuW(hMenu, MF_STRING, ID_LV_NEWFOLDER, L"&New folder...\tF7");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_DELETE,    L"&Delete\tDel");
+                    AppendMenuW(hMenu, MF_STRING | (bSel ? 0 : MF_GRAYED), ID_LV_DELETE,    L"&Delete\tDel");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
                     AppendMenuW(hMenu, MF_STRING, ID_LV_MASK,      L"File &mask...\tF");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_TAG,       L"&Tag / untag\tIns");
+                    AppendMenuW(hMenu, MF_STRING | (bSel ? 0 : MF_GRAYED), ID_LV_TAG,       L"&Tag / untag\tIns");
                     AppendMenuW(hMenu, MF_STRING, ID_LV_TAGMATCH,  L"Tag matching...\t/");
                     AppendMenuW(hMenu, MF_STRING, ID_LV_CLEARTAGS, L"Clear ta&gs\tU");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
@@ -6529,10 +6624,16 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 HMENU hMenu = CreatePopupMenu();
                 if (hMenu != nullptr)
                 {
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_OPEN, L"&Open\tEnter");
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_VIEW, L"&View as file\tF3");
+                    // 18.23: the same 7.04 contract as the Lister popup — all
+                    // three commands act on the row under the selection, so a
+                    // right-click on the empty space grays them instead of
+                    // offering three dead commands (the handlers refused with
+                    // a silent return / status flash; the menu now says it).
+                    const bool bSelZip = (g_hLv != nullptr && ListView_GetSelectedCount(g_hLv) > 0);
+                    AppendMenuW(hMenu, MF_STRING | (bSelZip ? 0 : MF_GRAYED), ID_LV_OPEN, L"&Open\tEnter");
+                    AppendMenuW(hMenu, MF_STRING | (bSelZip ? 0 : MF_GRAYED), ID_LV_VIEW, L"&View as file\tF3");
                     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
-                    AppendMenuW(hMenu, MF_STRING, ID_LV_EXTRACTTO, L"E&xtract to...\tF9");
+                    AppendMenuW(hMenu, MF_STRING | (bSelZip ? 0 : MF_GRAYED), ID_LV_EXTRACTTO, L"E&xtract to...\tF9");
                     LangMenuWalk(hMenu);             // 17.19: translate the ZIP popup
                     const int iCmd = (int)TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hWnd, nullptr);
                     DestroyMenu(hMenu);
@@ -6874,7 +6975,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 StatusFlash(Tr(L"An update check is already running."));
             break;
         case ID_ABOUT:
-            DialogBox(hInst, MAKEINTRESOURCE(IDD_ABOUTBOX), hWnd, About);
+            ShowAboutBox(hWnd);       // 18.19: DialogBoxParamW + the failure diagnosis
             break;
         case ID_EXIT:
             PostMessage(hWnd, WM_CLOSE, 0, 0);   // 14.03e: same fast-hide path as Alt+F4
@@ -7248,6 +7349,63 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         case ID_LISTER_COPYLIST_TAGGED:
             ListerCopyListing(true);
             break;
+        // 18.24: Edit > File Operations — the Lister context menu's file
+        // commands on the bar. The NM_RCLICK path dispatches these IDs by
+        // hand (TrackPopupMenu's return); here they ride WM_COMMAND — ONE
+        // handler each, the same call the context path makes, so bar and
+        // context menu can never disagree. The g_bListerMode guard mirrors
+        // the item gates (the items are gray outside the Lister anyway).
+        case ID_LV_CUT:
+            if (g_bListerMode) ListerClipboardSet(true);
+            break;
+        case ID_LV_COPY:
+            if (g_bListerMode) ListerClipboardSet(false);
+            break;
+        case ID_LV_PASTE:
+            if (g_bListerMode) ListerClipboardPaste();
+            break;
+        case ID_LV_RENAME:
+            if (g_bListerMode) ListerOpRename();
+            break;
+        case ID_LV_COPYTO:
+            if (g_bListerMode) ListerOpCopyMove(false);
+            break;
+        case ID_LV_MOVETO:
+            if (g_bListerMode) ListerOpCopyMove(true);
+            break;
+        case ID_LV_DELETE:
+            if (g_bListerMode) ListerOpDelete();
+            break;
+        case ID_LV_NEWFOLDER:
+            if (g_bListerMode) ListerOpNewFolder();
+            break;
+        // 18.24: Edit > Decode — the content-decode chain's menus (15.00's
+        // Enter/Space feature, now with names). AUTO is the Enter step as a
+        // menu item (ListerDecodeStep — ONE spelling of the feature); RESET
+        // hands the original document back; the ten formats force one layer
+        // (DecApplyFromMenu walks kDecCmdFmt). A refused pick flashes why —
+        // the keyboard path could stay silent, a menu pick must answer.
+        case ID_DECODE_AUTO:
+            if (!ListerDecodeStep())
+            {
+                StatusFlash(Tr(L"Nothing detected to decode here."));
+            }
+            break;
+        case ID_DECODE_RESET:
+            DecRewindFromMenu();
+            break;
+        case ID_DECODE_BASE64:
+        case ID_DECODE_B64URL:
+        case ID_DECODE_QP:
+        case ID_DECODE_HEX:
+        case ID_DECODE_PERCENT:
+        case ID_DECODE_UU:
+        case ID_DECODE_XX:
+        case ID_DECODE_YENC:
+        case ID_DECODE_A85:
+        case ID_DECODE_PEM:
+            DecApplyFromMenu(wmId);
+            break;
         case ID_OPTIONS_PREFERENCES:          // 11.01: the one dialog for every option
             OpenPreferences(hWnd);
             break;
@@ -7273,6 +7431,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 else if (bWasCsv && pFileBytes != nullptr && cbFile > 0)
                     ShowViewSafely();               // 6.16: only when a CSV table is on screen (it rebuilt the whole page every time)
                 UpdateViewMenu();
+                // 18.19: leaving CSV here (same view — SetView would early-out)
+                // flips the CSV Columns popup's hold; the transition refresh.
+                if (bWasCsv)
+                    UpdateMenuEnable();
             }
             break;
         case ID_VIEW_IMAGE:                       // 13.00
@@ -7307,6 +7469,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 {
                     ShowViewSafely();       // 6.16: ...except for the SAME view, where it returns at once and the table stayed on screen
                     UpdateViewMenu();
+                    UpdateMenuEnable();     // 18.19: same-view CSV exit never reaches SetView — the hold refresh rides here
                 }
             }
             SetView(wmId - ID_VIEW_ANSI);
@@ -7343,11 +7506,16 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
     case WM_INITMENUPOPUP:
         // 7.04: every popup that opens is brought up to date (marks AND enabled state), so a menu never
         // shows a stale mark (Hex Group by always on "8") or offers a command that cannot apply now.
-        if (HIWORD(lParam) == 0)                // not the window (system) menu
+        // 18.19 FIX: the window (system) menu — HIWORD(lParam) != 0 — fell through to return(0) and
+        // never reached DefWindowProc, so the system's own gray/enable initialization of the sys menu
+        // (restore / minimize / close, per state) never ran while the app was up. The app-owned popups
+        // keep the refresh; the sys menu is handed to its owner.
+        if (HIWORD(lParam) != 0)
         {
-            UpdateViewMenu();
-            UpdateMenuEnable();
+            return DefWindowProc(hWnd, message, wParam, lParam);
         }
+        UpdateViewMenu();
+        UpdateMenuEnable();
         return(0);
     case WM_CREATE:
     {
@@ -8158,6 +8326,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 EnsureEditControlType();    // 5.4: only creates the control if it does not exist yet
                 UpdateViewMenu();           // 5.2: the radio mark follows the staged view too
                 DeliverTextSafely(pPv->pText, (int)pPv->cch, TRUE);
+                // 18.19: the staged view is what is ON SCREEN until LOADDONE —
+                // the bar's popup holds match it (the final refresh rides
+                // ApplyLoadResult; this covers menus opened meanwhile).
+                UpdateMenuEnable();
             }
             else
             {
@@ -9098,6 +9270,25 @@ void ShowShortcutsHelp(void)
     AppMsgBox(hWndMain, psz, Tr(L"4More - Shortcuts"), MB_OK | MB_ICONINFORMATION);
 }
 
+// 18.19 FIX (field report: "About no funciona"): the ONE dispatcher of the
+// About box. The template creation is now diagnosable — when DialogBoxParamW
+// cannot create the dialog it returns -1 and the ONLY visible effect of the
+// old silent path was "nothing happens". The Win32 error goes to the status
+// bar, so a failure in the field names its reason instead of the symptom.
+// (The dialog proc itself gains the WM_CLOSE fix — see the About callback.)
+static void ShowAboutBox(HWND hWnd)
+{
+    SetLastError(0);
+    const INT_PTR nRes = DialogBoxParamW(hInst, MAKEINTRESOURCEW(IDD_ABOUTBOX), hWnd, About, 0);
+    if (nRes == -1)
+    {
+        const DWORD dwErr = GetLastError();
+        WCHAR szMsg[160];
+        wnsprintfW(szMsg, (int)_countof(szMsg), Tr(L"The About dialog could not be created (Win32 error %lu)."), (unsigned long)dwErr);
+        StatusFlash(szMsg);
+    }
+}
+
 INT_PTR CALLBACK About(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 {
     // 16.00 CRITICAL FIX: ScaleDialog was called HERE — outside the switch,
@@ -9142,6 +9333,17 @@ INT_PTR CALLBACK About(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
             return (INT_PTR)TRUE;
         }
         break;
+    case WM_CLOSE:
+        // 18.19 FIX (field report: "About no funciona"): About is the ONLY
+        // modal dialog of the app that carries a title-bar X (WS_SYSMENU) and
+        // it never handled WM_CLOSE — the default path ran DestroyWindow on a
+        // DialogBox-owned dialog, which the platform documentation forbids
+        // for modal boxes (the dialog manager's modal loop and the owner can
+        // end up out of sync: the dialog dies half-way or the app freezes
+        // behind it). EndDialog is the contract; CompareDlgProc already
+        // spells it for its own modal template.
+        EndDialog(hDlg, IDCANCEL);
+        return (INT_PTR)TRUE;
     }
     return (INT_PTR)FALSE;
 }
@@ -13106,6 +13308,14 @@ void ResetViewer(void)
     WatchResetBaseline();        // 6.22: nothing on screen to watch
     g_bStdinDoc = false;         // 11.00: the identity dies with the content
     g_bClipDoc = false;
+    // 18.19 FIX (the Edit-menu family, field reports since 18.16): the menu
+    // state was refreshed ONLY on WM_INITMENUPOPUP / tab switch / Preferences.
+    // A popup GRAYED in an earlier empty state stays grayed on the BAR, and a
+    // grayed bar item cannot open — so it can never fire WM_INITMENUPOPUP and
+    // nothing ever re-enabled it, even with content back on screen. Content
+    // LEAVING is the same transition in reverse. ResetViewer is the single
+    // door every clear walks through.
+    UpdateMenuEnable();
 }
 
 
@@ -17388,6 +17598,15 @@ void ApplyLoadResult(LoadJob* pJob)
     if (pJob->bImgNoCodec)
         StatusFlash(ImageFmtIsVideo(pJob->imgFmt)
              ? Tr(L"No video codec for this format (shown as hex).") : Tr(L"No image codec for this format (shown as hex)."));
+    // 18.19 FIX (the Edit-menu family): a load is the ONE transition that puts
+    // content back on screen without any menu having opened in between. The
+    // per-popup holds from 18.18 are correct but they only run HERE — a popup
+    // grayed on the bar during the empty start state (or a previous reset) is
+    // unreachable until this refresh re-enables it (a grayed bar item never
+    // fires WM_INITMENUPOPUP, so "open some popup first" is not a fix). Every
+    // load path — Open, recent, drag & drop, command line, F3, Lister open,
+    // session restore, stdin — funnels into this one function.
+    UpdateMenuEnable();
     delete pJob;
 }
 
@@ -20400,6 +20619,16 @@ static void TV_ScrollCaret(void)
     TV_InvalidateSelPainted(g_tv->hWnd, g_tv);   // 5.5: only the rows the highlight moved
     TV_PositionCaret();   // V5: position the caret after scrolling
     UpdateStatusBar();
+    // 18.21/18.22: the bar states ride the selection (Copy, Copy Advanced,
+    // Export Selection — and MenuAutoState's popup verdicts on top). A
+    // selection change raises NO message the frame could see (the control
+    // owns the state in-process), and the popup verdict must recompute on
+    // BOTH directions (a popup grayed with no selection has to re-light the
+    // moment the selection exists — 18.22's own regression class). Every
+    // selection-affecting path ends HERE (navigation keys, Shift+click,
+    // Ctrl+A, find hits, jumps, page landings) — one spelling of the bar
+    // refresh at the one choke point they share.
+    UpdateMenuEnable();
 }
 
 // 6.00: set (or append to) CF_UNICODETEXT. bAppend keeps existing clipboard text.
@@ -22599,6 +22828,7 @@ static void SetAnsiCodePage(UINT cp)
         SetView(VIEW_ANSI);
     }
     UpdateViewMenu();
+    UpdateMenuEnable();             // 18.19: the code-page swap can leave CSV mode (g_bCsvMode=false above) — the hold refresh
 }
 
 // ============================================================================================
@@ -22672,35 +22902,32 @@ static void EncApplyFromMenu(unsigned cp)     // the View > Encoding pick (4More
     }
     UpdateViewMenu();
 }
-static bool ListerDecodeStep(void)            // 15.00: one Enter/Space press on the text view
+// 18.24: the paging of the ORIGINAL page, restored when the chain walks back.
+// File-scope now: the Enter step and the Decode menus share one spelling, so
+// a chain started by one path is rewound correctly by any of them (the saved
+// pair always describes the ORIGINAL page — DecRememberPaging only records
+// while DecChainText answers nullptr, i.e. no layer is showing).
+static ULONGLONG s_cbTotOrig = 0;
+static ULONGLONG s_qwBaseOrig = 0;
+static void DecRememberPaging(void)
 {
-    if (pFileBytes == nullptr || cbFile == 0)
-    {
-        return false;
-    }
-    if (iView == VIEW_HEX || iView == VIEW_IMAGE || g_bDocMode || g_pJob != nullptr || g_bInByteSearch || g_bWFActive || g_bExportBusy)
-    {
-        return false;                          // there the key keeps its old meaning (advance); a harvested Office/FB2 text is prose, not a payload; no worker may read the buffer being swapped
-    }
-    static ULONGLONG s_cbTotOrig = 0;          // the paging of the ORIGINAL page, restored when the chain wraps back
-    static ULONGLONG s_qwBaseOrig = 0;
     if (DecChainText((const unsigned char*)pFileBytes, (size_t)cbFile) == nullptr)
     {
         s_cbTotOrig = g_cbFileTotal;
         s_qwBaseOrig = g_qwBase;
     }
-    const unsigned char* p; size_t n;
-    const int rc = DecStep((const unsigned char*)pFileBytes, (size_t)cbFile, &p, &n);
-    if (rc < 0)
-    {
-        return false;                          // nothing detected / the cycle ended: the key's old behaviour
-    }
-    DecInstallBuf(p, n);
-    if (rc == 0)
-    {
-        g_cbFileTotal = s_cbTotOrig;           // back at the original bytes: its file size and page offset too
-        g_qwBase = s_qwBaseOrig;
-    }
+}
+
+// 18.24: ONE install+rebuild tail for every decode path (the Enter step, the
+// ten Edit > Decode format picks, Back to Original). DecInstallBuf already
+// swapped pFileBytes; the honest view re-detection lands the result (a
+// decoded PE/zip in hex), the filter rebinding matches SetView's own rebuild
+// rule, and the refresh pair runs the load-landing order. UpdateMenuEnable
+// closes it — the 18.19 transition-refresh contract: the decode family's and
+// the selection's gates re-run with the swapped document (the keyboard path
+// never ran them; the gates stayed stale until the next popup open).
+static void DecRebuildAfterSwap(size_t n)
+{
     g_bCsvMode = false;                        // a table of the old decoding makes no sense (6.18's own rule)
     const int iNew = (n > 0) ? DetectTextView(pFileBytes, cbFile) : VIEW_ANSI;   // a decoded PE/zip lands in hex, honestly
     if (iNew == iView)
@@ -22722,7 +22949,116 @@ static bool ListerDecodeStep(void)            // 15.00: one Enter/Space press on
     UpdateViewMenu();
     UpdateTitleForDoc();
     UpdateStatusBar(true);
+    UpdateMenuEnable();
+}
+
+static bool ListerDecodeStep(void)            // 15.00: one Enter/Space press on the text view
+{
+    if (pFileBytes == nullptr || cbFile == 0)
+    {
+        return false;
+    }
+    if (iView == VIEW_HEX || iView == VIEW_IMAGE || g_bDocMode || g_pJob != nullptr || g_bInByteSearch || g_bWFActive || g_bExportBusy)
+    {
+        return false;                          // there the key keeps its old meaning (advance); a harvested Office/FB2 text is prose, not a payload; no worker may read the buffer being swapped
+    }
+    DecRememberPaging();
+    const unsigned char* p; size_t n;
+    const int rc = DecStep((const unsigned char*)pFileBytes, (size_t)cbFile, &p, &n);
+    if (rc < 0)
+    {
+        return false;                          // nothing detected / the cycle ended: the key's old behaviour
+    }
+    DecInstallBuf(p, n);
+    if (rc == 0)
+    {
+        g_cbFileTotal = s_cbTotOrig;           // back at the original bytes: its file size and page offset too
+        g_qwBase = s_qwBaseOrig;
+    }
+    DecRebuildAfterSwap((size_t)n);
     return true;
+}
+
+// 18.24: Edit > Decode > the ten formats. The command ID walks kDecCmdFmt to
+// its DECFMT_* value (one table — the menu order and the gate order), then
+// the same rules the Enter step obeys: the guard list, one DecApplyFormat
+// step, the shared install+rebuild tail, and an honest flash when the
+// decoder refuses the page.
+struct DecCmdFmt { UINT uId; int iFmt; };
+static const DecCmdFmt kDecCmdFmt[] =
+{
+    { ID_DECODE_BASE64,  DECFMT_BASE64 },
+    { ID_DECODE_B64URL,  DECFMT_BASE64URL },
+    { ID_DECODE_QP,      DECFMT_QUOTEDPRINT },
+    { ID_DECODE_HEX,     DECFMT_HEX },
+    { ID_DECODE_PERCENT, DECFMT_PERCENT },
+    { ID_DECODE_UU,      DECFMT_UU },
+    { ID_DECODE_XX,      DECFMT_XX },
+    { ID_DECODE_YENC,    DECFMT_YENC },
+    { ID_DECODE_A85,     DECFMT_ASCII85 },
+    { ID_DECODE_PEM,     DECFMT_PEM },
+};
+
+static void DecApplyFromMenu(UINT uId)
+{
+    if (pFileBytes == nullptr || cbFile == 0)
+    {
+        return;
+    }
+    if (iView == VIEW_HEX || iView == VIEW_IMAGE || g_bDocMode || g_pJob != nullptr || g_bInByteSearch || g_bWFActive || g_bExportBusy)
+    {
+        return;                                // the same guard list the Enter step runs (the gates gray the items there anyway)
+    }
+    int iFmt = -1;
+    for (size_t k = 0; k < _countof(kDecCmdFmt); k++)
+    {
+        if (kDecCmdFmt[k].uId == uId)
+        {
+            iFmt = kDecCmdFmt[k].iFmt;
+            break;
+        }
+    }
+    if (iFmt < 0)
+    {
+        return;
+    }
+    DecRememberPaging();
+    const unsigned char* p; size_t n;
+    if (DecApplyFormat(iFmt, (const unsigned char*)pFileBytes, (size_t)cbFile, &p, &n) < 0)
+    {
+        // the decoder refused: the format is named the one way the status
+        // chain already shows it (DecFmtName — the same string DecChainText
+        // paints), the static part is the catalogue's
+        WCHAR szMsg[160];
+        wnsprintfW(szMsg, (int)_countof(szMsg), L"%s: %s", DecFmtName(iFmt),
+                   Tr(L"nothing to decode here in this format."));
+        StatusFlash(szMsg);
+        return;
+    }
+    DecInstallBuf(p, n);
+    DecRebuildAfterSwap(n);
+}
+
+// 18.24: Edit > Decode > Back to Original. Deliberately NO view guards: the
+// rewind restores the document the chain captured, and it must answer from
+// ANY view the decoded layer landed in (hex included) — the one-way-gray
+// lesson: the way back may never gray away while a layer is showing.
+static void DecRewindFromMenu(void)
+{
+    if (pFileBytes == nullptr || cbFile == 0)
+    {
+        return;
+    }
+    const unsigned char* p; size_t n;
+    if (!DecRewind((const unsigned char*)pFileBytes, (size_t)cbFile, &p, &n))
+    {
+        StatusFlash(Tr(L"Already showing the original document."));
+        return;
+    }
+    DecInstallBuf(p, n);
+    g_cbFileTotal = s_cbTotOrig;               // the original page's size and offset come back with it
+    g_qwBase = s_qwBaseOrig;
+    DecRebuildAfterSwap(n);
 }
 
 // a view picked from the menu: CSV off, and the SAME view is rebuilt (SetView returns at once for it)
@@ -24919,7 +25255,25 @@ static void LangApplyMenuBar(HWND hWnd)
     }
     SetMenu(hWnd, hBar);
     if (hOld != nullptr && hOld != hBar)
+    {
+        // 18.20 FIX — THE root cause of the field-reported menu chaos
+        // ("Edit está vacío", "About no muestra nada", items vanishing or
+        // mangling after every load). The dynamic popups (File > Recent
+        // Files, View > Encoding > Code Pages) hang INSIDE the old bar's
+        // tree: DestroyMenu(hOld) kills them with it, and user32 RECYCLES
+        // freed HMENU values. EnsureRecentMenu/EncInstallViewMenu below
+        // used to early-return on the stale handles ("built once"), so the
+        // fresh bar shipped without both popups — while RebuildRecentMenu
+        // (every file load) and EncUpdateMenuChecks (every popup open) kept
+        // writing THROUGH the dead handles: RemoveMenu/CheckMenuItem on a
+        // recycled value mangles whatever menu now owns it — Edit items
+        // deleted one by one, Help losing its About entry, random check
+        // marks. Forget both popups BEFORE the tree dies; the rewire below
+        // then really rebuilds them into the fresh bar.
+        g_hRecentMenu = nullptr;
+        EncMenuForget();
         DestroyMenu(hOld);
+    }
     // dynamic popups rebuilt against the fresh English bar
     EnsureRecentMenu();
     EncInstallViewMenu(FindSubMenuWithCommand(hWnd, ID_VIEW_ANSI), EncApplyFromMenu);
@@ -24979,7 +25333,34 @@ static void LangApplyUI(void)
     UpdateTitleForDoc();                                // the doc title re-composes (Tr-ed labels inside)
     UpdateStatusBar(true);
     if (hWndMain != nullptr)
+    {
         DrawMenuBar(hWndMain);
+        // 18.23 (field order: "Repasa de nuevo a fondo todos los menús"):
+        // this is the ONE reload path — startup, the live language switch and
+        // the presentation-mode exit all pass here — and LangApplyMenuBar's
+        // LoadMenuW lands a fresh bar that ships ALL-LIT (the template's own
+        // states). The 18.19 invariant ("a fresh template bar comes back
+        // ALL-LIT — re-apply the item gates and the mode/format popup holds
+        // before the user touches a popup that should be gray") lived only at
+        // the presentation-exit site; this pass found the OTHER two entries
+        // putting an ungated bar into service:
+        //  - the empty start (no file argument, no session): the bar stayed
+        //    all-lit until the first WM_INITMENUPOPUP — clicking Edit opened
+        //    an all-gray dropdown and only THEN grayed the bar item (the
+        //    reported "menú vacío" shape, one click earlier than the 18.21
+        //    trap the popup-verdict pass fixed);
+        //  - the runtime language switch (Preferences > Language):
+        //    LangReload rebuilt the bar and left every gate behind — Mode /
+        //    CSV Columns / Encoding / Hex Layout / Syntax returned lit in the
+        //    states that gray them (the Lister behind the modal Preferences
+        //    showed the wrongly-lit families again).
+        // The re-gate rides the reload itself: marks first (UpdateViewMenu
+        // also recomputes the Structured verdict into s_bTreeHold — fresh,
+        // not the pre-reload cache), then the item gates + MenuAutoState +
+        // the family holds (UpdateMenuEnable) — the WM_INITMENUPOPUP order.
+        UpdateViewMenu();
+        UpdateMenuEnable();
+    }
 }
 
 static bool PosLookup(const WCHAR* pszPath, PosEntry* pE)
@@ -25446,7 +25827,13 @@ static void TV_ShowContextMenu(HWND hWnd, int x, int y)
                 }
                 else
                 {
-                    AppendMenuW(hAs, MF_STRING, e.id, e.psz);
+                    // 18.21: the children carry the selection gate like the
+                    // bar's Copy Advanced items do — the popup parent has
+                    // grayed with bSel since 6.22, but an item inside could
+                    // stay lit (the message-vs-state mismatch class of this
+                    // pass's field order: an item must never claim a command
+                    // the state refuses).
+                    AppendMenuW(hAs, MF_STRING | (bSel ? 0 : MF_GRAYED), e.id, e.psz);
                 }
             }
             AppendMenuW(hMenu, MF_POPUP | (bSel ? 0 : MF_GRAYED), (UINT_PTR)hAs, L"C&opy as");     // the popup is destroyed with hMenu
@@ -26666,6 +27053,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         SetCapture(hWnd);   // V5: enable drag-select
         SetFocus(hWnd);
         UpdateStatusBar();
+        UpdateMenuEnable();    // 18.21: the click's selection feeds the bar (see TV_ScrollCaret)
         return 0;
     }
     case WM_CONTEXTMENU:
@@ -26702,6 +27090,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         TV_InvalidateSelPainted(hWnd, pState);
         SetFocus(hWnd);
         UpdateStatusBar();
+        UpdateMenuEnable();    // 18.21: the word selection feeds the bar (see TV_ScrollCaret)
         return 0;
     }
     case WM_MBUTTONUP:
@@ -26735,6 +27124,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         }
         ReleaseCapture();   // V5: end drag-select
         UpdateStatusBar();
+        UpdateMenuEnable();    // 18.21: the drag's selection feeds the bar (see TV_ScrollCaret)
         return 0;
     case WM_MOUSEMOVE:
         // 13.03: image pan must run even when pState is null (ImagePresent
@@ -27016,6 +27406,14 @@ HMENU FindSubMenuWithCommand(HWND hWnd, UINT uCommand)
 // check for).
 static bool MenuEnablePopupHolding(HMENU hMenu, UINT uCmd, bool bOn);
 
+// 18.22: the Structured popup's family verdict (bJsonOk || bXmlOk), cached
+// here by UpdateViewMenu at the one place it is computed (the sniff walk is
+// a leading-whitespace scan — 18.18's cost note refuses running it twice per
+// refresh). UpdateMenuEnable re-applies it as a hold AFTER MenuAutoState, so
+// the family keeps the last word on its popup; between UpdateViewMenu runs
+// the item gates and the cached hold carry the same (equally fresh) verdict.
+static bool s_bTreeHold = false;
+
 
 /* -------------------------------------------------------------------------------------------- */
 // Marks the active view in the View menu (radio dot on one item, the rest
@@ -27095,11 +27493,12 @@ void UpdateViewMenu(void)
         const bool bXmlOk = (bTreePage && (g_iTreeMode == TREE_XML || TreeSniffXml()));
         EnableMenuItem(hBar, ID_VIEW_JSONTREE, MF_BYCOMMAND | (bJsonOk ? MF_ENABLED : MF_GRAYED));
         EnableMenuItem(hBar, ID_VIEW_XMLTREE, MF_BYCOMMAND | (bXmlOk ? MF_ENABLED : MF_GRAYED));
-        // 18.18 FIX (one-way-gray family): Structured lives inside Mode, whose
-        // items are gated by the page's shape — a hex/image page grayed both
-        // items AND had no popup hold, so the 15.02 pass grayed Structured and
-        // a later JSON/XML page never brought it back. Hold with the union of
-        // the two items' gates.
+        s_bTreeHold = (bJsonOk || bXmlOk);   // 18.22: cached for UpdateMenuEnable's post-verdict hold
+        // 18.18 FIX: Structured lives inside Mode, whose items are gated by the
+        // page's shape — a hex/image page grays both items, so the POPUP gets a
+        // hold with the union of the two items' gates (a format-structural hold:
+        // the family does not apply off-format). 18.20: the hold stays; the old
+        // 15.02 close-out that also touched it is gone.
         MenuEnablePopupHolding(hBar, ID_VIEW_JSONTREE, bJsonOk || bXmlOk);
 
         // Options (commands live on the Options popup; MF_BYCOMMAND walks the bar)
@@ -27179,39 +27578,65 @@ static inline void MenuEnableCmd(HMENU hBar, UINT uCmd, bool bOn)
     EnableMenuItem(hBar, uCmd, MF_BYCOMMAND | (bOn ? MF_ENABLED : MF_GRAYED));
 }
 
-// 15.02: a popup whose entries would ALL open grayed is dead weight on screen —
-// gray the popup item itself, bar level included. Deep first: an inner all-gray
-// popup has already been grayed when its parent's entries are judged, and
-// GetMenuState then reports it grayed. Gray-ONLY: it never re-enables, so the
-// per-popup holds in UpdateMenuEnable (Export, Encoding, Hex Layout, Find,
-// bookmarks...) keep their say; this pass only catches what they miss.
-static void MenuGrayAllGrayPopups(HMENU hMenu)
+// 18.21/18.22 (field orders: "Un item de menú debe estar desactivado si
+// todos sus hijos están desactivados" / "El Edit sigue mal. Revisa de nuevo
+// todos los menús"): a popup is EXACTLY as alive as its children — all gray →
+// gray (18.21), any live → enabled (18.22). The 18.21 rule was one-
+// directional (only ever GRAYED) while the same pass removed the hand-
+// written popup holds of the Edit / Copy Advanced / Find More / Bookmarks /
+// Export / Compare / Recent Files families — so a popup grayed once (the
+// empty start state, the Lister, the ZIP listing, a no-selection instant)
+// stayed gray FOREVER: a grayed bar item never opens, WM_INITMENUPOPUP can
+// never re-light it, and no hold remained to re-enable it (the exact trap
+// the 18.19 load-landing refresh documents at its own call site). The field
+// report's screenshot showed a loaded document, a 22-char selection — and a
+// dead "Edición" on the bar. The verdict is bidirectional now.
+// The display-mode family holds (Mode on the Lister/ZIP listing, CSV Columns
+// outside CSV mode, Encoding on the hex dump, Hex Layout off hex, Syntax on
+// non-text, Structured off-format) keep their own explicit spelling and the
+// LAST WORD: they re-run AFTER this pass in UpdateMenuEnable, so a family
+// held gray stays gray even when a stray child would stay lit (the Encoding
+// and Hex Layout children are not item-gated, so the verdict alone would
+// light those popups; the holds re-state the family's own gate).
+
+// 18.22: the rule itself. One recursive pass over the bar, run AFTER the
+// per-item gates: every popup is judged by its children (separators never
+// count; a child popup counts by its OWN effective state after its own
+// pass) — gray when every child is gray, ENABLED when any child is live.
+// The 18.19 transition-refresh sites keep the item states current at every
+// load / reset / view switch / CSV / tree / ZIP / Lister / clipboard / tab
+// transition and every selection-affecting input (18.21), so both
+// directions of the verdict are computed before any menu can open.
+static bool MenuAutoState(HMENU hMenu)
 {
+    bool bAnyLive = false;
     const int c = GetMenuItemCount(hMenu);
     for (int i = 0; i < c; i++)
     {
-        HMENU hSub = GetSubMenu(hMenu, i);
-        if (hSub == nullptr)
+        MENUITEMINFOW mii = { sizeof(mii), MIIM_FTYPE | MIIM_STATE | MIIM_SUBMENU };
+        if (!GetMenuItemInfoW(hMenu, (UINT)i, TRUE, &mii))
         {
-            continue;
+            continue;                       // unreadable item: leave it alone
         }
-        MenuGrayAllGrayPopups(hSub);
-        bool bAny = false;
-        const int cs = GetMenuItemCount(hSub);
-        for (int j = 0; j < cs && !bAny; j++)
+        if (mii.fType & MFT_SEPARATOR)
         {
-            const UINT st = GetMenuState(hSub, j, MF_BYPOSITION);
-            if (st == (UINT)-1 || (st & (MF_SEPARATOR | MF_GRAYED | MF_DISABLED)))
+            continue;                       // a separator is never "disabled"
+        }
+        if (mii.hSubMenu != nullptr)
+        {
+            const bool bSubLive = MenuAutoState(mii.hSubMenu);
+            if (bSubLive)
             {
-                continue;                       // separator, grayed item, or an all-gray popup the pass fixed above
+                bAnyLive = true;            // an openable child popup is a live item
             }
-            bAny = true;
+            EnableMenuItem(hMenu, (UINT)i, MF_BYPOSITION | (bSubLive ? MF_ENABLED : MF_GRAYED));
         }
-        if (!bAny)
+        else if (!(mii.fState & MFS_DISABLED))
         {
-            EnableMenuItem(hMenu, (UINT)i, MF_BYPOSITION | MF_GRAYED);
+            bAnyLive = true;
         }
     }
+    return bAnyLive;
 }
 
 // 7.03: enables / grays every command by what is on screen: no content = nothing to find, copy, export,
@@ -27229,9 +27654,24 @@ void UpdateMenuEnable(void)
         return;
     }
     const bool bBytes = (pFileBytes != nullptr && cbFile > 0);                          // something is loaded (a file or the clipboard)
-    const bool bContent = (bBytes && g_tv->pText != nullptr && g_tv->cch > 0);            // ...and it is on screen
+    const bool bContent = (bBytes && g_tv->pText != nullptr && g_tv->cch > 0);            // ...and it is decoded
     const bool bFile = (bBytes && g_szCurrentFile[0] != L'\0');                          // it comes from a file on disk
-    const bool bSel = (bContent && g_tv->iSelStart != g_tv->iSelEnd);
+    // 18.21 (field report: "Buscar más en lister tiene que estar desactivado"):
+    // "content decoded" (bContent) is not "a document has the screen" — the
+    // window can also be showing the Lister panel or the ZIP listing. Those
+    // entries clear the bytes today (ListerLoadDir and the ZIP list both run
+    // FreeFileBytesAndDocRaw), so bContent is false behind them NOW; but a
+    // decoded-document flag alone cannot say WHICH view owns the screen, and
+    // every find-family command below acts on the document ON SCREEN — the
+    // flag must say so itself, not lean on a side effect of the list loaders.
+    // One honest predicate, the Mode gate's context part (bModeMenu below is
+    // this SAME flag — one spelling, two uses): a document view is showing,
+    // not the Lister panel, not the ZIP listing. With it, Find More's
+    // children gray in the Lister and MenuAutoState (below) carries that to
+    // the popup item itself — in both directions.
+    const bool bDocView = (!g_bListerMode && !(g_bZipMode && !g_bZipReturn));
+    const bool bDocOnScreen = (bContent && bDocView);
+    const bool bSel = (bDocOnScreen && g_tv->iSelStart != g_tv->iSelEnd);                 // 18.21: a selection in a document that shows
     const bool bHex = (iView == VIEW_HEX);
 
     // File
@@ -27247,16 +27687,16 @@ void UpdateMenuEnable(void)
     MenuEnableCmd(hBar, ID_OPTIONS_PREFERENCES, true);
     CheckMenuItem(hBar, ID_OPTIONS_LOADSESSION, MF_BYCOMMAND | (g_bLoadSession ? MF_CHECKED : MF_UNCHECKED));
     MenuEnableCmd(hBar, ID_OPTIONS_LOADSESSION, true);
-    MenuEnableCmd(hBar, ID_FILE_EXPORT, bContent);
+    MenuEnableCmd(hBar, ID_FILE_EXPORT, bDocOnScreen);     // 18.21: the page that would export must be on screen
     MenuEnableCmd(hBar, ID_FILE_EXPORTSEL, bSel);
-    MenuEnablePopupHolding(hBar, ID_FILE_EXPORT, bContent);
+    // 18.21/18.22: the Export popup is not held by hand anymore — MenuAutoState
+    // grays it when both entries are gray, lights it when either applies.
     // 15.03: Properties / ADS also ride the Lister's selected file entry.
     MenuEnableCmd(hBar, ID_FILE_PROPERTIES, bFile || ListerSelFilePath(nullptr, 0));
     MenuEnableCmd(hBar, ID_FILE_COMPARE, bFile);
     MenuEnableCmd(hBar, ID_COMPARE_NEXT, bFile && g_cCmpHits > 0);
     MenuEnableCmd(hBar, ID_COMPARE_PREV, bFile && g_cCmpHits > 0);
-    MenuEnablePopupHolding(hBar, ID_FILE_COMPARE, bFile);
-    MenuEnableCmd(hBar, ID_FILE_PRINT, bContent);
+    MenuEnableCmd(hBar, ID_FILE_PRINT, bDocOnScreen);      // 18.21: prints the page on screen
     MenuEnableCmd(hBar, ID_FILE_VIEWCLIP, IsClipboardFormatAvailable(CF_UNICODETEXT) || IsClipboardFormatAvailable(CF_TEXT));
 
     // Edit
@@ -27288,53 +27728,115 @@ void UpdateMenuEnable(void)
     MenuEnableCmd(hBar, ID_COPY_BASE32, bSel && bHex);
     MenuEnableCmd(hBar, ID_COPY_HEXSTR, bSel && bHex);
     for (int i = 0; i < SYN_LANG_COUNT; i++)
-        MenuEnableCmd(hBar, kSynMenuIds[i], bContent && !bHex);
-    MenuEnablePopupHolding(hBar, ID_COPY_APPEND, bSel);
-    MenuEnableCmd(hBar, ID_SELECTALL, bContent);
-    MenuEnableCmd(hBar, ID_FIND, bContent);
-    MenuEnableCmd(hBar, ID_FINDNEXT, bContent);
-    MenuEnableCmd(hBar, ID_FIND_PREV, bContent);
-    MenuEnableCmd(hBar, ID_FIND_ALL, bContent);
-    MenuEnablePopupHolding(hBar, ID_FINDNEXT, bContent);
-    MenuEnableCmd(hBar, ID_EDIT_BOOKMARK, bContent);
-    MenuEnableCmd(hBar, ID_EDIT_NEXTBOOKMARK, bContent && g_cBookmarks > 0);
-    MenuEnableCmd(hBar, ID_EDIT_PREVBOOKMARK, bContent && g_cBookmarks > 0);
-    MenuEnablePopupHolding(hBar, ID_EDIT_NEXTBOOKMARK, bContent && g_cBookmarks > 0);
-    // 18.18 FIX (regression): the 15.02 gray-only close-out (MenuGrayAllGrayPopups)
-    // grayed the EDIT popup on the bar whenever every child was gray — the empty
-    // start state — and NOTHING ever re-enabled it: the per-popup holds below
-    // manage Edit's INNER popups (Copy Advanced / Find More / Bookmarks), not Edit
-    // itself, and the gray pass never re-enables. One dead pass later the Edit
-    // menu was unreachable for the whole session ("se ha quedado sin opciones:
-    // Copy, Paste..."). The popup directly holding ID_COPY IS Edit: a hold with
-    // the same gate as its items keeps the gray-with-no-content intent and
-    // resurrects the menu the moment content exists.
-    MenuEnablePopupHolding(hBar, ID_COPY, bContent);
+        MenuEnableCmd(hBar, kSynMenuIds[i], bDocOnScreen && !bHex);   // 18.21: highlight is for the document ON SCREEN
+    // 18.21/18.22: the Copy Advanced popup is not held by hand anymore — with
+    // no selection every child grays and the verdict grays the popup with
+    // them (the 18.21 field report's own example); with a selection the
+    // children light and the verdict re-opens the popup with them (18.22 —
+    // the one-directional 18.21 rule left it dead exactly here).
+    MenuEnableCmd(hBar, ID_SELECTALL, bDocOnScreen);
+    MenuEnableCmd(hBar, ID_FIND, bDocOnScreen);
+    MenuEnableCmd(hBar, ID_FINDNEXT, bDocOnScreen);
+    MenuEnableCmd(hBar, ID_FIND_PREV, bDocOnScreen);
+    MenuEnableCmd(hBar, ID_FIND_ALL, bDocOnScreen);
+    // 18.21 FIX: ID_FIND_REGEX was NEVER gated (UpdateMenuEnable skipped it
+    // since 6.00 — only its check mark was managed, in UpdateViewMenu), so
+    // the Find More popup always had a lit child and could never gray — half
+    // of the "Buscar más en lister está activo" report right here. It is a
+    // Find-family command on the document on screen; same gate as its
+    // siblings. (The Find dialog's "(default)" checkbox still sets the
+    // preference without a document — the preference surface stays reachable.)
+    MenuEnableCmd(hBar, ID_FIND_REGEX, bDocOnScreen);
+    MenuEnableCmd(hBar, ID_EDIT_BOOKMARK, bDocOnScreen);
+    // 18.19: Manage Bookmarks... is Edit-family too — bookmarks are
+    // page-relative and die with the page, so with no content on screen the
+    // manager opens an empty list and can do nothing.
+    MenuEnableCmd(hBar, ID_EDIT_BOOKMARKS, bDocOnScreen);
+    MenuEnableCmd(hBar, ID_EDIT_NEXTBOOKMARK, bDocOnScreen && g_cBookmarks > 0);
+    MenuEnableCmd(hBar, ID_EDIT_PREVBOOKMARK, bDocOnScreen && g_cBookmarks > 0);
+    // 18.24: Edit > Decode — the decode chain's menus. The formats and AUTO
+    // decode a TEXT page on screen: the Enter step's own guard list as a gate
+    // (not hex, not image, not the harvested doc text, not the structured
+    // tree), so the menu says what the handlers enforce. RESET only needs the
+    // chain's shown layer: it answers from ANY view the decoded layer landed
+    // in (hex included) — the way back may never gray away while it is the
+    // only exit from a decoded state.
+    // 18.25: the busy states join the gate — the handler's guard list (g_pJob,
+    // g_bInByteSearch, g_bWFActive, g_bExportBusy) used to let the formats and
+    // AUTO stay LIT while a worker owned the buffer, and a pick then died
+    // silently in the handler's guard. Gray while busy: the menu says what the
+    // handler enforces, on every state it enforces.
+    const bool bDecode = (bDocOnScreen && !bHex && !g_bDocMode && g_iTreeMode == TREE_NONE
+                          && g_pJob == nullptr && !g_bInByteSearch && !g_bWFActive && !g_bExportBusy);
+    const bool bDecChain = (bDocView && bBytes
+                            && DecChainText((const unsigned char*)pFileBytes, (size_t)cbFile) != nullptr);
+    MenuEnableCmd(hBar, ID_DECODE_AUTO, bDecode);
+    MenuEnableCmd(hBar, ID_DECODE_RESET, bDecChain);
+    MenuEnableCmd(hBar, ID_DECODE_BASE64, bDecode);
+    MenuEnableCmd(hBar, ID_DECODE_B64URL, bDecode);
+    MenuEnableCmd(hBar, ID_DECODE_QP, bDecode);
+    MenuEnableCmd(hBar, ID_DECODE_HEX, bDecode);
+    MenuEnableCmd(hBar, ID_DECODE_PERCENT, bDecode);
+    MenuEnableCmd(hBar, ID_DECODE_UU, bDecode);
+    MenuEnableCmd(hBar, ID_DECODE_XX, bDecode);
+    MenuEnableCmd(hBar, ID_DECODE_YENC, bDecode);
+    MenuEnableCmd(hBar, ID_DECODE_A85, bDecode);
+    MenuEnableCmd(hBar, ID_DECODE_PEM, bDecode);
+    // 18.24: Edit > File Operations — the Lister's file commands on the bar.
+    // The same predicates the 18.23 context-popup gates enforce (the selection
+    // probe with the focused-row fallback, the CF_HDROP paste), one spelling:
+    // in document mode they gray as a family and the verdict grays the popup,
+    // in the Lister the popup carries the live file work — the reported "menú
+    // Edit vacío en el lister" dies here.
+    int aSelProbeBar[1];
+    const bool bListerSel = (g_bListerMode && ListerCollectSelection(aSelProbeBar, 1) > 0);
+    MenuEnableCmd(hBar, ID_LV_CUT, bListerSel);
+    MenuEnableCmd(hBar, ID_LV_COPY, bListerSel);
+    MenuEnableCmd(hBar, ID_LV_PASTE, g_bListerMode && IsClipboardFormatAvailable(CF_HDROP));
+    MenuEnableCmd(hBar, ID_LV_RENAME, bListerSel);
+    MenuEnableCmd(hBar, ID_LV_COPYTO, bListerSel);
+    MenuEnableCmd(hBar, ID_LV_MOVETO, bListerSel);
+    MenuEnableCmd(hBar, ID_LV_DELETE, bListerSel);
+    MenuEnableCmd(hBar, ID_LV_NEWFOLDER, g_bListerMode);
+    MenuEnableCmd(hBar, ID_LISTER_COPYLIST, g_bListerMode);
+    MenuEnableCmd(hBar, ID_LISTER_COPYLIST_TAGGED, g_bListerMode);
+    // 18.21/18.22: no hand-written holds on Edit / Find More / Copy Advanced /
+    // Bookmarks anymore — MenuAutoState (the call at the end of this function)
+    // derives every popup's state from the item gates above, in BOTH
+    // directions: gray when all children gray (the 18.21 contract), enabled
+    // when any child applies (18.22 — without it a popup grayed once could
+    // never re-light). "Menú vacío" cannot come back through it: a grayed
+    // popup ITEM is visible as grayed, not clickable and empty — and it
+    // re-lights the moment any child applies (the gates re-run on every
+    // content / view / Lister / ZIP transition since 18.19).
 
     // Search
-    MenuEnableCmd(hBar, ID_SEARCH_GOTO, bContent);
+    MenuEnableCmd(hBar, ID_SEARCH_GOTO, bDocOnScreen);    // 18.21: jumps in the document on screen
     MenuEnableCmd(hBar, ID_SEARCH_BYTES, bBytes);
-    MenuEnableCmd(hBar, ID_SEARCH_STATS, bContent);
-    MenuEnableCmd(hBar, ID_INSPECT_CHAR, bContent);
+    MenuEnableCmd(hBar, ID_SEARCH_STATS, bDocOnScreen);   // 18.21: statistics of the page on screen
+    MenuEnableCmd(hBar, ID_INSPECT_CHAR, bDocOnScreen);   // 18.21: the caret's character, on the screen
 
     // View
-    // 18.18 FIX (regression): View > Mode is the ONLY way to change the display
-    // mode, but every item was gated on bBytes — with no content the Mode popup
-    // went all-gray and the 15.02 gray-only pass grayed it; gray is one-way, so
-    // a mode chosen once in an empty state stayed dead forever. The mode is a
-    // viewer STATE, not a content-dependent command: Text / Hex / CSV stay
-    // enabled on an empty viewer (ApplyView shows an empty view and the mark
-    // rides along), and Image keeps only the Lister refusal (15.02 — the Lister
-    // preview cannot show an image view; its handler refuses politely).
-    MenuEnableCmd(hBar, ID_VIEW_MODE_TEXT, true);
-    MenuEnableCmd(hBar, ID_VIEW_HEX, true);
-    MenuEnableCmd(hBar, ID_VIEW_IMAGE, !g_bListerMode);            // 15.02: the Lister preview cannot show an image view
-    MenuEnableCmd(hBar, ID_VIEW_CSV, true);
+    // 18.20 FIX (field report: "View -> Mode está activo en lister donde no
+    // aplicar"): Mode re-renders a DOCUMENT — on the Lister panel and the ZIP
+    // listing there is no document to render, so every item AND the popup gray
+    // there (the Image handler already refused in the Lister; 15.02). An EMPTY
+    // viewer keeps them enabled: the mode is a viewer STATE, chosen before the
+    // next load lands (the 18.18 rationale, untouched).
+    // 18.21: bModeMenu rides bDocView — the same flag the find family gates
+    // on above; one spelling of "a document view is showing".
+    const bool bModeMenu = bDocView;
+    MenuEnableCmd(hBar, ID_VIEW_MODE_TEXT, bModeMenu);
+    MenuEnableCmd(hBar, ID_VIEW_HEX, bModeMenu);
+    MenuEnableCmd(hBar, ID_VIEW_IMAGE, bModeMenu);               // 15.02: the Lister preview cannot show an image view
+    MenuEnableCmd(hBar, ID_VIEW_CSV, bModeMenu);
+    // 18.22: the Mode popup's hold moved below — after the MenuAutoState
+    // verdict, with the other display-mode family holds (last word).
     // 18.18 FIX: CSV Columns was half-alive outside CSV mode — Sort / Filter /
     // Clear were gated but Number Format (F9) never was, so the popup always had
-    // an enabled child and the 15.02 gray pass never grayed it. NUMFMT rides the
-    // same gate as its siblings and the popup itself gets a hold on g_bCsvMode:
-    // active in CSV mode, gray everywhere else (the user-visible contract).
+    // an enabled child outside CSV mode. NUMFMT rides the same gate as its
+    // siblings and the popup itself gets a hold on g_bCsvMode: active in CSV
+    // mode, gray everywhere else (the user-visible contract).
     MenuEnableCmd(hBar, ID_CSV_SORT, g_bCsvMode && g_csvValid);          // 9.01
     MenuEnableCmd(hBar, ID_CSV_FILTER, g_bCsvMode && g_csvValid);
     MenuEnableCmd(hBar, ID_CSV_CLEAR, g_bCsvMode && g_csvValid);
@@ -27345,14 +27847,21 @@ void UpdateMenuEnable(void)
     // CSV mode it copied whatever text was on screen instead of a table. The
     // handler refused politely; the menu now says the same thing.
     MenuEnableCmd(hBar, ID_CSV_EXPORT_VIEW, g_bCsvMode && g_csvValid);   // 18.10
-    MenuEnablePopupHolding(hBar, ID_CSV_SORT, g_bCsvMode);               // 18.18: the CSV Columns popup, CSV mode only
-    MenuEnablePopupHolding(hBar, ID_VIEW_ANSI, bBytes && !bHex);                        // Encoding: meaningless on the hex dump
-    MenuEnablePopupHolding(hBar, ID_HEX_BPL8, bContent && bHex);                        // Hex Layout: hex only
-    // 18.18 FIX (same one-way-gray family): Syntax Highlight's items are gated on
-    // bContent && !bHex but its POPUP had no hold — one visit to the hex view
-    // grayed it for good (the pass never re-enables), and back in text the
-    // re-enabled items sat behind a dead popup. Hold with the items' own gate.
-    MenuEnablePopupHolding(hBar, ID_SYN_NONE, bContent && !bHex);
+    // 18.22: the CSV Columns / Encoding / Hex Layout / Syntax popup holds
+    // moved below — after the MenuAutoState verdict, together (last word).
+    // 18.20 FIX (field report: "Vista dividida no tiene sentido activado en
+    // lister"): the split handler's own gate is SplitIsAllowed (text views
+    // only — not hex/image/WS7/CSV/tree, not the Lister, not the ZIP list);
+    // the menu item now says the same thing the moment it stops applying. A
+    // split that is ON stays enabled whatever the state: the only live
+    // command then is to turn it OFF (LayoutEdit self-heals the impossible
+    // combos; while one is on screen its exit must stay reachable — the
+    // one-way-gray lesson).
+    MenuEnableCmd(hBar, ID_VIEW_SPLIT, g_bSplitView || SplitIsAllowed());
+    // 18.20: synchronized scroll needs a split on screen to act on; without
+    // one the flag is a stored preference for the NEXT split — not a command
+    // that applies now.
+    MenuEnableCmd(hBar, ID_VIEW_SPLIT_SYNC, g_bSplitView);
     MenuEnableCmd(hBar, ID_VIEW_NEXTPAGE, bFile && ((ULONGLONG)g_qwBase + ((cbFile < PageCapBytes()) ? cbFile : PageCapBytes())) < g_cbFileTotal);
     MenuEnableCmd(hBar, ID_VIEW_PREVPAGE, bFile && g_qwBase > 0);
     MenuEnableCmd(hBar, ID_VIEW_REFRESH, bFile);
@@ -27365,11 +27874,43 @@ void UpdateMenuEnable(void)
     MenuEnableCmd(hBar, ID_VIEW_WRAPWIDTH, !bHex);
     MenuEnableCmd(hBar, ID_VIEW_FREEZECOLS, !bHex);
     MenuEnableCmd(hBar, ID_VIEW_WHITESPACE, !bHex);
-    MenuEnableCmd(hBar, ID_OPTIONS_FILTER, bContent && !bHex);
-    MenuEnableCmd(hBar, ID_OPTIONS_HILITEALL, bContent);
+    MenuEnableCmd(hBar, ID_OPTIONS_FILTER, bDocOnScreen && !bHex);   // 18.21: filters the page on screen
+    MenuEnableCmd(hBar, ID_OPTIONS_HILITEALL, bDocOnScreen);         // 18.21: highlights the document on screen
 
-    // 15.02: the general close-out — no popup opens all-gray (see the helper above)
-    MenuGrayAllGrayPopups(hBar);
+    // 18.22 (the field order of this pass: "El Edit sigue mal. Revisa de
+    // nuevo todos los menús"): the popup verdict is BIDIRECTIONAL — every
+    // popup is exactly as alive as its children: gray when every child is
+    // gray (18.21's own rule), ENABLED when any child is live (18.22's half,
+    // which 18.21 never wrote and which killed the Edit / Copy Advanced /
+    // Find More / Bookmarks / Export / Compare / Recent Files popups the
+    // moment they went all-gray once). Computed from the item states written
+    // above, never from content heuristics — the popup can never disagree
+    // with the items it summarizes.
+    MenuAutoState(hBar);
+
+    // 18.22: the display-mode family holds keep their explicit spelling and
+    // the LAST WORD, applied AFTER the verdict (18.21's order claim, made
+    // literally true): Mode on the Lister/ZIP listing (18.20), CSV Columns
+    // outside CSV mode (18.18), Encoding on the hex dump / with no bytes,
+    // Hex Layout off hex / off-screen (18.21), Syntax on non-text (18.18),
+    // Structured off-format (18.18, via UpdateViewMenu's cached verdict —
+    // no second JSON/XML sniff here). Their children are not item-gated in
+    // every family, so the verdict alone would light these popups; the
+    // holds re-state the family's own gate. In every other family the
+    // children's own gates compute the same verdict, and the hold is the
+    // redundancy it has been since 18.18.
+    MenuEnablePopupHolding(hBar, ID_VIEW_MODE_TEXT, bModeMenu);   // the Mode popup as a unit — dead on the Lister/ZIP list
+    MenuEnablePopupHolding(hBar, ID_CSV_SORT, g_bCsvMode);        // the CSV Columns popup, CSV mode only
+    MenuEnablePopupHolding(hBar, ID_VIEW_ANSI, bBytes && !bHex);  // Encoding: meaningless on the hex dump
+    MenuEnablePopupHolding(hBar, ID_HEX_BPL8, bDocOnScreen && bHex);   // Hex Layout — hex only, the page ON SCREEN
+    MenuEnablePopupHolding(hBar, ID_SYN_NONE, bDocOnScreen && !bHex);  // Syntax — a text-page feature
+    MenuEnablePopupHolding(hBar, ID_VIEW_JSONTREE, s_bTreeHold);  // Structured — UpdateViewMenu's cached verdict
+    // 18.21: the popup states are visible ON the bar now ("que se visualice"):
+    // EnableMenuItem does not repaint a shown menu bar by itself, so the
+    // pixels follow the states at the same refresh that computed them.
+    // Pure bar-strip repaint; a no-op when no bar is attached (presentation
+    // mode detaches it — the entry guard above has already left).
+    DrawMenuBar(hWndMain);
 }
 
 
@@ -27426,6 +27967,12 @@ void SetView(int iNewView)
     }
     iView = iNewView;
     UpdateViewMenu();
+    // 18.19/18.20 FIX (the popup-hold family): a view switch flips bHex / leaves
+    // the CSV and tree modes — the gates of the Encoding / Hex Layout / Syntax /
+    // CSV Columns / Mode popups. The next WM_INITMENUPOPUP only fires for a
+    // popup the user can OPEN (a grayed one stays unreachable), so the holds
+    // cannot wait for it: the refresh must ride the transition itself.
+    UpdateMenuEnable();
     if (ShowViewSafely())
     {
         // 9.09 (3rd pass): a text→text switch rebuilt the FULL page but left
@@ -27458,6 +28005,7 @@ void SetView(int iNewView)
             FilterClear(false);         // 9.10: the hex fallback must drop the stale filter (same rule as the direct hex path)
         }
         UpdateViewMenu();
+        UpdateMenuEnable();              // 18.19: the hex fallback flips bHex too
         if (ShowViewSafely())
         {
             RebindBookmarksToView();
@@ -28516,14 +29064,12 @@ static INT_PTR CALLBACK FindDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPAR
     {
     case WM_INITDIALOG:
     {
-        ScaleDialog(hDlg);
+        ScaleDialog(hDlg);                   // 18.21: its tail installs the app icon ("Al diálogo find le falta el icono de 4More")
         // seed the combobox with the persisted history (most recent first)
+        // — 18.21: HistFillCombo is the ONE seeder now, shared with Find
+        // Bytes / Find in Files / Go To (the "unifica" field order).
+        HistFillCombo(hDlg, IDC_FIND_COMBO, &g_szFindHist[0][0], 128, g_cFindHist);
         HWND hCombo = GetDlgItem(hDlg, IDC_FIND_COMBO);
-        for (int i = 0; i < g_cFindHist && i < kHistMax; i++)
-        {
-            if (g_szFindHist[i][0] != L'\0')
-                ComboBox_AddString(hCombo, g_szFindHist[i]);
-        }
         // the CURRENT pattern sits in the edit field, preselected (like the old dialog)
         SetWindowTextW(hCombo, szFind);
         SendMessageW(hCombo, CB_SETEDITSEL, 0, MAKELPARAM(0, -1));
@@ -28582,12 +29128,10 @@ static INT_PTR CALLBACK FindDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPAR
             if (szFind[0] != L'\0')
             {
                 HistPushW(&g_szFindHist[0][0], 128, &g_cFindHist, 128, szFind);   // 17.00: visible history, pushed here too
-                // refresh the combobox so the new head shows
-                HWND hCombo = GetDlgItem(hDlg, IDC_FIND_COMBO);
-                ComboBox_ResetContent(hCombo);
-                for (int i = 0; i < g_cFindHist && i < kHistMax; i++)
-                    if (g_szFindHist[i][0] != L'\0') ComboBox_AddString(hCombo, g_szFindHist[i]);
-                SetWindowTextW(hCombo, szFind);
+                // refresh the combobox so the new head shows (18.21: the ONE
+                // seeder spelling, the same call the init arm uses)
+                HistFillCombo(hDlg, IDC_FIND_COMBO, &g_szFindHist[0][0], 128, g_cFindHist);
+                SetWindowTextW(GetDlgItem(hDlg, IDC_FIND_COMBO), szFind);
                 const bool bPrev = (GetKeyState(VK_SHIFT) < 0);
                 if (bPrev) SearchPrev(false);
                 else SearchNext(hWndMain, false);
@@ -30399,6 +30943,7 @@ void ApplyTreeMode(int iMode)
         g_iTreeMode = TREE_NONE;
     }
     UpdateViewMenu();
+    UpdateMenuEnable();          // 18.19: the tree toggle flips the Structured popup's hold
 }
 
 // 17.02: the mode's keyboard owner: ESC returns to the text (the frame's
@@ -31212,19 +31757,23 @@ static void CsvSortCmd(void)                    // F6: asc > desc > off, on the 
 
 struct TextPromptInfo { const WCHAR* pszTitle; const WCHAR* pszLabel; const WCHAR* pszHelp; WCHAR* pszBuf; int cchBuf; };
 
-// One small text prompt on the Go To dialog's template (radios hidden, captions replaced).
+// 18.21: the prompt rides its OWN template (IDD_PROMPT) — it borrowed
+// IDD_GOTO since V4, hiding the Line/Offset radios and relabelling the
+// statics at open time. The Go To dialog grows its pattern-history combo
+// (IDC_GOTO_COMBO) this pass; the prompt keeps a plain edit and its
+// template no longer carries the radios to hide. Same texts, same OK /
+// Cancel contract — the 18.15 "&Go button stays translated" lesson
+// carries over (the template's buttons are the translated ones).
 static INT_PTR CALLBACK TextPromptProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 {
     switch (message)
     {
     case WM_INITDIALOG:
     {
-        ScaleDialog(hDlg);                   // 16.00: scale to the global factor (ONCE, at init)
+        ScaleDialog(hDlg);                   // 16.00: scale to the global factor (ONCE, at init); 18.21: app icon rides its tail
         TextPromptInfo* pi = (TextPromptInfo*)lParam;
         SetWindowLongPtrW(hDlg, DWLP_USER, (LONG_PTR)pi);
         SetWindowTextW(hDlg, pi->pszTitle);
-        ShowWindow(GetDlgItem(hDlg, IDC_GOTO_LINE), SW_HIDE);
-        ShowWindow(GetDlgItem(hDlg, IDC_GOTO_OFFS), SW_HIDE);
         int nStatic = 0;
         for (HWND h = GetWindow(hDlg, GW_CHILD); h != nullptr; h = GetWindow(h, GW_HWNDNEXT))
         {
@@ -31241,9 +31790,9 @@ static INT_PTR CALLBACK TextPromptProc(HWND hDlg, UINT message, WPARAM wParam, L
         // overwrote the template's ALREADY-TRANSLATED "&Go" with an English
         // literal after ScaleDialog/LangDialog had run. The template's button
         // (translated with every other caption) is the one spelling.
-        SetDlgItemTextW(hDlg, IDC_GOTO_EDIT, pi->pszBuf);
-        SendDlgItemMessageW(hDlg, IDC_GOTO_EDIT, EM_SETSEL, 0, -1);
-        SetFocus(GetDlgItem(hDlg, IDC_GOTO_EDIT));
+        SetDlgItemTextW(hDlg, IDC_PROMPT_EDIT, pi->pszBuf);
+        SendDlgItemMessageW(hDlg, IDC_PROMPT_EDIT, EM_SETSEL, 0, -1);
+        SetFocus(GetDlgItem(hDlg, IDC_PROMPT_EDIT));
         return FALSE;
     }
     case WM_COMMAND:
@@ -31253,7 +31802,7 @@ static INT_PTR CALLBACK TextPromptProc(HWND hDlg, UINT message, WPARAM wParam, L
         {
             TextPromptInfo* pi = (TextPromptInfo*)GetWindowLongPtrW(hDlg, DWLP_USER);
             if (pi != nullptr)
-                GetDlgItemTextW(hDlg, IDC_GOTO_EDIT, pi->pszBuf, pi->cchBuf);
+                GetDlgItemTextW(hDlg, IDC_PROMPT_EDIT, pi->pszBuf, pi->cchBuf);
             EndDialog(hDlg, IDOK);
             return TRUE;
         }
@@ -31281,7 +31830,7 @@ static void CsvFilterCmd(void)                  // F7: filter rows by the column
     TextPromptInfo pi = { title, L"Filter:",
         L"Operators: text / ~text (contains), !text (exclude), =text (exact), >N >=N <N <=N (numeric). Empty = clear.",
         buf, (int)_countof(buf) };
-    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_GOTO), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
+    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_PROMPT), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
         return;
     if (buf[0] == L'\0') { g_csvFilCol = -1; g_csvFilPat[0] = L'\0'; }
     else { g_csvFilCol = c; lstrcpynW(g_csvFilPat, buf, (int)_countof(g_csvFilPat)); }
@@ -31482,6 +32031,10 @@ void ApplyCsvMode(bool bOn)
         if (pFileBytes != nullptr && cbFile > 0)
             ShowViewSafely();
         UpdateViewMenu();
+        // 18.19: leaving CSV re-grays the CSV Columns popup on the bar (the
+        // hold rides g_bCsvMode; a transition refresh is the only way a popup
+        // the pass grayed earlier comes back / goes away deterministically).
+        UpdateMenuEnable();
         return;
     }
     g_csvPrn = false;
@@ -31585,6 +32138,7 @@ void ApplyCsvMode(bool bOn)
     g_csvValid = true;
     CsvRender(-1, -1);
     UpdateViewMenu();
+    UpdateMenuEnable();          // 18.19: entering CSV lights the CSV Columns popup on the bar
 }
 
 
@@ -32880,30 +33434,33 @@ INT_PTR CALLBACK GoToProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
     switch (message)
     {
     case WM_INITDIALOG:
-        ScaleDialog(hDlg);                   // 16.00: scale to the global factor (ONCE, at init)
+        ScaleDialog(hDlg);                   // 16.00: scale to the global factor (ONCE, at init); 18.21: app icon rides its tail
         CheckRadioButton(hDlg, IDC_GOTO_LINE, IDC_GOTO_OFFS, IDC_GOTO_LINE);
-        // 5.9.2: prefill the CURRENT line (was always "1"): the dialog
-        // usually opens to move from where you are, and the caret line is
-        // the natural starting point. Preselected, so typing replaces it.
+        // 18.21 (field order: "no te limites solo a las que yo digo"): the
+        // [GotoHistory] was pushed, saved and reloaded since 14.02 — and
+        // never once SHOWN. The Go To edit is a combo now; the dropdown
+        // lists the history, the edit keeps the 5.9.2 prefill (the caret's
+        // line, preselected so typing replaces it).
+        HistFillCombo(hDlg, IDC_GOTO_COMBO, &g_szGotoHist[0][0], 80, g_cGotoHist);
         {
             WCHAR szCur[24];
             DWORD dwStart = 0, dwEnd = 0;
             EditGetSel(dwStart, dwEnd);
             int iLine = TV_LineFromChar((int)dwEnd);
             U64ToWide(szCur, (ULONGLONG)((iLine > 0) ? iLine + 1 : 1));
-            SetDlgItemTextW(hDlg, IDC_GOTO_EDIT, szCur);
+            SetDlgItemTextW(hDlg, IDC_GOTO_COMBO, szCur);
         }
-        SendDlgItemMessageW(hDlg, IDC_GOTO_EDIT, EM_SETSEL, 0, -1);
+        SendDlgItemMessageW(hDlg, IDC_GOTO_COMBO, CB_SETEDITSEL, 0, MAKELPARAM(0, -1));
         // 16.02: the first tab stop of the template is the "Line" radio, so returning TRUE left the focus THERE
-        // and the digits the user typed (over the preselected number) went nowhere. Focus the edit, like
-        // TextPromptProc does with the same template, and say so by returning FALSE.
-        SetFocus(GetDlgItem(hDlg, IDC_GOTO_EDIT));
+        // and the digits the user typed (over the preselected number) went nowhere. Focus the combo, like
+        // TextPromptProc does with its edit, and say so by returning FALSE.
+        SetFocus(GetDlgItem(hDlg, IDC_GOTO_COMBO));
         return (INT_PTR)FALSE;
     case WM_COMMAND:
         if (LOWORD(wParam) == IDOK)
         {
             WCHAR szValue[80];
-            GetDlgItemTextW(hDlg, IDC_GOTO_EDIT, szValue, _countof(szValue));
+            GetDlgItemTextW(hDlg, IDC_GOTO_COMBO, szValue, _countof(szValue));
             ULONGLONG qwVal = 0;
             const int iKind = ParseGotoText(szValue, &qwVal);
             if (iKind == 0)
@@ -33296,20 +33853,29 @@ INT_PTR CALLBACK FindBytesProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lP
     {
     case WM_INITDIALOG:
         {
-            ScaleDialog(hDlg);               // 16.00: scale to the global factor (ONCE, at init)
+            ScaleDialog(hDlg);               // 16.00: scale to the global factor (ONCE, at init); 18.21: app icon rides its tail
+            // 18.21 (field order: "En buscar bytes falta el combo con el
+            // histórico de patrones como en buscar"): IDC_BYTES_COMBO now —
+            // the dropdown lists [BytesHistory], the seed keeps the 17.14
+            // rule (last pattern first, history head as the fallback).
+            HistFillCombo(hDlg, IDC_BYTES_COMBO, &g_szBytesHist[0][0], 128, g_cBytesHist);
             const WCHAR* seed = g_szBytesPattern;   // 17.14: g_szBytesPattern is WCHAR[128] — never null
             if (seed[0] == L'\0' && g_cBytesHist > 0)
                 seed = g_szBytesHist[0];
-            SetDlgItemTextW(hDlg, IDC_BYTES_EDIT, seed);   // 17.14: seed is always an array addr (g_szBytesPattern or g_szBytesHist[0])
+            SetDlgItemTextW(hDlg, IDC_BYTES_COMBO, seed);   // 17.14: seed is always an array addr (g_szBytesPattern or g_szBytesHist[0])
         }
         CheckDlgButton(hDlg, IDC_BYTES_HEX, g_bBytesHex ? BST_CHECKED : BST_UNCHECKED);
-        SendDlgItemMessageW(hDlg, IDC_BYTES_EDIT, EM_SETSEL, 0, -1);
+        // 18.21: a combo's edit child answers CB_SETEDITSEL, not EM_SETSEL —
+        // the old SendDlgItemMessageW(EM_SETSEL) on a combo address is a silent
+        // no-op (the same class of message-vs-window mismatch IDD_FIND taught
+        // in 17.00).
+        SendDlgItemMessageW(hDlg, IDC_BYTES_COMBO, CB_SETEDITSEL, 0, MAKELPARAM(0, -1));
         return (INT_PTR)TRUE;
     case WM_COMMAND:
         if (LOWORD(wParam) == IDOK)
         {
             WCHAR szPat[_countof(g_szBytesPattern)];
-            GetDlgItemTextW(hDlg, IDC_BYTES_EDIT, szPat, _countof(szPat));
+            GetDlgItemTextW(hDlg, IDC_BYTES_COMBO, szPat, _countof(szPat));
             if (szPat[0] == L'\0')
             {
                 AppMsgBox(hDlg, Tr(L"Enter a pattern."), Tr(L"Find Bytes"), MB_OK | MB_ICONWARNING);
@@ -34126,6 +34692,11 @@ void ViewClipboardAsFile(void)
         AppMsgBox(hWndMain, L"Not enough memory to show the clipboard.", szTitle, MB_OK | MB_ICONERROR);
         ResetViewer();
     }
+    // 18.19 (the Edit-menu family): the clipboard view builds its bytes on the
+    // UI thread and lands them HERE — not through ApplyLoadResult. The
+    // ResetViewer at the top refreshed with the empty state; the content that
+    // followed needs its own refresh or the bar keeps the cleared-state holds.
+    UpdateMenuEnable();
 }
 
 
@@ -35183,6 +35754,10 @@ static void ZipRefreshView(void)
         LvShow(true, true);
     }
     TabStripInvalidate();
+    // 18.19 (the Edit-menu family): the archive list replaced the on-screen
+    // content — the bar's popup holds follow (ESC from a member, sibling nav,
+    // nested pop all land here).
+    UpdateMenuEnable();
 }
 
 // 11.04: the viewer-to-listing transitions must not carry text-view state:
@@ -35706,6 +36281,10 @@ void EnterZipMode(LPCWSTR pszPath)
     ZipRefreshView();
     ZipFocusSel();     // 9.08: the backwards entry may have picked the last row — bring it into view
     AddRecentEntry(pszPath);
+    // 18.19 (the Edit-menu family): the archive list REPLACED the on-screen
+    // content without a load landing (the divert happens before
+    // ApplyLoadResult) — the bar's popup holds need the transition refresh.
+    UpdateMenuEnable();
     // 14.02 P1.3: Office/ODF/EPUB → open the primary content member as document text
     if (!bEnterBack && g_pZip != nullptr)
     {
@@ -36447,6 +37026,9 @@ static void ZipApplyExtractResult(ZipExtractJob* pJob)
     TabStripInvalidate();           // 11.00
     UpdateStatusBar(true);
     StatusFlash(Tr(L"ZIP member in memory — ESC returns to the archive list."));
+    // 18.19 (the Edit-menu family): the member landed through THIS path, not
+    // ApplyLoadResult — the same transition refresh the file loads got.
+    UpdateMenuEnable();
     delete pJob;
 }
 
@@ -36796,6 +37378,10 @@ static void ListerRefreshView(void)
         LvShow(true, false);
     }
     TabStripInvalidate();
+    // 18.19 (the Edit-menu family): every Lister transition (enter, ESC out of
+    // a ZIP, mask/sort/refresh, scan landing) rebuilds the view through HERE —
+    // the bar's popup holds follow the content swap.
+    UpdateMenuEnable();
 }
 
 
@@ -36855,6 +37441,8 @@ static int ListerCollectSelection(int* piOut, int nMax)
             {
                 if (n < nMax)
                     piOut[n++] = i;
+                if (n >= nMax)
+                    break;                 // 18.25: the cap is the return value's cap — stop walking a 10k-row selection at the first hit (the nMax=1 probes run on every click/drag/menu refresh)
             }
         }
     }
@@ -37118,7 +37706,7 @@ static void ListerOpRename(void)
     TextPromptInfo pi = { Tr(L"Rename"), Tr(L"New name:"),
         L"Enter the new file or folder name (same directory).",
         newName, (int)_countof(newName) };
-    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_GOTO), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
+    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_PROMPT), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
         return;
     // Strip path separators from the name
     for (WCHAR* q = newName; *q; q++)
@@ -37218,7 +37806,7 @@ static void ListerOpNewFolder(void)
     TextPromptInfo pi = { Tr(L"New folder"), Tr(L"Name:"),
         L"Create a folder in the current Lister directory.",
         name, (int)_countof(name) };
-    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_GOTO), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
+    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_PROMPT), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
         return;
     for (WCHAR* q = name; *q; q++)
         if (*q == L'\\' || *q == L'/')
@@ -37529,7 +38117,7 @@ static void ListerTagMatching(void)
     lstrcpynW(buf, g_szListerTagPat, (int)_countof(buf));
     TextPromptInfo pi = { Tr(L"Tag files matching regex"), Tr(L"Regex:"),
         L"Regular expression (ECMAScript, case-insensitive) searched in each name, e.g. \\.(c|h)$", buf, (int)_countof(buf) };
-    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_GOTO), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
+    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_PROMPT), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
         return;
     lstrcpynW(g_szListerTagPat, buf, (int)_countof(g_szListerTagPat));
     if (g_szListerTagPat[0] == 0)
@@ -37588,7 +38176,7 @@ static void ListerMaskCmd(void)
     TextPromptInfo pi = { Tr(L"Filter files by mask"), Tr(L"Mask:"),
         L"DOS masks separated by ; (e.g. *.cpp;*.h). Plain text matches anywhere in the name. Empty = show all.",
         buf, (int)_countof(buf) };
-    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_GOTO), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
+    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_PROMPT), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
         return;
     WCHAR out[96] = {};
     int n = 0;
@@ -39757,13 +40345,27 @@ static void TogglePresentationMode(void)
         // 18.15 FIX: destroy the detached translated bar (SetMenu(nullptr) does not) — it leaked every enter/leave cycle
         if (g_present.hMenuSaved != nullptr)
         {
+            // 18.20: the saved bar owns the dynamic popups (Recent Files /
+            // Encoding > Code Pages) — the same stale-handle rule as the
+            // language reload: forget them BEFORE the tree dies, so the
+            // LangApplyUI reload below rebuilds both into the fresh bar
+            // instead of leaving dead handles for RebuildRecentMenu /
+            // EncUpdateMenuChecks to write through.
+            g_hRecentMenu = nullptr;
+            EncMenuForget();
             DestroyMenu(g_present.hMenuSaved);
             g_present.hMenuSaved = nullptr;
         }
-        // the menu bar comes back from the class's own menu (the registered class menu)
-        HMENU hBar = LoadMenuW(hInst, MAKEINTRESOURCEW(IDC_MY4MORE));
-        if (hBar != nullptr) SetMenu(hWndMain, hBar);
-        LangApplyUI();             // 17.19: the fresh bar is English — re-translate it (Recent/Encoding too)
+        // 18.20: ONE reload path. LangApplyUI > LangApplyMenuBar loads the
+        // English template, SetMenu's it, rewires Recent/Encoding, translates
+        // and redraws — the manual LoadMenuW+SetMenu pair this used to do
+        // first only loaded the bar TWICE, and its first copy never got the
+        // dynamic popups.
+        // 18.23: the reload path re-gates the fresh bar itself now (marks +
+        // gates + verdict + holds, inside LangApplyUI) — the 18.19/18.20
+        // UpdateMenuEnable/UpdateViewMenu pair that used to ride HERE is
+        // subsumed by it, one spelling for all three fresh-bar entries.
+        LangApplyUI();
         if (hStatusBar != nullptr) ShowWindow(hStatusBar, SW_SHOW);
         RECT rcClient = {};                       // 17.01: the screen-width split below was duplicate work — WM_SIZE of the placement restore already re-split at the real width; one direct call covers both
         GetClientRect(hWndMain, &rcClient);
@@ -39772,7 +40374,6 @@ static void TogglePresentationMode(void)
         g_tv->bGutterDirty = true;
         InvalidateRect(hWndMain, nullptr, FALSE);
         if (hEdit != nullptr) InvalidateRect(hEdit, nullptr, TRUE);
-        UpdateViewMenu();
         StatusFlash(Tr(L"Presentation mode off."));
     }
 }
@@ -40617,10 +41218,14 @@ void LoadSettings(void)
         lstrcpynW(g_szLastSession, (v != nullptr) ? v : L"", MAX_PATH);
     }
 
-    // 14.02 P1.1: the three pattern histories.
+    // 14.02 P1.1: the pattern histories. 18.21: FOUR — Find in Files joins
+    // ("En buscar en archivos falta el combo con el histórico de patrones
+    // como en buscar"); its stride is 256, and the helpers are stride-safe
+    // since this pass (see HistPushW / HistSaveSection).
     HistLoadSection(L"FindHistory", &g_szFindHist[0][0], 128, &g_cFindHist, 128);
     HistLoadSection(L"BytesHistory", &g_szBytesHist[0][0], 128, &g_cBytesHist, 128);
     HistLoadSection(L"GotoHistory", &g_szGotoHist[0][0], 80, &g_cGotoHist, 80);
+    HistLoadSection(L"FifHistory", &g_szFifHist[0][0], 256, &g_cFifHist, 256);
     if (secMain != nullptr) free(secMain);       // 15.12: the document copies
     if (secRecent != nullptr) free(secRecent);
     if (secSess != nullptr) free(secSess);
@@ -40744,10 +41349,11 @@ void SaveSettings(void)
         IniDocStageSection(L"Session", nullptr); // no real files: remove the section
     }
 
-    // 14.02 P1.1: the three pattern histories.
+    // 14.02 P1.1: the pattern histories (18.21: four — see LoadSettings).
     HistSaveSection(L"FindHistory", &g_szFindHist[0][0], 128, g_cFindHist);
     HistSaveSection(L"BytesHistory", &g_szBytesHist[0][0], 128, g_cBytesHist);
     HistSaveSection(L"GotoHistory", &g_szGotoHist[0][0], 80, g_cGotoHist);
+    HistSaveSection(L"FifHistory", &g_szFifHist[0][0], 256, g_cFifHist);
     IniDocCommit();                              // 15.12: THE write of the exit ([4More] + [Recent]
                                                  // + [Session]/LastFile + the histories, one tmp+rename;
                                                  // [Positions] was already staged by SaveFilePosition)
@@ -40872,7 +41478,22 @@ void EnsureRecentMenu(void)
 {
     if (g_hRecentMenu != nullptr)
     {
-        return;                                  // once
+        // 18.20: "once" must mean "once per live bar". The popup hangs inside
+        // the window's menu bar tree; every bar reload destroys it (see
+        // LangApplyMenuBar). The reload sites null the handle first, but a
+        // FUTURE destroy path must not be allowed to turn this guard back
+        // into writing through a dead handle. Identity probe: IsMenu fails
+        // on the freed value, and the first entry is ALWAYS a recent entry —
+        // the "&1 ..." items and the "(empty)" placeholder both carry
+        // ID_FILE_RECENT_FIRST — while a recycled handle answers with a
+        // foreign first ID. Both stale cases rebuild below.
+        if (IsMenu(g_hRecentMenu)
+            && GetMenuItemCount(g_hRecentMenu) > 0
+            && GetMenuItemID(g_hRecentMenu, 0) == ID_FILE_RECENT_FIRST)
+        {
+            return;                              // live and ours — nothing to wire
+        }
+        g_hRecentMenu = nullptr;                 // stale (dead or recycled) — rebuild
     }
     HMENU hBar = (hWndMain != nullptr) ? GetMenu(hWndMain) : nullptr;
     if (hBar == nullptr)
@@ -40968,14 +41589,18 @@ void OpenRecentEntry(int iRecent)
 static void HistPushW(WCHAR* histBase, int stride, int* pc, int maxCch, LPCWSTR psz)
 {
     if (psz == nullptr || psz[0] == L'\0' || pc == nullptr) return;
+    // 18.21 FIX: the promote path staged the found entry in WCHAR tmp[128] —
+    // a stack overflow waiting for the first history with a stride past 128
+    // (the new [FifHistory] runs 256). tmp[256] holds any entry in use plus
+    // its NUL (80 / 128 / 256 are the live strides), clamped by _countof.
     for (int i = 0; i < *pc; i++)
     {
         WCHAR* slot = histBase + i * stride;
         if (lstrcmpW(slot, psz) == 0)
         {
             if (i == 0) return;
-            WCHAR tmp[128];
-            lstrcpynW(tmp, slot, maxCch);
+            WCHAR tmp[256];
+            lstrcpynW(tmp, slot, _countof(tmp));
             for (int k = i; k > 0; k--)
                 lstrcpynW(histBase + k * stride, histBase + (k - 1) * stride, maxCch);
             lstrcpynW(histBase, tmp, maxCch);
@@ -41022,7 +41647,12 @@ static void HistSaveSection(LPCWSTR sec, const WCHAR* histBase, int stride, int 
         IniDocStageSection(sec, nullptr);        // 15.12: removed at commit
         return;
     }
-    WCHAR* buf = (WCHAR*)malloc(((size_t)c * 144 + 8) * sizeof(WCHAR));   // 15.12: heap (kHistMax=16 entries x 140 chars + "=NN")
+    // 18.21 FIX: the staging buffer was sized c*144 — right for the 80/128
+    // strides it shipped with, WRONG for any longer one ([FifHistory] runs
+    // 256: 16 entries x 259 would need 4144, the old sizing bought 2312 —
+    // a heap overflow on the first exit). The size now derives from the
+    // stride the caller actually passes.
+    WCHAR* buf = (WCHAR*)malloc(((size_t)c * (size_t)(stride + 8) + 8) * sizeof(WCHAR));
     if (buf == nullptr) return;
     WCHAR* p = buf;
     for (int i = 0; i < c; i++)

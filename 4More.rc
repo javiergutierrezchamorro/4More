@@ -1,4 +1,22 @@
-// 4More.rc — recursos del visor (Build 14.03)
+// 4More.rc — recursos del visor (Build 18.25)
+//
+// 18.25: pase de estabilidad (AUDIT_18.25.md). El submenú Code Pages recupera
+// sus marcas al reconstruirse la barra (la caché de marcas sobrevivía a la
+// reconstrucción y la siguiente actualización salía antes de pintarlas).
+// VERSIONINFO -> 18,0,25,0 junto al APP_VERSION "18.25" de 4More.cpp. Compilar
+// junto al 4More.cpp 18.25.
+//
+// 18.24: el menú Edit recupera los dos bloques que le faltaban (informes de
+// campo: "El menú Edit sigue vacío" en el lister y "¿No hay menús para
+// decodificar en esos formatos?"). Edit > Decode agrupa la cadena de
+// decodificación de contenido (15.00, Enter/Espacio): Auto-detect es el paso
+// de Enter convertido en menú, Back to Original vuelve al documento original,
+// y los diez formatos fuerzan una capa (Base64, Base64URL, Quoted-Printable,
+// Hex, Percent-encoding, Uuencode, Xxencode, yEnc, ASCII85, PEM). Edit > File
+// Operations traslada al menú los comandos de archivo del lister (los MISMOS
+// IDs del menú contextual, un handler cada uno, las mismas puertas): en modo
+// documento quedan grises y el popup no abre contenido muerto en ningún
+// contexto.
 //
 // 13.56: auditoría profunda post-13.55 — unificación de los cinco filtros
 // de rango de vistas (ViewIsEncoding / ViewIsAny) y tiendas muertas fuera
@@ -368,8 +386,8 @@
 // the About box shows: name, purpose, version. Synced with APP_VERSION
 // (4More.cpp) and the manifest at each release.
 1 VERSIONINFO
- FILEVERSION 18,0,18,0
- PRODUCTVERSION 18,0,18,0
+ FILEVERSION 18,0,25,0
+ PRODUCTVERSION 18,0,25,0
  FILEFLAGSMASK  0x3fL
  FILEFLAGS      0x0L
  FILEOS         0x40004L
@@ -380,11 +398,11 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription",  "4More - read-only file viewer: pages, encodings, hex."
-            VALUE "FileVersion", "18.18"
+            VALUE "FileVersion", "18.25"
             VALUE "InternalName",     "4More"
             VALUE "OriginalFilename", "4More.exe"
             VALUE "ProductName",      "4More"
-            VALUE "ProductVersion", "18.18"
+            VALUE "ProductVersion", "18.25"
         END
     END
     BLOCK "VarFileInfo"
@@ -471,6 +489,29 @@ BEGIN
         END
         MENUITEM "Select &All\tCtrl+A",                 ID_SELECTALL
         MENUITEM SEPARATOR
+        // 18.24: Edit > Decode — the content-decode chain (15.00, Enter/Space)
+        // gains its menus. AUTO is the Enter step as a menu item; RESET walks
+        // back to the original document; the ten formats force one layer of
+        // that format on whatever the chain is showing. One command each,
+        // kDecCmdFmt maps the IDs to the DECFMT_* enum in 4More.cpp.
+        POPUP "&Decode"
+        BEGIN
+            MENUITEM "&Auto-detect\tEnter",                 ID_DECODE_AUTO
+            MENUITEM "&Back to Original",                   ID_DECODE_RESET
+            MENUITEM SEPARATOR
+            MENUITEM "&Base64",                             ID_DECODE_BASE64
+            MENUITEM "Base64 &URL-safe",                    ID_DECODE_B64URL
+            MENUITEM "&Quoted-Printable",                   ID_DECODE_QP
+            MENUITEM "&Hex (compact)",                      ID_DECODE_HEX
+            MENUITEM "&Percent-encoding",                   ID_DECODE_PERCENT
+            MENUITEM SEPARATOR
+            MENUITEM "&Uuencode",                           ID_DECODE_UU
+            MENUITEM "&Xxencode",                           ID_DECODE_XX
+            MENUITEM "&yEnc",                               ID_DECODE_YENC
+            MENUITEM "&ASCII85 (framed)",                   ID_DECODE_A85
+            MENUITEM "&PEM (-----BEGIN)",                   ID_DECODE_PEM
+        END
+        MENUITEM SEPARATOR
         MENUITEM "&Find...\tCtrl+F",                    ID_FIND
         POPUP "Find &More"
         BEGIN
@@ -489,6 +530,29 @@ BEGIN
             MENUITEM "&Previous Bookmark\tCtrl+F2",     ID_EDIT_PREVBOOKMARK
             MENUITEM SEPARATOR
             MENUITEM "&Manage Bookmarks...",             ID_EDIT_BOOKMARKS
+        END
+        MENUITEM SEPARATOR
+        // 18.24: the Lister's file commands on the Edit menu — the SAME IDs the
+        // context menu appends (one handler each, one dispatch, the same
+        // selection / clipboard gates UpdateMenuEnable mirrors). In document
+        // mode they gray as a family (the verdict grays the popup), so the
+        // Edit popup carries live content in BOTH contexts: the document
+        // commands here, the Lister's file work there — the reported "menú
+        // Edit vacío en el lister" cannot come back.
+        POPUP "&File Operations"
+        BEGIN
+            MENUITEM "Cu&t\tCtrl+X",                    ID_LV_CUT
+            MENUITEM "&Copy\tCtrl+C",                   ID_LV_COPY
+            MENUITEM "&Paste\tCtrl+V",                  ID_LV_PASTE
+            MENUITEM SEPARATOR
+            MENUITEM "Rena&me...\tF2",                  ID_LV_RENAME
+            MENUITEM "Copy &to...\tF5",                 ID_LV_COPYTO
+            MENUITEM "Mo&ve to...\tF6",                 ID_LV_MOVETO
+            MENUITEM "&Delete\tDel",                    ID_LV_DELETE
+            MENUITEM "&New folder...\tF7",              ID_LV_NEWFOLDER
+            MENUITEM SEPARATOR
+            MENUITEM "Cop&y listing",                   ID_LISTER_COPYLIST
+            MENUITEM "Copy &tagged listing",            ID_LISTER_COPYLIST_TAGGED
         END
     END
     POPUP "&Search"
@@ -734,8 +798,25 @@ BEGIN
     LTEXT           "Go to:", IDC_STATIC, 12, 12, 40, 8
     CONTROL         "&Line", IDC_GOTO_LINE, "Button", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 60, 10, 40, 10
     CONTROL         "&Offset", IDC_GOTO_OFFS, "Button", BS_AUTORADIOBUTTON, 110, 10, 48, 10
-    EDITTEXT         IDC_GOTO_EDIT, 12, 28, 240, 14, ES_AUTOHSCROLL
+    COMBOBOX        IDC_GOTO_COMBO, 12, 28, 240, 100, CBS_DROPDOWN | WS_TABSTOP | CBS_AUTOHSCROLL
     LTEXT           "Line: 1..N of the page on screen. Offset: absolute byte (0x... hex accepted).", IDC_STATIC, 12, 48, 240, 16
+    DEFPUSHBUTTON   "&Go", IDOK, 152, 70, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 206, 70, 50, 14
+END
+
+// 18.21: IDD_PROMPT — the generic one-field prompt (CSV column filter, hex
+// columns, freeze width callers). It rode IDD_GOTO since V4 by hiding the
+// radios at open time; Go To grows its [GotoHistory] combobox now, so the
+// prompt gets its own lean template: label, edit, help line, OK, Cancel —
+// no radios to hide, no relabelling beyond what TextPromptProc composes.
+IDD_PROMPT DIALOGEX 0, 0, 264, 92
+STYLE DS_MODALFRAME | WS_CAPTION | WS_SYSMENU | WS_POPUP
+CAPTION "Go To"
+FONT 8, "MS Shell Dlg 2", 400, 0, 0x1
+BEGIN
+    LTEXT           "", IDC_STATIC, 12, 12, 40, 8
+    EDITTEXT        IDC_PROMPT_EDIT, 12, 28, 240, 14, ES_AUTOHSCROLL
+    LTEXT           "", IDC_STATIC, 12, 48, 240, 16
     DEFPUSHBUTTON   "&Go", IDOK, 152, 70, 50, 14
     PUSHBUTTON      "Cancel", IDCANCEL, 206, 70, 50, 14
 END
@@ -745,7 +826,8 @@ END
 // 17.00: Find — plantilla propia (antes el diálogo del sistema FindTextW, que
 // no puede enseñar el historial). Modeless como aquel: búsqueda incremental,
 // Enter = Find Next, Shift+Enter = Previous, ESC cierra. El combobox baja
-// los 16 patrones de [FindHistory] del INI.
+// los 16 patrones de [FindHistory] del INI. 18.21: el ícono de 4More llega
+// por ScaleDialog (DlgSetAppIcon), igual que en todos los demás diálogos.
 
 IDD_FIND DIALOGEX 0, 0, 300, 118
 STYLE WS_CAPTION | WS_SYSMENU | WS_POPUP | DS_CENTER
@@ -774,7 +856,7 @@ CAPTION "Find Bytes"
 FONT 8, "MS Shell Dlg 2", 400, 0, 0x1
 BEGIN
     LTEXT           "&Pattern:", IDC_STATIC, 12, 12, 40, 8
-    EDITTEXT         IDC_BYTES_EDIT, 60, 10, 192, 14, ES_AUTOHSCROLL
+    COMBOBOX        IDC_BYTES_COMBO, 60, 10, 192, 120, CBS_DROPDOWN | WS_TABSTOP | CBS_AUTOHSCROLL
     CONTROL         "&Hex pairs (e.g. 4D 5A)", IDC_BYTES_HEX, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 60, 30, 192, 10
     LTEXT           "Text mode: encoded like the active view (ANSI, UTF-8, UTF-16). Hex mode: pairs.", IDC_STATIC, 12, 48, 240, 16
     LTEXT           "The WHOLE file on disk is scanned in a worker thread (ESC cancels).", IDC_STATIC, 12, 64, 240, 16
@@ -847,7 +929,7 @@ CAPTION "Find in Files"
 FONT 8, "MS Shell Dlg 2", 400, 0, 0x1
 BEGIN
     LTEXT           "&Pattern:", IDC_STATIC, 8, 10, 36, 8
-    EDITTEXT        IDC_FIF_PATTERN, 48, 8, 288, 14, ES_AUTOHSCROLL
+    COMBOBOX        IDC_FIF_PATTERN, 48, 8, 288, 120, CBS_DROPDOWN | WS_TABSTOP | CBS_AUTOHSCROLL
     LTEXT           "&Folder:", IDC_STATIC, 8, 28, 36, 8
     EDITTEXT        IDC_FIF_FOLDER, 48, 26, 244, 14, ES_AUTOHSCROLL
     PUSHBUTTON      "&Browse...", IDC_FIF_BROWSE, 296, 26, 40, 14

@@ -1,5 +1,32 @@
-// 4More.rc — recursos del visor (Build 18.25)
+// 4More.rc — recursos del visor (Build 18.31)
 //
+// 18.30: pase "la modal vive pero no se ve" (AUDIT_18.30.md). El log de
+// campo 18.29: About 8,8 s / Preferences 6,4 s, cerrados con ESC — y la
+// sonda WM_TIMER nunca disparó en esa máquina. IDS_APP_TITLE pasa a
+// "4More 18.30" (VERSIONINFO → 18,0,30,0 junto al APP_VERSION "18.30"
+// de 4More.cpp; compilar juntos).
+// 18.29: pase "el log 18.28 sale limpio y sigue sin verse nada" (AUDIT_18.29.md).
+// El log de campo probó: binario correcto, plantillas OK, ni un error de
+// diálogo — el diálogo SE CREA y el usuario no lo ve. IDS_APP_TITLE pasa a
+// "4More 18.29" (VERSIONINFO → 18,0,29,0 junto al APP_VERSION "18.29" de
+// 4More.cpp; compilar juntos).
+// 18.28: pase "ni los AppMsgBox se abren" (AUDIT_18.28.md). IDS_APP_TITLE
+// pasa a "4More 18.28": la versión viaja en el título de la ventana — la
+// comprobación de 2 segundos de QUÉ binario corre en la máquina de campo
+// (un .res rancio o un proceso viejo en la bandeja responde "4More" a secas).
+// VERSIONINFO → 18,0,28,0 junto al APP_VERSION "18.28" de 4More.cpp;
+// compilar juntos.
+// 18.27: pase "ningún diálogo se abre" + el gesto Peek del Explorador
+// (AUDIT_18.27.md). IDD_PREFERENCES crece 12 unidades: la última fila de
+// la página Behavior (el aviso de actualizaciones) quedaba BAJO el rect
+// de contenido del shell (creada, traducida, guardada... y recortada).
+// Nueva casilla ID_PREF_PEEK "Integrate in Windows Explorer" (columna
+// derecha de Behavior). VERSIONINFO → 18,0,27,0 junto al APP_VERSION
+// "18.27" de 4More.cpp; compilar juntos.
+// 18.26: pase del About de campo (AUDIT_18.26.md). Sin cambios de recursos:
+// VERSIONINFO -> 18,0,26,0 junto al APP_VERSION "18.26" de 4More.cpp (la
+// corrección vive en el dispatcher de 4More.cpp: pre-check de la plantilla
+// con FindResourceW y diagnóstico modal). Compilar junto al 4More.cpp 18.26.
 // 18.25: pase de estabilidad (AUDIT_18.25.md). El submenú Code Pages recupera
 // sus marcas al reconstruirse la barra (la caché de marcas sobrevivía a la
 // reconstrucción y la siguiente actualización salía antes de pintarlas).
@@ -386,8 +413,8 @@
 // the About box shows: name, purpose, version. Synced with APP_VERSION
 // (4More.cpp) and the manifest at each release.
 1 VERSIONINFO
- FILEVERSION 18,0,25,0
- PRODUCTVERSION 18,0,25,0
+ FILEVERSION 18,0,32,0
+ PRODUCTVERSION 18,0,32,0
  FILEFLAGSMASK  0x3fL
  FILEFLAGS      0x0L
  FILEOS         0x40004L
@@ -398,11 +425,11 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription",  "4More - read-only file viewer: pages, encodings, hex."
-            VALUE "FileVersion", "18.25"
+            VALUE "FileVersion", "18.32"
             VALUE "InternalName",     "4More"
             VALUE "OriginalFilename", "4More.exe"
             VALUE "ProductName",      "4More"
-            VALUE "ProductVersion", "18.25"
+            VALUE "ProductVersion", "18.32"
         END
     END
     BLOCK "VarFileInfo"
@@ -945,14 +972,19 @@ END
 // category on the right (IDD_PREFPAGE_*). Adding a preference = add the
 // control to the matching page's dialog and one line in that page's
 // load/apply pair; adding a CATEGORY = one dialog + one row in g_kPrefPages.
-IDD_PREFERENCES DIALOGEX 0, 0, 380, 200
+IDD_PREFERENCES DIALOGEX 0, 0, 380, 226
 STYLE DS_MODALFRAME | WS_CAPTION | WS_SYSMENU | WS_POPUP
 CAPTION "Preferences"
 FONT 8, "MS Shell Dlg 2", 400, 0, 0x1
 BEGIN
-    LISTBOX         IDC_PREF_TAB, 8, 8, 62, 178, LBS_NOINTEGRALHEIGHT | LBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
-    DEFPUSHBUTTON   "OK", IDOK, 268, 182, 50, 14
-    PUSHBUTTON      "Cancel", IDCANCEL, 324, 182, 48, 14
+    // 18.27: the shell grew 26 units in two steps — the Behavior page's rows
+    // first outgrew the old content rect (the update-check row sat below it:
+    // created, translated, saved... and clipped out of sight), then the new
+    // Peek row pushed the tail another row down. The listbox bottom sets the
+    // pages' height; the buttons ride below it on the right.
+    LISTBOX         IDC_PREF_TAB, 8, 8, 62, 206, LBS_NOINTEGRALHEIGHT | LBS_HASSTRINGS | WS_VSCROLL | WS_TABSTOP
+    DEFPUSHBUTTON   "OK", IDOK, 268, 208, 50, 14
+    PUSHBUTTON      "Cancel", IDCANCEL, 324, 208, 48, 14
 END
 
 IDD_PREFPAGE_VIEW DIALOGEX 0, 0, 280, 154
@@ -990,8 +1022,6 @@ FONT 8, "MS Shell Dlg 2", 400, 0, 0x1
 BEGIN
     AUTOCHECKBOX    "ESC e&xits 4More when idle", ID_VIEW_ESCEXIT, 10, 6, 200, 10
     AUTOCHECKBOX    "Always on &top", ID_VIEW_TOPMOST, 214, 6, 66, 10
-    AUTOCHECKBOX    "&Disable IFilter (recommended; avoids Shell launch)", ID_OPTIONS_NOIFILTER, 10, 160, 260, 10
-    AUTOCHECKBOX    "Automatically &check for updates (every 7 days)", ID_PREF_UPDCHK, 10, 174, 260, 10
     AUTOCHECKBOX    "&Minimize to system tray", ID_PREF_MINTOTRAY, 10, 20, 200, 10
     AUTOCHECKBOX    "&Load session on start (tabs and positions)", ID_OPTIONS_LOADSESSION, 10, 34, 200, 10
     AUTOCHECKBOX    "Reopen &last file (single)", ID_PREF_REOPENLAST, 10, 48, 200, 10
@@ -999,9 +1029,14 @@ BEGIN
     AUTOCHECKBOX    "Prefetch neighbour &pages", ID_PREF_PREFETCH, 10, 76, 200, 10
     AUTOCHECKBOX    "&File changed notices (outside tail)", ID_PREF_WATCH, 10, 90, 198, 10
     AUTOCHECKBOX    "&Context Menu / Send To integration", ID_OPTIONS_CTXMENU, 10, 104, 198, 10
-    AUTOCHECKBOX    "Tail starts at the &end of the file", ID_PREF_TAILJUMP, 10, 118, 198, 10
-    AUTOCHECKBOX    "Find: whole &word only (default)", ID_PREF_WHOLEWORD, 10, 132, 200, 10
-    AUTOCHECKBOX    "Find: &regular expressions (default)", ID_FIND_REGEX, 10, 146, 200, 10
+    // 18.27: the Peek gesture (PowerToys-style), its own full-width row
+    // under the Explorer context-menu box it belongs with.
+    AUTOCHECKBOX    "Integrate in Windows &Explorer (Space previews)", ID_PREF_PEEK, 10, 118, 260, 10
+    AUTOCHECKBOX    "Tail starts at the &end of the file", ID_PREF_TAILJUMP, 10, 132, 198, 10
+    AUTOCHECKBOX    "Find: whole &word only (default)", ID_PREF_WHOLEWORD, 10, 146, 200, 10
+    AUTOCHECKBOX    "Find: &regular expressions (default)", ID_FIND_REGEX, 10, 160, 200, 10
+    AUTOCHECKBOX    "&Disable IFilter (recommended; avoids Shell launch)", ID_OPTIONS_NOIFILTER, 10, 174, 260, 10
+    AUTOCHECKBOX    "Automatically &check for updates (every 7 days)", ID_PREF_UPDCHK, 10, 188, 260, 10
     LTEXT           "The&me:", IDC_STATIC, 214, 46, 32, 8
     COMBOBOX        ID_PREF_THEME, 214, 56, 62, 100, CBS_DROPDOWNLIST | WS_TABSTOP
     LTEXT           "&Language:", IDC_STATIC, 214, 72, 40, 8
@@ -1068,8 +1103,8 @@ END
 
 STRINGTABLE
 BEGIN
-    IDS_APP_TITLE           "4More"
-    IDC_MY4MORE             "4More"
+    IDS_APP_TITLE           "4More 18.32"     // 18.28: the version rides the title bar — the field's 2-second check of WHICH build is running
+    IDC_MY4MORE             "4More"            // the window CLASS stays "4More" (the FindWindow contract)
 END
 
 

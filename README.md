@@ -1,5 +1,315 @@
 # 4More
 
+## 18.32 — the full cleanup pass (errors, dead code, unification, speed)
+
+Full detail in AUDIT_18.32.md. The 18.31 field case is CLOSED (the
+self-heal works on the machine that needed it — "Ahora sí funciona"):
+every diagnostic of the six-round investigation is now gone, and the fix
+itself stays, silent and surgical.
+
+- **The diagnostic machinery removed**: the flight-recorder log
+  (4more_diag.log), the dialog probe (WM_TIMER / CBT hook / LL-key
+  trigger / watchdog photographs), the BMP screen capture
+  (4more_probe.bmp), the startup self-checks and every AppMsgBox/
+  dialog lifecycle log line. Zero diagnostic artifacts remain — the
+  harness now VERIFIES their absence. The Peek hook (the user feature:
+  hold Space in Explorer to peek) was never diagnostic and stays.
+- **The heal stays, minimal and silent**: one watchdog thread per modal
+  (200 ms + 1.2 s, the sent-message path the field machine provably
+  runs) shows an owned modal the OS left invisible. A nesting counter
+  fixed the one real bug the audit found in it (a nested AppMsgBox
+  used to disarm the outer modal's heal).
+- **The function-by-function audit** (all 5 code TUs, 5 parallel
+  auditors, 68 write-only variable candidates each verified by hand —
+  all 68 were false positives; the codebase had NO dead functions):
+  11 real bugs fixed (tab-strip accent underline and separators one
+  tab to the right; image bppSrc reported 32 for every path-opened
+  image; .jsonx/.json5 falling into the JSON flattener; FindDlgProc
+  returning DefWindowProcW instead of FALSE — which also left the Find
+  dialog's title untranslated; dBase memo pointers with space padding
+  read as 0; custom colors discarded on close; two unchecked
+  PathAppendW overflows in the Lister rename/new-folder; a dead
+  "props" test; a provably-dead DeleteObject; a redundant ZIP error
+  clear) plus the 60-char ZIP member-name truncation.
+- **Performance** (helps x86, x64 and ARM64 alike — no intrinsics):
+  the Lister no longer builds the full path per visible row per
+  repaint (the extension gate the ZIP branch already used); the find
+  FR_MATCHCASE arm — the most common find mode — joins the SIMD
+  candidate walk (it paid scalar wcsstr while case-insensitive got
+  FxScanPair since 9.10); UpdateMenuEnable's six family holds collapse
+  into ONE bar walk (they were six full recursive walks per refresh,
+  on every click/drag/load); TV_ScrollRows stops walking wrap rows
+  once the blit is provably rejected; DecDetect runs once per fresh
+  press instead of twice; DetectA85 validates in one pass; CsvStats
+  drops a per-cell heap allocation; the status bar only repaints on
+  real text changes. Builds move from -O2 to **-O3** on all three
+  targets (LTO was tried and declined: the hot code is one TU, and
+  -flto adds a mingw-header false positive).
+- **Unified**: the big-endian UTF-16 shuffle ×4, the wheel-notch idiom
+  ×4, the tab column advance ×2, the image drag begin/end ×4, the
+  capped-detect sample ×4, the %XX escape test ×4, the range notice
+  ×2, the directory-of idiom ×3, the embedded-icon extension test ×3
+  — one spelling each. The never-used DecDetect pScore out-param is
+  gone.
+- Verified: x64 + x86 (GCC 14, -O3) and ARM64 (llvm-mingw) build
+  clean with the same 26 pre-existing warnings; the nine-dialog
+  battery 9/9; the fileless AppMsgBox + title pass; no diagnostic
+  artifacts; dead-code census 0.
+
+## 18.31 — the fix pass: the self-heal
+
+Full detail in AUDIT_18.31.md:
+
+- **The 18.30 field data solved it**: the About dialog on the field's
+  Windows 11 build 26300 — class #32770, sane rect, owner disabled
+  (modal contract held), the dialog itself the FOREGROUND window,
+  layered=0, DWM frame valid — and **visible=0 at both the activation
+  instant and 1.2 s** (WS_VISIBLE never set; the same binary on the
+  harness reads it set by 1.2 s). **The BMP showed the owner's file
+  list composed through the dialog's rect.** The dialog manager never
+  shows the modal.
+- **The self-heal**: the watchdog's SENT message (the one delivery path
+  that provably works on that machine) now fires at 200 ms: owned modal
+  exists + owner disabled + dialog still invisible → ShowWindow, logged
+  with whether it stuck. The 1.2 s full shot photographs first
+  (evidence) and offers a second heal. On healthy machines the guards
+  make it a pure no-op — verified in the harness ("visible at 200 ms —
+  ok", no forced show, style 0x94C800C4 at 1.2 s).
+- **ALL twelve modal call sites** now route through DlgBoxDiagnosed
+  (About, Preferences, Compare, Bookmarks, GoTo, FindBytes, WrapWidth,
+  Export, five IDD_PROMPT) — every modal dialog in the app carries the
+  probe and the heal. Modeless Find/FindInFiles stay untouched (destroyed
+  on close, never hidden; the owner-disabled gate can never trip on
+  them).
+- The harness caught one real bug before shipping: the check's guard
+  was inverted (bailed exactly when a modal ran). Fixed, re-verified.
+- Verification: x64 + x86 + ARM64 LINK OK; nine-dialog battery 9/9
+  through the new wrapper; the lingering-About run: "visible at 200 ms —
+  ok" + sent shot visible=1 + BMP + no forced show; dead-code census 0.
+
+## 18.30 — the invisible-modal pass: probe v2
+
+Field report: "El diálogo se abre, porque el foco desaparece de 4More y
+puedo cerrarlo con ESC. Sin embargo no se ve. Ni About ni Preferences."
+Full detail in AUDIT_18.30.md:
+
+- The 18.29 field log: About ran **8.8 s**, Preferences **6.4 s**,
+  ESC-closed — alive, focused, invisible — and the WM_TIMER probe NEVER
+  fired on that machine while input demonstrably pumped. Non-input
+  message delivery is compromised there during the modal.
+- **Probe v2 trusts no message delivery**: (1) a WH_CBT thread hook
+  photographs the window at the instant of ACTIVATION (synchronous,
+  inside the activation — and names the thief if focus went to another
+  window); (2) a watchdog THREAD sends the probe message at 1.2 s (a
+  SENT message outranks posted input, timers, paint — the modal loop
+  cannot starve it); (3) the first keypress fires the shot from inside
+  the LL hook (the one path the field machine provably runs); (4) the
+  WM_TIMER path stays (verified armed now — SetTimer's success is
+  logged).
+- **The photograph carries the mechanisms**: window styles, WS_EX_LAYERED
+  + alpha (a 0-alpha ghost), DWM cloaking reason, DWM extended frame
+  bounds vs GetWindowRect, rect/monitor/work area, owner enabled,
+  foreground, ghost keys — and a **BitBlt of the dialog's screen rect
+  saved as 4more_probe.bmp beside the exe**: physical evidence of what
+  is composed there.
+- Verification: x64 + x86 + ARM64 LINK OK; the nine-dialog battery; the
+  lingering-About run fires the CBT activation shot (visible=0,
+  mid-creation), the watchdog shot at 1.2 s (visible=1, owner disabled,
+  foreground = the dialog, WS_VISIBLE now set in the style), and writes
+  a valid 351×178 BMP (98 % non-white, PIL-verified); dead-code census
+  0. Catalogues: 624 keys ×4, identical sets.
+
+## 18.29 — the clean-log pass: the dialog probe
+
+Field data (the 18.28 black box finally answered): the log came back
+CLEAN — right binary, Windows 11 build 26300, every template present,
+hook installed, and not one dialog error. With the menus still clickable,
+the shape is now precise: DialogBoxParamW succeeds, the user sees
+nothing. A dialog opens and leaves almost immediately — or opens
+somewhere the eye cannot find. Full detail in AUDIT_18.29.md:
+
+- **The dialog probe**: a 1.2 s timer armed before each diagnosed modal
+  call and killed at return. It fires INSIDE the modal loop (modal loops
+  dispatch WM_TIMER to the owner) and photographs the live moment: the
+  owned window's class, caption, rect, its monitor and work area,
+  visible?, the owner's enabled state (FALSE while a modal really runs),
+  who is foreground, and whether ESC/ENTER/SPACE read as held (the
+  classic self-closing ghost key).
+- **Full lifecycle logging**: every diagnosed dialog (About,
+  Preferences — DlgBoxDiagnosed) writes an opening line and an ending
+  line with duration in ms, the EndDialog result, the owner's re-enabled
+  state, and the ghost-key check. AppMsgBox logs its tier, HRESULT and
+  duration. And the story is NARRATED on the status bar ("%s: dialog
+  %lu ms, result %d" — new catalogue key, 624 ×4): the field machine's
+  status bar demonstrably works when its dialogs do not.
+- **README field note**: the field runs the exe from a WinRAR temp
+  extraction (Rar$EXa…) — the INI, saved settings and 4more_diag.log die
+  with that folder. The checklist above now leads with extracting to a
+  real folder.
+- Verification: x64 (27 warnings, none new) + x86 + ARM64 (llvm-mingw
+  clang, 8 pre-existing) LINK OK; the nine-dialog battery in Spanish;
+  the fileless AppMsgBox test; a lingering-About run where the probe
+  fired mid-modal (class #32770, rect, monitor \\.\DISPLAY1, work area,
+  foreground, owner disabled — all correct); the log read back from the
+  host. Catalogues: 624 keys ×4, identical sets.
+
+## 18.28 — the "ni los AppMsgBox se abren" pass: the field's black box
+
+Field order: "Todos los diálogos siguen sin abrirse. Ni los AppMsgBox ni
+los de About o Preferences." Full detail in AUDIT_18.28.md:
+
+### The answer this round
+- The AppMsgBox path had NEVER been runtime-tested — every battery until
+  18.27 exercised success paths only. It is now: a real AppMsgBox (Compare
+  with no file loaded) opens, translates, and closes under the harness.
+  The nine-dialog battery holds, the boxes hold, so a field where even
+  boxes fail is running a binary that is not this code — and 4More closes
+  to the TRAY by default, which silently keeps an old .exe locked in
+  place. See the Spanish checklist above ("cómo probar el binario
+  correcto"): title version, tray exit, and the log's proof-of-life.
+- **The flight recorder (4more_diag.log, beside the exe)**: run banner
+  (version, arch, real OS build via RtlGetVersion, scale, language, ini
+  path), the per-template self-check, every dialog failure with its exact
+  Win32 error, the AppMsgBox tier that answered (TaskDialog /
+  MessageBox / ownerless MessageBox), and the Peek hook state. The first
+  cut of the writer logged format strings verbatim — caught by reading
+  the log back from the harness, fixed with wvnsprintfA.
+- **AppMsgBox is three-tier bulletproof**: TaskDialogIndirect →
+  MessageBoxW → MessageBoxW with NO owner (a dying or busy owner can
+  fail it), every tier logged with its HRESULT / GetLastError.
+- **DlgBoxDiagnosed**: one diagnosed modal path — About and Preferences
+  pay it (template pre-check, DialogBoxParamW, the -1 answered with its
+  Win32 error in a modal box AND in the log). Two About-specific
+  catalogue keys retired, one generic key in (623 ×4, identical sets).
+- **The version rides the title bar** ("4More 18.28 - file"; IDS_APP_TITLE
+  and the Lister/Archive branches): the field's two-second check of
+  which build is actually running.
+
+### Verification
+- x64 + x86: LINK OK, 27 warnings — the known GetProcAddress /
+  initializer idioms, one more instance of the SAME accepted pattern
+  (RtlGetVersion). ARM64 (llvm-mingw clang): LINK OK, 8 warnings, all
+  pre-existing. Dead-code census: 0 zero-use functions. Catalogues:
+  623 keys ×4, identical. The runtime pass: nine-dialog battery
+  (Spanish) + the fileless AppMsgBox test + the gesture trace + the
+  diag log read back from the host.
+
+## 18.27 — "no dialog opens at all" answered, four real bugs, and the PowerToys-style Explorer gesture
+
+Field order: "Ningún diálogo funciona ni About se abre ni Preferences se
+abre", the full sweep again (errors, unused code, simplification,
+x86/x64/ARM64), plus the new feature: "Peek de Microsoft PowerToys
+permite abrirse pulsando Espacio desde el Explorador… Podemos hacer lo
+mismo en 4More? Una opción por defecto que sea Integrate in Windows
+Explorer". Full detail in AUDIT_18.27.md:
+
+### "No dialog works" — the battery answer, and the two-sided fix
+- The runtime battery now drives NINE dialogs by command (Preferences,
+  About, Go To, Find Bytes, Find in Files, Bookmarks, Find, Export,
+  Compare): in a binary built from THIS source every one of them opens,
+  fills its translated chrome, and closes — both exits. So a field where
+  NO dialog opens is a binary whose .res predates its .rc, exactly the
+  9.14/9.15 case. Two answers: every core dialog template is pre-checked
+  AT LAUNCH (a stale .res names itself in one modal box over the freshly
+  painted window, before the first "nothing happens" click), and the
+  delivered ZIP now carries the compiled, runtime-verified binaries next
+  to the sources (x64, x86 and — first time — ARM64), so a local build
+  never has to be the missing link again.
+
+### Four real bugs found by the new runtime harness (all fixed, all verified)
+- **IniDocPeekKey never matched ANY key** — it compared the whole
+  "Key=value" line with lstrcmpiW against the bare key, so a saved
+  Language and a saved [Session] LastFile NEVER came back from the INI:
+  the 17.19 "the language resets to Auto after every restart" report was
+  patched at the combo layer while the read itself stayed dead. The key
+  span is now what gets compared (the runtime test loads the Spanish
+  catalogue for the first time in any harness run: "Acerca de 4More",
+  "Preferencias", "Ir a", "Buscar bytes", "Marcadores", "Exportar
+  vista", "Comparar con...", the whole Behavior page).
+- **The Behavior page's last row was clipped out of sight** — the update-
+  check box sat below the shell's content rect (created, translated,
+  saved... and never on screen). The shell grows 26 units; the battery
+  measures the rects now (inside=1, driver-verified).
+- **The Peek hook's modifier gate was dead on arrival** — the LL hook
+  delivers the LEFT/RIGHT variants (VK_LSHIFT 0xA0…), not the neutral
+  VK_SHIFT/Ctrl/Alt: Shift+Space / Ctrl+Space would have been swallowed
+  like plain taps on real hardware too. Modifiers are now tracked from
+  the hook's own events (GetKeyState inside an LL callback reads the
+  owning thread's stale queue — the other half of the same bug), and the
+  event trace shows `vk=32 mods=1` passing through.
+- **The Compare picker's caption and the common dialogs' filter labels
+  never went through Tr()** — `ofn.lpstrTitle = L"Compare with..."` and
+  three hardcoded filter strings were the last English chrome. One
+  DlgBuildFilter builder now composes every filter (label Tr'd + pattern
+  verbatim); new catalogue keys ×4.
+
+### The new feature: "Integrate in Windows Explorer" (default ON)
+- Preferences > Behavior, "Integrate in Windows Explorer (Space
+  previews)", on by default, persisted as `ExplorerPeek`. A quick
+  press-and-release of Space while Explorer (or the desktop) is
+  foreground — focus not on a text control, no modifier held — opens the
+  selected item in 4More: the PowerToys Peek gesture, with 4More as the
+  preview. The mechanics mirror PowerToys' FileExplorerHelper (checked
+  against the repo this pass): a WH_KEYBOARD_LL hook while 4More runs,
+  the typing gate (Edit/Input focus or a blinking caret keeps the key),
+  and the IShellWindows → SID_STopLevelBrowser → IShellBrowser →
+  QueryActiveShellView → SVGIO_SELECTION IDataObject → CF_HDROP walk for
+  the selection. The hook itself does no shell work (a
+  LowLevelHooksTimeout stall silently kills it); the walk runs on the UI
+  thread. WM_DROPFILES and the gesture share one open-a-path routine.
+  While 4More is not running there is no hook — Space behaves exactly as
+  before. A non-elevated 4More does not see keys aimed at an elevated
+  Explorer (UIPI), the same contract PowerToys ships.
+- 18.26's delivery left `_DoIt.bat` and `4More.vcxproj` with LF endings;
+  restored to CRLF (content unchanged).
+
+### Verification
+- x64 + x86 (SSE2, matching `/arch:SSE2`): LINK OK, the same 26
+  pedantic warnings as 18.25/18.26, zero new. ARM64: llvm-mingw 23
+  clang build — LINK OK, 8 warnings, all pre-existing — the first time
+  this project's ARM64 target is compile-verified instead of
+  hand-verified; the PE is IMAGE_FILE_MACHINE_ARM64. Dead-code/unused
+  census re-run: zero truly-unused functions, two write-only flags that
+  are self-incrementing round-robin counters (false positives,
+  hand-checked). Catalogues: 624 keys ×4, identical sets. Version
+  identity: 18.27 everywhere (APP_VERSION, rc, manifest, vcxproj).
+
+## 18.26 — the About field pass: one real fix, full independent re-verification
+
+Field order: "El About no funciona" — then the full sweep again: errors,
+regressions, dead code, unused code, simplification, x86/x64/ARM64
+performance, ZIP of the modified files. Full detail in AUDIT_18.26.md:
+
+### The fix
+- **The About failure path was invisible in the field** — DialogBoxParamW's
+  -1 answered with a 2-second status-bar flash under a menu click: in the
+  field that IS "nothing happens". The template is now pre-checked
+  (FindResourceW): a missing RT_DIALOG names the exact real-world cause
+  this project already lived through in 9.14/9.15 (an exe linked against
+  a stale .res) and its fix; both failures answer with a modal,
+  translated AppMsgBox. New catalogue key ×4 (618 ×4, identical sets).
+
+### What the runtime verification proved (new in this pass)
+- The About chain works end to end in THIS source: menu bar alive
+  (6 popups, IsMenu/GetMenuItemCount stable across 50 one-second probes),
+  Help's four items never grayed (state=ok on every WM_INITMENUPOPUP),
+  the dialog opens with every line filled — by command AND by a real
+  keyboard walk (F10 → Help → About → Enter) — and both exits (OK and the
+  title-bar X / WM_CLOSE) close it. ARM64: no PE cross-compiler here —
+  the three arch blocks (`_M_ARM64`/`__aarch64__`, the NEON/CRC32 gates,
+  the About arch line) verified by hand instead.
+- x64 and x86 (SSE2, matching the vcxproj's `/arch:SSE2`) both build and
+  link clean — the same 26 pedantic warnings as 18.25, zero new.
+
+### The sweep, re-run independently (and what it confirmed)
+- No dead statics, no unused functions (GCC `-Wall -Wextra`: zero unused
+  in the four own TUs; the two `miniz.c` unused-function warnings are the
+  vendored file's, out of bounds by policy), no write-only globals (the
+  census candidates were verified one by one — all read), no no-op-called
+  functions, no unhandled menu/accelerator ID (the 17 "no case" hits are
+  the table-dispatched Syntax/LV families), 618 keys ×4 catalogues
+  identical, version identity one spell everywhere.
+
 ## 18.25 — the stability pass: two real fixes, one honest gate, one perf cut
 
 Field order: make this the stable release — errors, regressions, dead code,

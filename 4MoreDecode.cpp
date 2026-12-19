@@ -397,31 +397,46 @@ static int DetectA85(const unsigned char* p, size_t n)
     const unsigned char* L; size_t cl;
     while (ln.Next(&L, &cl) && cl == 0) { }
     if (cl < 4 || L[0] != '<' || L[1] != '~') return DECFMT_NONE;
-    // the last non-empty line must end with "~>" (single-line files included)
+    // 18.32: ONE walk — the charset check used to be a SECOND full DecLines
+    // pass over the whole buffer after this one had found the last non-empty
+    // line. The last non-empty line must still end with "~>" (single-line
+    // files included), and every line must be a85 charset / ws / z / frame.
     const unsigned char* pLast = L; size_t cLast = cl;
-    while (ln.Next(&L, &cl))
+    size_t cch = 0;
+    do
     {
-        if (cl != 0) { pLast = L; cLast = cl; }
-    }
+        if (cl != 0)
+        {
+            pLast = L; cLast = cl;
+            for (size_t k = 0; k < cl; k++)
+            {
+                const unsigned char c = L[k];
+                if (IsWs(c)) continue;
+                if (c == 'z' || (c >= '!' && c <= 'u')) { cch++; continue; }
+                if (c == '<' || c == '~' || c == '>') continue;   // the frame chars
+                return DECFMT_NONE;
+            }
+        }
+    } while (ln.Next(&L, &cl));
     if (cLast < 2 || pLast[cLast - 2] != '~' || pLast[cLast - 1] != '>')
     {
         return DECFMT_NONE;
     }
-    // everything must be a85 charset / ws / z / frame chars
-    DecLines ln2(p, n);
-    size_t cch = 0;
-    while (ln2.Next(&L, &cl))
-    {
-        for (size_t k = 0; k < cl; k++)
-        {
-            const unsigned char c = L[k];
-            if (IsWs(c)) continue;
-            if (c == 'z' || (c >= '!' && c <= 'u')) { cch++; continue; }
-            if (c == '<' || c == '~' || c == '>') continue;   // the frame chars
-            return DECFMT_NONE;
-        }
-    }
     return (cch >= 5) ? DECFMT_ASCII85 : DECFMT_NONE;
+}
+
+// 18.32: the bounded detector sample, one spelling — it rode four detectors
+// (hex, B64, QP, percent). DecDetect runs on every Enter/Space press.
+static size_t DetectCap(size_t n)
+{
+    return (n > 4 * 1024 * 1024) ? 4 * 1024 * 1024 : n;
+}
+
+// 18.32: the two-hex-digit escape test, one spelling — it rode the QP and
+// percent detectors and their decoders.
+static bool DecHexPairAt(const unsigned char* p, size_t k, size_t n)
+{
+    return k + 2 < n && kDecHex[p[k + 1]] >= 0 && kDecHex[p[k + 2]] >= 0;
 }
 
 static int DetectHexPure(const unsigned char* p, size_t n)
@@ -432,7 +447,7 @@ static int DetectHexPure(const unsigned char* p, size_t n)
     // per keypress. The confidence semantics for realistic dumps are intact:
     // a >4 MB hex file that only STARTS failing beyond the sample was already
     // a marginal case (the whole file must be hex to decode anyway).
-    const size_t cap = (n > 4 * 1024 * 1024) ? 4 * 1024 * 1024 : n;
+    const size_t cap = DetectCap(n);
     // 18.17 FIX: the odd-count verdict below must only run on a WHOLE scan —
     // where the cut lands is phase-dependent, so a valid >4 MB spaced dump
     // ("48 65 6C …", 2 digits + 1 space per byte) failed the parity test for
@@ -460,7 +475,7 @@ static int DetectHexPure(const unsigned char* p, size_t n)
 static int DetectBase64(const unsigned char* p, size_t n)
 {
     // 18.16 PERF: bounded 4 MB sample, like the sibling detectors above.
-    const size_t cap = (n > 4 * 1024 * 1024) ? 4 * 1024 * 1024 : n;
+    const size_t cap = DetectCap(n);
     // 18.17 FIX: the quad-remainder verdicts below only hold on a WHOLE scan —
     // a cut count has an arbitrary phase, so a valid >4 MB unpadded Base64
     // document failed the (cch & 3) == 1 test one window in four. Padding
@@ -493,13 +508,13 @@ static int DetectBase64(const unsigned char* p, size_t n)
 
 static int DetectQuotedPrintable(const unsigned char* p, size_t n)
 {
-    const size_t cap = (n > 4 * 1024 * 1024) ? 4 * 1024 * 1024 : n;   // bounded sample
+    const size_t cap = DetectCap(n);   // bounded sample
     size_t eqTotal = 0, good = 0;
     for (const unsigned char* q = p; (q = (const unsigned char*)memchr(q, '=', (size_t)(p + cap - q))) != nullptr; q++)
     {
         const size_t k = (size_t)(q - p);
         eqTotal++;
-        if (k + 2 < cap && kDecHex[p[k + 1]] >= 0 && kDecHex[p[k + 2]] >= 0) { good++; q += 2; continue; }
+        if (DecHexPairAt(p, k, cap)) { good++; q += 2; continue; }
         if (k + 1 < cap && p[k + 1] == '\r' && k + 2 < cap && p[k + 2] == '\n') { good++; q += 2; continue; }
         if (k + 1 < cap && p[k + 1] == '\n') { good++; q += 1; continue; }
         if (k + 1 >= cap) { good++; }          // '=' at the very end: a soft break
@@ -510,13 +525,13 @@ static int DetectQuotedPrintable(const unsigned char* p, size_t n)
 
 static int DetectPercent(const unsigned char* p, size_t n)
 {
-    const size_t cap = (n > 4 * 1024 * 1024) ? 4 * 1024 * 1024 : n;
+    const size_t cap = DetectCap(n);
     size_t total = 0, good = 0;
     for (const unsigned char* q = p; (q = (const unsigned char*)memchr(q, '%', (size_t)(p + cap - q))) != nullptr; q++)
     {
         const size_t k = (size_t)(q - p);
         total++;
-        if (k + 2 < cap && kDecHex[p[k + 1]] >= 0 && kDecHex[p[k + 2]] >= 0) { good++; q += 2; }
+            if (DecHexPairAt(p, k, cap)) { good++; q += 2; }
     }
     if (good < 2 || good * 2 < total) return DECFMT_NONE;
     // percent-encoded data has almost no raw blanks; prose that merely mentions "%20" does.
@@ -534,27 +549,28 @@ static int DetectPercent(const unsigned char* p, size_t n)
     return DECFMT_PERCENT;
 }
 
-int DecDetect(const unsigned char* p, size_t n, int* pScore)
+// 18.32: the pScore out-param went — every caller passed nullptr since the
+// 18.24 chain redesign; the confidence ladder lives in the comment below.
+int DecDetect(const unsigned char* p, size_t n)
 {
-    if (p == nullptr || n < 8) { if (pScore) *pScore = 0; return DECFMT_NONE; }
+    if (p == nullptr || n < 8) return DECFMT_NONE;
     // binary guard: none of these formats carries a NUL
     const size_t binCheck = (n < 1024) ? n : 1024;
     for (size_t k = 0; k < binCheck; k++)
     {
-        if (p[k] == 0) { if (pScore) *pScore = 0; return DECFMT_NONE; }
+        if (p[k] == 0) return DECFMT_NONE;
     }
+    // header-certain family — a matching header wins outright
     int f;
-    // header-certain family (score 90) — a matching header wins outright
-    f = DetectPem(p, n);        if (f != DECFMT_NONE) { if (pScore) *pScore = 90; return f; }
-    f = DetectYenc(p, n);       if (f != DECFMT_NONE) { if (pScore) *pScore = 90; return f; }
-    f = DetectUuXx(p, n);       if (f != DECFMT_NONE) { if (pScore) *pScore = 90; return f; }
-    f = DetectA85(p, n);        if (f != DECFMT_NONE) { if (pScore) *pScore = 90; return f; }
+    f = DetectPem(p, n);        if (f != DECFMT_NONE) return f;
+    f = DetectYenc(p, n);       if (f != DECFMT_NONE) return f;
+    f = DetectUuXx(p, n);       if (f != DECFMT_NONE) return f;
+    f = DetectA85(p, n);        if (f != DECFMT_NONE) return f;
     // heuristic family — hex outranks B64 on the all-hex-digits overlap
-    f = DetectHexPure(p, n);    if (f != DECFMT_NONE) { if (pScore) *pScore = 65; return f; }
-    f = DetectBase64(p, n);     if (f != DECFMT_NONE) { if (pScore) *pScore = 60; return f; }
-    f = DetectQuotedPrintable(p, n); if (f != DECFMT_NONE) { if (pScore) *pScore = 55; return f; }
-    f = DetectPercent(p, n);    if (f != DECFMT_NONE) { if (pScore) *pScore = 50; return f; }
-    if (pScore) *pScore = 0;
+    f = DetectHexPure(p, n);    if (f != DECFMT_NONE) return f;
+    f = DetectBase64(p, n);     if (f != DECFMT_NONE) return f;
+    f = DetectQuotedPrintable(p, n); if (f != DECFMT_NONE) return f;
+    f = DetectPercent(p, n);    if (f != DECFMT_NONE) return f;
     return DECFMT_NONE;
 }
 
@@ -592,7 +608,7 @@ static bool DecQuotedPrintable(const unsigned char* p, size_t n, std::vector<uns
     {
         if (p[k] == '=')
         {
-            if (k + 2 < n && kDecHex[p[k + 1]] >= 0 && kDecHex[p[k + 2]] >= 0)
+            if (DecHexPairAt(p, k, n))
             {
                 out.push_back((unsigned char)((kDecHex[p[k + 1]] << 4) | kDecHex[p[k + 2]]));
                 k += 2;
@@ -632,7 +648,7 @@ static bool DecPercent(const unsigned char* p, size_t n, std::vector<unsigned ch
     out.reserve(n);                             // percent expands at most 1:1 for non-escapes
     for (size_t k = 0; k < n; k++)
     {
-        if (p[k] == '%' && k + 2 < n && kDecHex[p[k + 1]] >= 0 && kDecHex[p[k + 2]] >= 0)
+        if (p[k] == '%' && DecHexPairAt(p, k, n))
         {
             out.push_back((unsigned char)((kDecHex[p[k + 1]] << 4) | kDecHex[p[k + 2]]));
             k += 2;
@@ -854,6 +870,11 @@ int DecStep(const unsigned char* pCur, size_t nCur, const unsigned char** pp, si
 
     const unsigned long long fp = DecFp(pCur, nCur);
     bool bFresh = false;
+    int fmtFresh = DECFMT_NONE;                 // 18.32: DecStep ran the SAME full
+                                                // DecDetect twice on a fresh document
+                                                // (the capture check, then the chain
+                                                // walk over the identical bytes) —
+                                                // cache the fresh verdict
     if (!s_decHas || (fp != s_fpShown && fp != s_fpOrig))
     {
         // a different document is on screen (any load path replaces the buffer):
@@ -863,7 +884,8 @@ int DecStep(const unsigned char* pCur, size_t nCur, const unsigned char** pp, si
         s_decHas = true;
         s_fpOrig = fp;
         s_fpShown = fp;                          // the pristine document is on screen now
-        if (DecDetect(pCur, nCur, nullptr) == DECFMT_NONE)
+        fmtFresh = DecDetect(pCur, nCur);
+        if (fmtFresh == DECFMT_NONE)
         {
             s_wrapped = true;                    // nothing to decode: no copy of the document, the key keeps its old meaning
             return -1;
@@ -885,7 +907,7 @@ int DecStep(const unsigned char* pCur, size_t nCur, const unsigned char** pp, si
 
     const std::vector<unsigned char>* pBase =
         (s_shown >= 0) ? &s_layers[(size_t)s_shown] : &s_original;
-    const int fmt = DecDetect(pBase->data(), pBase->size(), nullptr);
+    const int fmt = bFresh ? fmtFresh : DecDetect(pBase->data(), pBase->size());   // 18.32: the fresh verdict IS this one
     if (fmt != DECFMT_NONE && s_fmts.size() < 6)
     {
         std::vector<unsigned char> out;

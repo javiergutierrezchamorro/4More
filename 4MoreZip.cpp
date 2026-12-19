@@ -586,8 +586,7 @@ static ZipArc* ZipOpenGz(BYTE* src, size_t cb, int own, int bForceTar, LPCWSTR p
     // is not producible by any real archiver.
     if (bForceTar && MemIsZip(mem, cbOut))
     {
-        if (pErr) *pErr = NULL;
-        return ZipOpenZipMem(mem, cbOut, 1, pErr);
+        return ZipOpenZipMem(mem, cbOut, 1, pErr);   // 18.32: callers pre-clear *pErr and this sets it on every failure path
     }
     if (bForceTar || MemLooksLikeTar(mem, cbOut))
         return ZipOpenTarMem(mem, cbOut, 1, pErr);

@@ -48,10 +48,11 @@ enum DecFmt
 
 const wchar_t* DecFmtName(int f);   // "Base64", "Quoted-Printable", ...
 
-// Whole-buffer detection: the single winner (DECFMT_NONE when nothing matches with
-// confidence) and, when pScore != nullptr, its 0..100 confidence. Priorities:
-// header-certain formats first, then pure hex, Base64/Base64URL, QP, percent.
-int DecDetect(const unsigned char* p, size_t n, int* pScore = nullptr);
+// Whole-buffer detection: the single winner (DECFMT_NONE when nothing matches
+// with confidence). Priorities: header-certain formats first, then pure hex,
+// Base64/Base64URL, QP, percent. (18.32: the never-used pScore out-param is
+// gone — every caller passed nullptr.)
+int DecDetect(const unsigned char* p, size_t n);
 
 // One Enter/Space press. pCur/nCur = the bytes currently on screen (the host's
 // document). The module fingerprints head+tail+middle+size, so a document swap —

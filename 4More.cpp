@@ -26,6 +26,250 @@
    - SIMD: SSE2 (x86/x64) / NEON (ARM64) twins + ACLE CRC32 intact.
    - Version identity: APP_VERSION / rc / manifest → 17.01.
 
+   18.32 — the full cleanup pass: errors, dead code, unification, speed
+   (details in AUDIT_18.32.md)
+   - THE FIELD CASE IS CLOSED ("Ahora sí funciona"): every diagnostic of
+     the six-round investigation is REMOVED — the flight-recorder log,
+     the dialog probe (WM_TIMER / CBT hook / LL-key trigger), the BMP
+     screen capture, the startup self-checks, every lifecycle log line,
+     the AppMsgBox narration. The harness now VERIFIES the absence of
+     4more_diag.log and 4more_probe.bmp. The Peek hook (the user
+     feature) stays untouched.
+   - THE HEAL STAYS, minimal and silent: one watchdog per modal (200 ms
+     + 1.2 s, the sent-message path the field machine provably runs).
+     Its one real bug fixed: a nesting COUNTER instead of a bool — a
+     nested AppMsgBox (WM_APP_UPDATEDONE can fire during any modal)
+     used to disarm the OUTER modal's heal.
+   - The function-by-function audit (5 TUs, 5 parallel auditors, 68
+     write-only candidates ALL verified false-positive by hand): 11
+     real bugs fixed — the tab strip's accent underline and separators
+     painted one tab to the right (the 17.25 stride refactor left x
+     advanced); every path-opened image reported "32 bpp" (the file
+     fast path passed a hardcoded depth — the frame's real format is
+     queried now); .jsonx/.json5 fell into the JSON flattening parser
+     (the pre-16.00 exact-match semantics restored); FindDlgProc
+     returned DefWindowProcW — dialogs must return FALSE, and the
+     Find dialog's translated title ("Buscar") surfaces again; dBase
+     memo pointers with space padding read as 0 (leading spaces
+     skipped); the color picker's custom colors were discarded on
+     close (the array is persistent now); TWO unchecked PathAppendW
+     overflows in the Lister rename/new-folder (the 14.08 rule, with
+     the existing translated message); a provably-dead DeleteObject
+     (always nullptr after ImageFreeDib); a redundant ZIP error-clear;
+     ZIP member names ≥260 chars truncated into collisions (512-byte
+     buffers + refuse what cannot fit). Plus the unreachable "props"
+     test removed (the HTML branch takes it first).
+   - Performance, all three targets alike (no intrinsics): the Lister
+     stops building the full path per visible row per repaint (the
+     extension gate the ZIP branch already used); find with
+     FR_MATCHCASE — the most common mode — joins the SIMD candidate
+     walk (scalar wcsstr while the fold arm had FxScanPair since
+     9.10); UpdateMenuEnable's six family holds are ONE bar walk
+     (they were six full recursive walks per refresh — every click,
+     drag end and load landing); TV_ScrollRows stops walking wrap
+     rows once the blit is provably rejected (and the int overflow
+     with it); DecDetect runs once per fresh press instead of twice;
+     DetectA85 validates in one pass; CsvStats drops a per-cell heap
+     allocation; the status bar only repaints on real text changes.
+     -O3 on all three builds (-flto tried and declined: the hot code
+     is one TU and it adds a mingw-header false positive).
+   - Unified (one spelling each): the big-endian UTF-16 shuffle ×4,
+     the wheel-notch idiom ×4, the tab column advance ×2, the image
+     drag begin/end ×4, the capped-detect sample ×4, the %XX escape
+     test ×4, the range notice ×2, the directory-of idiom ×3, the
+     embedded-icon extension test ×3; the never-used DecDetect pScore
+     out-param removed.
+   - Evaluated and deliberately NOT done (risk over value, see
+     AUDIT_18.32): the Zip/Lister Focus+Move+Refresh twin families
+     (three divergence points each), AddRecentEntry delegating to
+     HistPushW (different stride), the Update spawn twins, the CSV
+     clipboard export's view-text vs documented TSV (a behavior
+     decision, not a cleanup), and the FifDecode cut-retry detection
+     change.
+   - Verification: x64 + x86 (GCC 14, -O3) and ARM64 (llvm-mingw,
+     -O3) build clean with the same 26 pre-existing warnings; the
+     nine-dialog battery 9/9; the fileless AppMsgBox + title pass; no
+     diagnostic artifacts; dead-code census 0.
+
+   18.31 — the fix pass: the self-heal (details in AUDIT_18.31.md)
+   - FIELD DATA (18.30 run, the mystery SOLVED): "About 4More", class
+     #32770, rect sane (368,417 409x239 on the primary's 2560x1380 work
+     area), owner disabled (modal contract held), **the dialog itself the
+     foreground window** (ESC answers it), layered=0 alpha=255, DWM frame
+     bounds valid — and **visible=0 at BOTH the activation instant AND
+     the 1.2 s sent shot** (style 0x84C800C4: WS_VISIBLE never set; the
+     harness's same binary reads 0x94C800C4 by 1.2 s). And the BMP: the
+     OWNER's file list composed through the dialog's rect. VERDICT: on
+     that Windows 11 build 26300 the dialog manager creates the modal,
+     activates it, keeps it alive for seconds — and never shows it.
+   - The self-heal: the watchdog's SENT message (the one delivery path
+     that provably works on that machine) now fires at 200 ms: if the
+     owned modal exists, the owner is disabled, and the dialog is still
+     invisible — ShowWindow(SW_SHOWNORMAL), logged with whether it
+     stuck. The 1.2 s full shot photographs first (evidence) and offers
+     a second heal if the first did not stick. On any healthy machine
+     the guards make it a pure no-op (one quiet "ok" line at most).
+   - ALL twelve modal call sites now route through DlgBoxDiagnosed
+     (About, Preferences, Compare, Bookmarks, GoTo, FindBytes,
+     WrapWidth, Export, and the five IDD_PROMPT sites) — the probe and
+     the self-heal cover every modal dialog in the app, not just the
+     two the field tested. Modeless Find/FindInFiles stay untouched
+     (they are destroyed on close, never left hidden — the heal's
+     owner-disabled gate could never trip on them anyway).
+   - Verification: x64 + x86 + ARM64 build clean; the nine-dialog
+     battery; the lingering-About run logs the 200 ms "visible — ok"
+     line and the 1.2 s shot WITHOUT any forced show (the healthy
+     no-op proven); dead-code census 0. Full detail in AUDIT_18.31.md.
+
+   18.30 — the invisible-modal pass: probe v2 (details in AUDIT_18.30.md)
+   - FIELD DATA (18.29 run): "El diálogo se abre, porque el foco
+     desaparece de 4More y puedo cerrarlo con ESC. Sin embargo no se ve."
+     The log: About ran 8.8 s and Preferences 6.4 s, ESC-closed, results
+     2/0 — and the 18.29 WM_TIMER probe NEVER FIRED on that machine
+     while the modal demonstrably pumped input (ESC). Alive, focused,
+     invisible, and a timer message that never arrives: the delivery of
+     non-input messages on that machine is compromised during the modal.
+     The screenshot (read via the vision model) confirmed: no ghost
+     rectangle, no artifact — and the status-bar narration worked
+     ("Preferences: dialog 6391 ms, result 0").
+   - Probe v2 does not trust message delivery: (1) a WH_CBT thread hook
+     photographs the window at the moment it ACTIVATES — synchronous,
+     inside the activation itself, and if the focus went to some OTHER
+     window, the hook names the thief; (2) a watchdog THREAD sends the
+     probe message after 1.2 s — a SENT message outranks posted input,
+     timers and paint, the modal loop cannot starve it; (3) the first
+     keypress anywhere fires the shot from inside the LL hook (the one
+     path the field machine provably runs); (4) the WM_TIMER path stays.
+   - The photograph now carries the mechanisms themselves: window styles
+     (WS_VISIBLE), WS_EX_LAYERED + alpha (a 0-alpha ghost is alive,
+     focused and transparent), DWM cloaking reason (DwmGetWindowAttribute
+     DWMWA_CLOAKED, dynamically resolved like DwmSetWindowAttribute),
+     DWM extended frame bounds vs GetWindowRect, rect / monitor / work
+     area, owner enabled, foreground window, ghost keys — and a BitBlt
+     of the dialog's screen rect saved as 4more_probe.bmp beside the
+     exe: physical evidence of what is composed there.
+   - SetTimer's success is verified and logged now (the 18.29 probe
+     depended on it unproved).
+   - Verification: x64 + x86 + ARM64 build clean; the nine-dialog
+     battery; the lingering-About run fires the CBT activation shot AND
+     the live shot AND writes the BMP, all read back from the host. Full
+     detail in AUDIT_18.30.md.
+
+   18.29 — the clean-log pass: the dialog probe (details in AUDIT_18.29.md)
+   - FIELD DATA (the 18.28 black box answered): the field log came back
+     clean — right binary (18.28), Windows 11 build 26300, every template
+     present, the hook installed, and NOT ONE dialog error. Combined with
+     the menus staying clickable, the shape is now precise: DialogBoxParamW
+     SUCCEEDS, the user sees nothing. A dialog opens and leaves almost
+     immediately, or opens somewhere the eye cannot find. The field also
+     runs the exe from a WinRAR temp extraction (Rar$EXa…): settings and
+     logs beside the exe die with that folder.
+   - The dialog probe: a 1.2 s timer armed before each diagnosed modal
+     call and killed at return. It fires INSIDE the modal loop (modal
+     loops dispatch WM_TIMER to the owner) and photographs the live
+     moment: the owned window's class/caption/rect, its monitor and work
+     area, visible?, the owner's enabled state (FALSE while a modal
+     really runs), who is foreground, and whether ESC/ENTER/SPACE read as
+     held (the classic self-closing ghost key). One run on the field
+     machine answers which world it is — closed instantly / off-screen /
+     never shown.
+   - Every diagnosed dialog now logs its full lifecycle: opening line,
+     duration in ms, the EndDialog result, the owner's re-enabled state,
+     and the ghost-key check — plus a STATUS-BAR narration ("%s: dialog
+     %lu ms, result %d", new catalogue key, 624 ×4): the field machine's
+     status bar demonstrably works when its dialogs do not.
+   - AppMsgBox is lifecycle-logged too (tier, HRESULT, duration, probe).
+   - README: extract the ZIP to a real folder — running from inside the
+     archive means the INI, the settings and 4more_diag.log live in a
+     temp dir WinRAR deletes.
+   - Verification: x64 + x86 + ARM64 build clean; the nine-dialog
+     battery, the fileless AppMsgBox test, and the log read back from
+     the host. Full detail in AUDIT_18.29.md.
+
+   18.28 — the "ni los AppMsgBox se abren" pass: the field's black box
+   (details in AUDIT_18.28.md)
+   - FIX (field report: "todos los diálogos siguen sin abrirse, ni los
+     AppMsgBox"): every runtime verification of this code passes while the
+     field keeps answering "nothing opens" — and now even the diagnostic
+     boxes. That combination is the signature of a field machine running
+     an OLD binary (4More closes to the TRAY by default: the process
+     survives, the .exe stays locked, a copied-over update silently keeps
+     the old build — or a build whose .res predates its .rc, where the
+     18.27 launch pre-check itself fires an AppMsgBox). Three answers:
+     - the flight recorder: 4more_diag.log beside the exe now carries the
+       run banner (version, arch, real OS build, scale, language, ini),
+       the per-template self-check, every dialog failure with its exact
+       Win32 error, the AppMsgBox tier that answered, and the hook state.
+       The file is also proof-of-life: no log beside the exe that ran =
+       that exe is not this build.
+     - AppMsgBox is now three-tier bulletproof: TaskDialogIndirect →
+       MessageBoxW → MessageBoxW with NO owner (a dying/busy owner can
+       fail it), every tier logged; before this pass no AppMsgBox failure
+       path had EVER been runtime-tested (the battery only exercised
+       success paths).
+     - the version rides the TITLE BAR ("4More 18.28 - file"): the field's
+       two-second check of which build is actually running.
+   - DlgBoxDiagnosed: ONE diagnosed modal path — About and Preferences
+     pay it (template pre-check, DialogBoxParamW, the -1 answered with its
+     Win32 error in a box AND in the log). Two About-specific catalogue
+     keys retired, one generic key in (623 ×4).
+   - Verification: x64 + x86 + ARM64 (llvm-mingw) build clean; the
+     nine-dialog battery AND a REAL AppMsgBox test (Compare with no file
+     loaded) open and close under the harness; 4more_diag.log read back
+     from the host side. Full detail in AUDIT_18.28.md.
+
+   18.27 — the "no dialog opens at all" pass + the Explorer Peek gesture
+   (details in AUDIT_18.27.md)
+   - FIX (field report: "ningún diálogo funciona, ni About ni Preferences"):
+     the runtime battery (nine dialogs driven by command, opened AND closed)
+     shows this source's dialogs all work, so the field failure is a build
+     whose .res predates its .rc. Two answers: every core dialog template is
+     pre-checked AT LAUNCH (a stale .res now names itself over the freshly
+     painted window, before the first "nothing happens" click), and the
+     delivered ZIP ships the compiled, runtime-verified binaries next to the
+     sources, so the user's local build is out of the loop.
+   - FIX: IniDocPeekKey never matched ANY key — it compared the whole
+     "Key=value" line with lstrcmpiW against the bare key (IniSplitSection
+     terminates the key at '=' in place; this walk did not). A saved Language
+     and a saved [Session] LastFile NEVER came back from the INI: the 17.19
+     "the language resets to Auto after every restart" report was patched at
+     the combo layer while the read itself stayed dead. Compare the key span
+     only (the 17.19 root cause).
+   - FIX: the Behavior page's last row (the update-check box, y=174) sat
+     below the shell's content rect (174 units tall) — the row was created,
+     translated, saved... and clipped out of sight. The shell grows 26 units
+     so every row is on screen (driver-verified by rect).
+   - FIX (caught by the new hook harness BEFORE a user could): an LL
+     keyboard hook delivers the LEFT/RIGHT modifier variants (VK_LSHIFT
+     0xA0...), not the neutral VK_SHIFT/VK_CONTROL/VK_MENU — and
+     GetKeyState inside the callback reads the owning thread's stale
+     queue. Both halves together left the Peek gate dead: Shift+Space
+     would have been swallowed like a plain tap. Modifiers are tracked
+     from the hook's own events now (trace: vk=32 mods=1 passes through).
+   - FIX: the Compare picker's caption (ofn.lpstrTitle) and the three
+     hardcoded filter strings never went through Tr — the last English
+     chrome. One DlgBuildFilter builder composes every filter (label
+     Tr'd, pattern verbatim), used by the Compare / Export / Open
+     pickers; new catalogue keys ×4.
+   - FEATURE ("Peek de PowerToys, lo mismo en 4More"): "Integrate in
+     Windows Explorer" (Preferences > Behavior, default ON). A quick
+     press-and-release of Space while Explorer (or the desktop) is
+     foreground — focus not on a text control, no modifier held — opens the
+     selected item in 4More, exactly the gesture of PowerToys Peek, whose
+     mechanics this mirrors (WH_KEYBOARD_LL; the typing gate; the
+     IShellWindows → SID_STopLevelBrowser → IShellBrowser →
+     QueryActiveShellView → SVGIO_SELECTION IDataObject → CF_HDROP walk).
+     The hook does no shell work (LowLevelHooksTimeout); the walk runs on the
+     UI thread. WM_DROPFILES and the gesture share ONE open-a-path routine.
+   - 18.26's delivery left _DoIt.bat and 4More.vcxproj with LF endings;
+     restored to CRLF (unchanged otherwise).
+   - Verification: full build (x64 + x86 + first-ever ARM64 compile
+     verification, llvm-mingw clang), the nine-dialog battery in Spanish
+     (the catalogue now really loads — the IniDocPeekKey fix), the Peek
+     gesture event trace, dead-code/unused census, catalogue identity
+     (624 keys ×4) and version identity re-run clean. Full detail in
+     AUDIT_18.27.md.
+
    16.05 — stable close-out
    - Data Inspector: CRC line now advances the write pointer and uses remaining
      capacity (wnsprintfW). Character-at-caret dialog uses bounded formatters.
@@ -34,7 +278,22 @@
      static tables + two size-parameter special cases). ~40 wsprintfW removed.
    - HexCaretOffset FORCEINLINE. More fixed-buffer status/dialog formatters
      converted to wnsprintfW with capacity.
-   - Version identity: APP_VERSION / rc / manifest → 18.25.
+   - Version identity: APP_VERSION / rc / manifest → 18.26.
+
+   18.26 — the About field pass (details in AUDIT_18.26.md)
+   - FIX (field report: "El About no funciona"): the About creation failure
+     path was INVISIBLE in the field — a 2-second status-bar flash under a
+     click that shows nothing. The template is pre-checked with
+     FindResourceW (a missing RT_DIALOG means the executable was linked
+     against a stale .res — the 9.14/9.15 F3 lesson, now named precisely
+     instead of failing silently) and both failure paths answer with a
+     MODAL AppMsgBox that names the reason. With the 18.19 WM_CLOSE fix
+     the dialog itself was already verified end to end (bar → Help →
+     About → dialog, OK and the title-bar X both close it).
+   - Verification: full build + runtime re-check (menu walk and command
+     path) on x64 and x86; dead-code/unused census, menu/accelerator
+     handler coverage, catalogue identity (618 keys ×4) and version
+     identity all re-run clean. Full detail in AUDIT_18.26.md.
 
    18.25 — stability pass (details in AUDIT_18.25.md)
    - FIX: the Code Pages submenu's radio ticks died on every bar rebuild
@@ -93,7 +352,7 @@
 #undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
 #endif
-#define APP_VERSION L"18.25"                // the single version constant (the update UA reads it)
+#define APP_VERSION L"18.32"                // the single version constant (the update UA reads it)
 #include "4More.h"
 #include "4MoreZip.h"
 #include "4MoreUpdate.h"                    // 15.11: check for new version / self-update
@@ -177,6 +436,10 @@
 #include <vector>
 #include <bcrypt.h>                             // 6.22+: BCrypt hashes (MD5, SHA-1/256/512)
 #include <shlobj.h>                             // 6.22: SHAddToRecentDocs / SHARD_PATHW (Jump List)
+#include <exdisp.h>         // 18.27: IShellWindows / IWebBrowser2 — the Explorer Peek selection walk
+#include <servprov.h>       // 18.27: IServiceProvider (QueryService SID_STopLevelBrowser)
+#include <shlguid.h>         // 18.27: SID_STopLevelBrowser
+#include <shobjidl.h>        // 18.27: IShellBrowser / IShellView / SVGIO_SELECTION
 #include "4MoreDecode.h"                        // 15.00: content decode (Enter/Space) + View > Encoding + the Mac/EBCDIC tables
 // 15.00: ONE module, TWO files (4MoreDecode.h/.cpp). The View > Encoding apply hook
 // stays forward-declared here because InitInstance (above the definition, which sits
@@ -492,6 +755,99 @@ static HRESULT CALLBACK AppMsgScaleProc(HWND hWnd, UINT uMsg, WPARAM, LPARAM, LO
     return S_OK;
 }
 
+extern HWND hWndMain;                        // defined below (line ~1022 zone); read-only here for the heal
+
+// --------------------------------------------------------------------------------------------
+// 18.31/18.32: the modal self-heal. One field machine (Windows 11 build
+// 26300) proved its dialog manager can create a modal, activate it (the
+// dialog IS the foreground window and answers ESC), keep it alive for
+// seconds — and never set WS_VISIBLE: every dialog in the app opened
+// invisibly. The fix that closed that field case is one watchdog thread
+// per modal: at 200 ms and again at 1.2 s it SENDS a check message (the
+// one delivery path that provably reaches the UI thread there — sent
+// messages outrank posted input, timers and paint), and if an owned
+// modal exists, the owner is disabled and the dialog is still
+// invisible, we show it ourselves. On a healthy OS both checks find the
+// dialog visible and do nothing.
+#define WM_APP_DLGCHECK (WM_APP + 6)          // +6 free (1..5, 7..19, 22..24 taken)
+
+static int s_nDlgHeal = 0;                    // armed modals — a nesting counter (18.32: a
+                                               // nested AppMsgBox during a modal used to
+                                               // disarm the OUTER heal with a plain bool)
+
+// The first window OWED by the frame = the modal in question (a real
+// dialog, a TaskDialog, or a message box — the class tells).
+static HWND DlgHealFindOwned(void)
+{
+    for (HWND h = GetWindow(hWndMain, GW_HWNDFIRST); h != nullptr; h = GetWindow(h, GW_HWNDNEXT))
+    {
+        if (h != hWndMain && GetWindow(h, GW_OWNER) == hWndMain)
+        {
+            return h;
+        }
+    }
+    return nullptr;
+}
+
+// 18.31/18.32: the heal core.
+
+// The heal itself: show the owned modal the OS left invisible. Gate:
+// the owner must be DISABLED — the modal contract. A hidden-by-design
+// window can never trip this (Find/FindInFiles are destroyed on close,
+// never hidden).
+static void DlgHealInvisible(void)
+{
+    HWND h = DlgHealFindOwned();
+    if (h == nullptr || IsWindowVisible(h) || IsWindowEnabled(hWndMain))
+    {
+        return;
+    }
+    ShowWindow(h, SW_SHOWNORMAL);
+}
+
+// The watchdog's check, on the UI thread. Owner ENABLED = no modal is
+// running (the arm is stale) — bail. During a real modal the owner IS
+// disabled, and that is exactly when the check must run (the harness
+// caught this guard inverted once, so it is spelled out here).
+static void DlgHealCheck(void)
+{
+    if (s_nDlgHeal <= 0 || IsWindowEnabled(hWndMain))
+    {
+        return;
+    }
+    DlgHealInvisible();
+}
+
+static unsigned __stdcall DlgHealWatchThread(void*)
+{
+    Sleep(200);                                // the moment the user should be seeing the dialog
+    SendMessageTimeoutW(hWndMain, WM_APP_DLGCHECK, 0, 0, SMTO_ABORTIFHUNG, 3000, nullptr);
+    Sleep(1000);                               // a second chance if the first show did not stick
+    SendMessageTimeoutW(hWndMain, WM_APP_DLGCHECK, 0, 0, SMTO_ABORTIFHUNG, 3000, nullptr);
+    return 0;
+}
+
+static void DlgHealStart(void)
+{
+    if (hWndMain == nullptr) return;
+    s_nDlgHeal++;
+    const uintptr_t u = _beginthreadex(nullptr, 0, DlgHealWatchThread, nullptr, 0, nullptr);
+    if (u != 0)
+    {
+        CloseHandle((HANDLE)u);                 // fire-and-forget: two sends, ≤1.3 s life
+    }
+}
+
+static void DlgHealStop(void)
+{
+    if (s_nDlgHeal > 0)
+    {
+        s_nDlgHeal--;                          // nested modals: only the last one out disarms
+    }
+}
+
+extern HINSTANCE hInst;                      // defined below (InitInstance zone); read-only here for DlgBoxDiagnosed
+
 static int AppMsgBox(HWND hWnd, LPCWSTR pszText, LPCWSTR pszTitle, UINT uType)
 {
     // 17.19: message boxes join the translation surface — the text AND the
@@ -556,11 +912,52 @@ static int AppMsgBox(HWND hWnd, LPCWSTR pszText, LPCWSTR pszTitle, UINT uType)
     }
 
     int nButton = 0;
-    if (FAILED(s_pfnTd(&cfg, &nButton, nullptr, nullptr)))
+    DlgHealStart();
+    const HRESULT hrTd = s_pfnTd(&cfg, &nButton, nullptr, nullptr);
+    DlgHealStop();
+    if (FAILED(hrTd))
     {
-        return MessageBoxW(hWnd, pszText, pszTitle, uType);
+        // The box that explains a failure must never become one more
+        // silent failure — MessageBoxW gets a second try with NO OWNER
+        // (a dying / busy owner can fail it).
+        DlgHealStart();
+        const int nMb = MessageBoxW(hWnd, pszText, pszTitle, uType);
+        DlgHealStop();
+        if (nMb != 0)
+        {
+            return nMb;
+        }
+        return MessageBoxW(nullptr, pszText, pszTitle, uType);
     }
     return (uBtn == MB_OK) ? IDOK : nButton;    // ESC on an OK-only box reports IDCANCEL
+}
+
+// 18.28→18.32: ONE modal creation entry point for every dialog in the
+// app. The template pre-check (FindResourceW) turns a stale-.res build
+// into a named error instead of a silent -1; the heal arm covers the
+// one OS build that never sets WS_VISIBLE on the modal it runs.
+static INT_PTR DlgBox(HWND hWnd, int idd, DLGPROC proc, LPARAM lp)
+{
+    if (FindResourceW(hInst, MAKEINTRESOURCEW(idd), RT_DIALOG) == nullptr)
+    {
+        AppMsgBox(hWnd,
+            L"One or more dialog templates are missing from this executable (a stale .res). Rebuild 4More.rc together with 4More.cpp.",
+            nullptr, MB_OK | MB_ICONWARNING);
+        return -1;
+    }
+    SetLastError(0);
+    DlgHealStart();
+    const INT_PTR nRes = DialogBoxParamW(hInst, MAKEINTRESOURCEW(idd), hWnd, proc, lp);
+    DlgHealStop();
+    if (nRes == -1)
+    {
+        const DWORD dwErr = GetLastError();
+        WCHAR szMsg[160];
+        wnsprintfW(szMsg, (int)_countof(szMsg),
+            Tr(L"The dialog could not be created (Win32 error %lu)."), (unsigned long)dwErr);
+        AppMsgBox(hWnd, szMsg, nullptr, MB_OK | MB_ICONWARNING);
+    }
+    return nRes;
 }
 
 #define MAX_LOADSTRING 100
@@ -671,6 +1068,7 @@ static void CopyPathVariants(HWND hOwner, LPCWSTR pszPath, int iWhich);
 // retired with the 15.12 WinMain simplification.
 #define WM_APP_ZIPSNAPDONE (WM_APP + 22)
 #define WM_APP_ZIPSNAPGONE (WM_APP + 23)  // 18.16: the snap worker exited AFTER ZipFree's 200 ms join timed out — the UI completes the deferred ZipFree
+#define WM_APP_PEEK         (WM_APP + 24)  // 18.27: the Explorer Peek gesture fired — open the selection (UI thread; the LL hook only decides)
 // 10.36: the deferred Lister entry. Double-click start with no file argument
 // used to run the WHOLE directory scan (FindFirstFile walk + qsort + the
 // listing render, up to kListerMax entries) inside WM_CREATE — BEFORE the
@@ -781,6 +1179,7 @@ static void HistFillCombo(HWND hDlg, int idCombo, const WCHAR* histBase, int str
 
 // 14.02 P1.5
 bool g_bTopMost = false;
+bool g_bExplorerPeek = true;      // 18.27: "Integrate in Windows Explorer" — the Peek gesture (Preferences > Behavior, default ON)
 bool g_bIFilterDisable = true;    // 14.04: Options > Disable IFilter (default ON — filters can Shell-launch apps)
 // 14.02 P1.2 numbered marks 0-9 (file offsets); (ULONGLONG)-1 = empty
 static ULONGLONG g_qwNumMark[10] = {
@@ -1308,7 +1707,10 @@ static int CsvExtKindOne(const WCHAR* ext)  // 1..6 or 0; ext includes the dot
         case 0x6a736f6e:
         {
             const WCHAR c5 = (ext[5] >= L'A' && ext[5] <= L'Z') ? (WCHAR)(ext[5] - L'A' + L'a') : ext[5];
-            return (c5 == L'l' && ext[6] == 0) ? 4 : 5;                        // jsonl (4) / json (5)
+            // 18.32 FIX: ".jsonx"/".json5" (any 5th char that is not 'l') no
+            // longer fall into the JSON flattening parser — the pre-16.00
+            // lstrcmpiW chain matched .json exactly
+            return (c5 == L'l' && ext[6] == 0) ? 4 : (ext[5] == 0 ? 5 : 0);
         }
         default: break;
         }
@@ -2126,6 +2528,18 @@ LRESULT CALLBACK WndProc(HWND, UINT, WPARAM, LPARAM);
 // WM_SETTINGCHANGE in WndProc refreshes the cache.
 static void WheelLinesPerNotchRefresh(void);
 static UINT WheelLinesPerNotch(void);       // 11.05: the Find in Files list shares the viewer's lines per notch
+
+// 18.32: the wheel-notch idiom — accumulate the raw delta, split whole
+// notches, keep the remainder (precision wheels and touchpads send deltas
+// below WHEEL_DELTA). One spelling; it rode four handlers (image zoom,
+// text scroll, tilt wheel, the Find in Files list).
+static int WheelTakeNotches(int& riAcc, WPARAM wParam)
+{
+    riAcc += GET_WHEEL_DELTA_WPARAM(wParam);
+    const int c = riAcc / WHEEL_DELTA;
+    riAcc -= c * WHEEL_DELTA;
+    return c;
+}
 INT_PTR CALLBACK About(HWND, UINT, WPARAM, LPARAM);
 static void ShowAboutBox(HWND hWnd);            // 18.19: the Help > About dispatcher (creation + failure diagnosis)
 void ShowCommandLineHelp(void);
@@ -3778,8 +4192,10 @@ static void ImageAdoptDib(HBITMAP hbm, int cx, int cy, int bppSrc, const WCHAR* 
         lstrcpynW(szFmtIn, pszFmt, (int)_countof(szFmtIn));
     ImageFreeDib();   // frees the OLD image's snapshot too (parked above survives)
     ImageSetActive(hbm, cx, cy, bppSrc, bAlpha);
-    // 17.24: un-park THIS image's snapshot (over ImageFreeDib's leftover null)
-    if (hbmOrigPark != nullptr) { DeleteObject(s_hbmImgOrig); s_hbmImgOrig = hbmOrigPark; s_imgOrigCx = cxO; s_imgOrigCy = cyO; }
+    // 17.24: un-park THIS image's snapshot (ImageFreeDib left s_hbmImgOrig
+    // null — the 18.32 audit removed the DeleteObject that always received
+    // that null)
+    if (hbmOrigPark != nullptr) { s_hbmImgOrig = hbmOrigPark; s_imgOrigCx = cxO; s_imgOrigCy = cyO; }
     lstrcpynW(g_img.szFmt, (szFmtIn[0] != L'\0') ? szFmtIn : L"Image", (int)_countof(g_img.szFmt));
     g_img.bVideo = bVideo;
     g_img.qwDurHns = qwDurHns;
@@ -3915,8 +4331,15 @@ static HBITMAP ImageDecodeAny(const BYTE* p, DWORD cb, LPCWSTR pszPath,
                                     WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom)))
                                 {
                                     // 17.25: the converter->DIB body is ImageConvToDib's now
-                                    // (the file fast path used to spell it by hand).
-                                    hbm = ImageConvToDib(conv, w, h, 32, pCx, pCy, pBpp);
+                                    // (the file fast path used to spell it by hand). 18.32
+                                    // FIX: the hardcoded 32 reported every path-opened image
+                                    // as "32 bpp" — query the frame's real format like the
+                                    // in-memory path (ImageOpenConverter) does.
+                                    int bppSrc = 32;
+                                    WICPixelFormatGUID fmtSrc = {};
+                                    if (SUCCEEDED(frame->GetPixelFormat(&fmtSrc)))
+                                        bppSrc = ImageBppFromFormat(fmtSrc);
+                                    hbm = ImageConvToDib(conv, w, h, bppSrc, pCx, pCy, pBpp);
                                     if (hbm != nullptr && pszFmt && cchFmt > 0)
                                     {
                                         GUID cg = {};
@@ -4356,6 +4779,15 @@ static FORCEINLINE DWORD Crc32Of(const BYTE* RESTRICT p, DWORD cb);
 static void U64ToHex(WCHAR* d, ULONGLONG v);
 void GoToOffset(ULONGLONG qwOff);
 
+// 18.27: the Explorer Peek gesture (definitions in the 18.27 block, beside
+// ToggleContextMenu — every caller below sits above them): the hook itself,
+// the UI-thread selection walk, and the ONE open-a-path routine the drop
+// handler and the gesture share.
+static void OpenPathLikeDrop(const WCHAR* pszPath);
+static void PeekOpenSelection(void);
+static void PeekHookApply(void);
+static void PeekHookRemove(void);
+
 // --------------------------------------------------------------------------------------------
 // 6.24: Find in Files — plain case-sensitive/insensitive scan of a folder tree.
 // Results are capped and shown in a scrollable message box (path:line:snippet).
@@ -4629,6 +5061,17 @@ static WCHAR* FifDecodeBuf(size_t cchNeed)
     return g_pFifDecodeW;
 }
 
+// 18.32: the big-endian UTF-16 shuffle, one spelling — it rode four
+// hand-kept loops (FifDecode's BOM and BOM-less arms, CmpLineFiles' two
+// file sides). p points at the first source byte of the pair run.
+static void SwapBeToWide(WCHAR* RESTRICT w, const BYTE* RESTRICT p, int cch)
+{
+    for (int i = 0; i < cch; i++)
+    {
+        w[i] = (WCHAR)(((DWORD)p[2 * i] << 8) | p[2 * i + 1]);
+    }
+}
+
 static WCHAR* FifDecode(const BYTE* p, DWORD n, bool bTruncated, int* pcch)
 {
     *pcch = 0;
@@ -4650,10 +5093,7 @@ static WCHAR* FifDecode(const BYTE* p, DWORD n, bool bTruncated, int* pcch)
         }
         else
         {
-            for (int i = 0; i < cch; i++)
-            {
-                w[i] = (WCHAR)(((DWORD)p[2 + 2 * i] << 8) | p[3 + 2 * i]);
-            }
+            SwapBeToWide(w, p + 2, cch);
         }
         w[cch] = L'\0';
         *pcch = cch;
@@ -4678,10 +5118,7 @@ static WCHAR* FifDecode(const BYTE* p, DWORD n, bool bTruncated, int* pcch)
         }
         else
         {
-            for (int i = 0; i < cch; i++)
-            {
-                w[i] = (WCHAR)(((DWORD)p[2 * i] << 8) | p[2 * i + 1]);
-            }
+            SwapBeToWide(w, p, cch);
         }
         w[cch] = L'\0';
         *pcch = cch;
@@ -5597,9 +6034,9 @@ static bool CmpLineFiles(HANDLE hA, HANDLE hB)
                 // 13.41: endianness hoisted out of the loop + memcpy for the
                 // LE (Windows-native) case — the per-char branch re-tested the
                 // BOM and copied byte-wise for every character of both files.
-                if (pA[0] == 0xFE) { for (int i = 0; i < cA; i++) wA[i] = (WCHAR)((pA[2 + 2 * i] << 8) | pA[3 + 2 * i]); }
+                if (pA[0] == 0xFE) SwapBeToWide(wA, pA + 2, cA);
                 else memcpy(wA, pA + 2, (size_t)cA * sizeof(WCHAR));
-                if (pB[0] == 0xFE) { for (int i = 0; i < cB; i++) wB[i] = (WCHAR)((pB[2 + 2 * i] << 8) | pB[3 + 2 * i]); }
+                if (pB[0] == 0xFE) SwapBeToWide(wB, pB + 2, cB);
                 else memcpy(wB, pB + 2, (size_t)cB * sizeof(WCHAR));
                 bOk = CmpLinesT<WCHAR>(wA, cA, wB, cB, 2, 2);
                 delete[] wA;
@@ -5645,6 +6082,27 @@ unsigned __stdcall CompareThreadProc(void* pParameter)
     return 0;
 }
 
+// 18.27: ONE builder for the common dialogs' FILTER strings. The labels are
+// the last English chrome on the Open / Compare / Export pickers — they ride
+// Tr() like every other caption now (a missed key answers the English
+// itself, so a partial catalogue stays legal). psz = "lbl\0pat\0lbl\0pat\0\0".
+struct DlgFilterPair { LPCWSTR pszLbl; LPCWSTR pszPat; };   // one named type: local anon structs are per-function
+static void DlgBuildFilter(WCHAR* psz, int cch, const DlgFilterPair* aPairs, int n)
+{
+    WCHAR* p = psz;
+    WCHAR* const pEnd = psz + cch - 2;
+    for (int i = 0; i < n && p < pEnd; i++)
+    {
+        lstrcpynW(p, Tr(aPairs[i].pszLbl), (int)(pEnd - p));
+        p += lstrlenW(p) + 1;
+        if (p >= pEnd) break;
+        lstrcpynW(p, aPairs[i].pszPat, (int)(pEnd - p));
+        p += lstrlenW(p) + 1;
+    }
+    *p = L'\0';                       // the double NUL every filter ends with
+    if (p < psz + cch - 1) p[1] = L'\0';
+}
+
 void CompareWithFile(HWND hWnd)
 {
     if (g_szCurrentFile[0] == L'\0')
@@ -5666,11 +6124,14 @@ void CompareWithFile(HWND hWnd)
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = hWnd;
-    ofn.lpstrFilter = L"All files (*.*)\0*.*\0";
+    static const DlgFilterPair aF[] = { { L"All files (*.*)", L"*.*" } };
+    WCHAR szFlt[96];
+    DlgBuildFilter(szFlt, _countof(szFlt), aF, 1);
+    ofn.lpstrFilter = szFlt;
     ofn.lpstrFile = szFile;
     ofn.nMaxFile = MAX_PATH;
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
-    ofn.lpstrTitle = L"Compare with...";
+    ofn.lpstrTitle = Tr(L"Compare with...");   // 18.27: the picker's caption was the last untranslated chrome on this path
     if (!GetOpenFileNameW(&ofn))
     {
         return;
@@ -6081,6 +6542,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance
         return FALSE;
     }
     ApplyTopMost();                             // 14.02
+
+    // 18.27: the Peek gesture's keyboard hook — one install site, applying
+    // the setting (a no-op while it is off, so Preferences never needs a
+    // second call on OK).
+    PeekHookApply();
 
     // 15.12: the swap already happened (pre-window, before InitInstance) and
     // the first paint is done — InitInstance ends with ShowWindow +
@@ -8215,28 +8681,25 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         else if (DragQueryFileW(hDrop, 0, szFile, _countof(szFile)) > 0)
         {
-            // 15.04: the dropped file's folder becomes the ACTIVE folder, from
-            // any view (Lister and ZIP included). Set AFTER LoadFile, which
-            // clears g_szListerDir; the old Lister listing is discarded so
-            // neither Ctrl+L nor ESC can return to the previous folder.
-            const bool bBusy = g_bInByteSearch || g_pJob != nullptr || g_pZipJob != nullptr;
-            if (!bBusy)
-            {
-                ListerFree();
-            }
-            LoadFile(szFile);       // LoadFile refuses work while a load is in flight
-            if (!bBusy)
-            {
-                lstrcpynW(g_szListerDir, szFile, MAX_PATH);
-                if (!PathIsDirectoryW(szFile))
-                {
-                    PathRemoveFileSpecW(g_szListerDir);
-                }
-            }
+            // 18.27: the drop body is the ONE open-a-path routine — the
+            // Explorer Peek gesture opens its selection through the same
+            // code (the 15.04 folder contract rides inside it now).
+            OpenPathLikeDrop(szFile);
         }
         DragFinish(hDrop);
         break;
     }
+    case WM_APP_PEEK:
+        // 18.27: the LL hook only DECIDED (it must answer inside its
+        // LowLevelHooksTimeout or the system silently drops it); the shell
+        // walk and the open run here, on the UI thread.
+        PeekOpenSelection();
+        return 0;
+    case WM_APP_DLGCHECK:
+        // 18.31/18.32: the heal watchdog's check — a SENT message the
+        // modal loop cannot starve. Shows the modal if the OS never did.
+        DlgHealCheck();
+        return 0;
     case WM_APP_LOADDONE:
     {
         // The load worker finished. Take ownership of the job and apply
@@ -8556,7 +9019,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         }
         else
         {
-            DialogBox(hInst, MAKEINTRESOURCE(IDD_COMPARE), hWndMain, CompareDlgProc);
+            DlgBox(hWndMain, IDD_COMPARE, CompareDlgProc, 0);
             if (g_bCmpLines && g_bCmpCut)
                 StatusFlash(Tr(L"Line compare covered only the first 4 MB of each file."));
         }
@@ -8965,6 +9428,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         KillTimer(hWnd, IDT_LOADPROG);      // 3.12: the load-bar poll dies with the window
         LvDestroyThumbs();
         KillTimer(hWnd, IDT_AUXPROG);
+        PeekHookRemove();                   // 18.27: the LL keyboard hook dies with the window
         AuxProgressHide();
         HideLoadProgress();                 // 3.08: stop the marquee timer; the bar dies with the status bar
         g_hProgress = nullptr;
@@ -9276,17 +9740,22 @@ void ShowShortcutsHelp(void)
 // old silent path was "nothing happens". The Win32 error goes to the status
 // bar, so a failure in the field names its reason instead of the symptom.
 // (The dialog proc itself gains the WM_CLOSE fix — see the About callback.)
+// 18.26 FIX (same field report, third round): the failure path was itself the
+// blind spot. StatusFlash paints for two seconds on a bar the user just
+// clicked a menu over — in the field that IS "nothing happens", the exact
+// wording of the report. Two changes:
+//   - the template is PRE-CHECKED with FindResourceW. A missing RT_DIALOG
+//     names the real-world cause this project has already lived through
+//     (9.14/9.15: the user's binary was linked against a stale .res) with
+//     its fix — rebuild .rc and .exe together — instead of a bare Win32
+//     error number the flash would have hidden anyway;
+//   - both failures answer with a MODAL AppMsgBox (unmissable, translated
+//     like every message box), not a status flash.
 static void ShowAboutBox(HWND hWnd)
 {
-    SetLastError(0);
-    const INT_PTR nRes = DialogBoxParamW(hInst, MAKEINTRESOURCEW(IDD_ABOUTBOX), hWnd, About, 0);
-    if (nRes == -1)
-    {
-        const DWORD dwErr = GetLastError();
-        WCHAR szMsg[160];
-        wnsprintfW(szMsg, (int)_countof(szMsg), Tr(L"The About dialog could not be created (Win32 error %lu)."), (unsigned long)dwErr);
-        StatusFlash(szMsg);
-    }
+    // 18.28→18.32: one modal path — the DlgBox pre-check (template named,
+    // Win32 error in a modal box) with the heal arm.
+    DlgBox(hWnd, IDD_ABOUTBOX, About, 0);
 }
 
 INT_PTR CALLBACK About(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
@@ -13019,7 +13488,7 @@ void ExportViewDialog(HWND hWnd, bool bPreferSel)
     }
     // 7.03: the Selection radio is preselected when the command came from
     // File > Export > Selection... (DialogBoxParam carries it in lParam).
-    const int iChoice = (int)DialogBoxParam(hInst, MAKEINTRESOURCE(IDD_EXPORT), hWnd, ExportDlgProc, (LPARAM)(bPreferSel ? 1 : 0));
+    const int iChoice = (int)DlgBox(hWnd, IDD_EXPORT, ExportDlgProc, (LPARAM)(bPreferSel ? 1 : 0));
     if (iChoice == 0)
     {
         return;
@@ -13051,7 +13520,12 @@ void ExportViewDialog(HWND hWnd, bool bPreferSel)
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = hWndMain;
-    ofn.lpstrFilter = L"Text (*.txt)\0*.txt\0CSV (*.csv)\0*.csv\0All files (*.*)\0*.*\0";
+    static const DlgFilterPair aFx[] = {
+        { L"Text (*.txt)", L"*.txt" }, { L"CSV (*.csv)", L"*.csv" }, { L"All files (*.*)", L"*.*" },
+    };
+    WCHAR szFx[160];
+    DlgBuildFilter(szFx, _countof(szFx), aFx, 3);
+    ofn.lpstrFilter = szFx;
     ofn.lpstrFile = szFile;
     ofn.nMaxFile = MAX_PATH;
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY;
@@ -13746,11 +14220,11 @@ static void UpdateTitleForDoc(void)
     WCHAR szFull[MAX_LOADSTRING + MAX_PATH + 8];
     if (g_bListerMode)
     {
-        wnsprintfW(szFull, (int)_countof(szFull), L"4More \x2014 Lister: %s", g_szListerDir);
+        wnsprintfW(szFull, (int)_countof(szFull), L"4More " APP_VERSION L" \x2014 Lister: %s", g_szListerDir);
     }
     else if (g_bZipMode && pFileBytes == nullptr)
     {
-        wnsprintfW(szFull, (int)_countof(szFull), L"4More \x2014 Archive: %s", g_szZipPath);
+        wnsprintfW(szFull, (int)_countof(szFull), L"4More " APP_VERSION L" \x2014 Archive: %s", g_szZipPath);
     }
     else if (g_bZipMode)
     {
@@ -13774,12 +14248,12 @@ static void UpdateTitleForDoc(void)
                 }
             }
             if (nFiles > 0 && iOrd > 0)
-                wnsprintfW(szFull, (int)_countof(szFull), L"4More \x2014 %s (%u / %u files)", g_szCurrentFile, iOrd, nFiles);
+                wnsprintfW(szFull, (int)_countof(szFull), L"4More " APP_VERSION L" \x2014 %s (%u / %u files)", g_szCurrentFile, iOrd, nFiles);
             else
-                wnsprintfW(szFull, (int)_countof(szFull), L"4More \x2014 %s", g_szCurrentFile);
+                wnsprintfW(szFull, (int)_countof(szFull), L"4More " APP_VERSION L" \x2014 %s", g_szCurrentFile);
         }
         else
-            wnsprintfW(szFull, (int)_countof(szFull), L"4More \x2014 ZIP member");
+            wnsprintfW(szFull, (int)_countof(szFull), L"4More " APP_VERSION L" \x2014 ZIP member");
     }
     else if (g_bClipDoc)
     {
@@ -14145,9 +14619,7 @@ static LRESULT CALLBACK FifListProc(HWND hList, UINT message, WPARAM wParam, LPA
     if (message == WM_MOUSEWHEEL && (GET_KEYSTATE_WPARAM(wParam) & (MK_CONTROL | MK_SHIFT)) == 0)
     {
         static int s_iWheelAcc = 0;
-        s_iWheelAcc += GET_WHEEL_DELTA_WPARAM(wParam);
-        const int cNotch = s_iWheelAcc / WHEEL_DELTA;
-        s_iWheelAcc -= cNotch * WHEEL_DELTA;
+        const int cNotch = WheelTakeNotches(s_iWheelAcc, wParam);
         const UINT uLines = WheelLinesPerNotch();
         if (cNotch == 0 || uLines == 0)
         {
@@ -14503,6 +14975,7 @@ static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam,
         CheckDlgButton(hDlg, ID_PREF_PREFETCH, g_bPrefetch ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, ID_PREF_WATCH, g_bWatch ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, ID_OPTIONS_CTXMENU, CtxMenuIsInstalled() ? BST_CHECKED : BST_UNCHECKED);   // 16.02: the registry, not a flag nobody loaded
+        CheckDlgButton(hDlg, ID_PREF_PEEK, g_bExplorerPeek ? BST_CHECKED : BST_UNCHECKED);   // 18.27: Peek gesture
         CheckDlgButton(hDlg, ID_PREF_TAILJUMP, g_bTailJumpFirst ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, ID_PREF_WHOLEWORD, (fr.Flags & FR_WHOLEWORD) ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, ID_FIND_REGEX, g_bRegexFind ? BST_CHECKED : BST_UNCHECKED);
@@ -14591,6 +15064,8 @@ static INT_PTR CALLBACK PrefBehaviorProc(HWND hDlg, UINT message, WPARAM wParam,
         {
             ToggleContextMenu();            // 16.02: the checkbox used to set a flag and install nothing
         }
+        g_bExplorerPeek = (IsDlgButtonChecked(hDlg, ID_PREF_PEEK) == BST_CHECKED);
+        PeekHookApply();                    // 18.27: the hook follows the checkbox at once (same idempotent apply as startup)
         g_bTailJumpFirst = (IsDlgButtonChecked(hDlg, ID_PREF_TAILJUMP) == BST_CHECKED);
         if (IsDlgButtonChecked(hDlg, ID_PREF_WHOLEWORD) == BST_CHECKED) fr.Flags |= FR_WHOLEWORD;
         else fr.Flags &= ~FR_WHOLEWORD;
@@ -14748,7 +15223,9 @@ static INT_PTR CALLBACK PrefColorsProc(HWND hDlg, UINT message, WPARAM wParam, L
         COLORREF* pClr = (id == ID_PREF_CLRWINDOW) ? &g_clrWindow
                        : (id == ID_PREF_CLRTEXT) ? &g_clrText
                        : (id == ID_PREF_CLRGREEN) ? &g_clrGreenbar : &g_clrGutter;
-        COLORREF aclr[16] = {};
+        static COLORREF aclr[16] = {};          // 18.32 FIX: Win32 expects the custom-color
+                                                // array to persist — the dialog-local copy
+                                                // silently discarded every user color
         CHOOSECOLORW cc = {};
         cc.lStructSize = sizeof(cc);
         cc.hwndOwner = hDlg;
@@ -14963,7 +15440,7 @@ static void TrayRestore(void)
 
 void OpenPreferences(HWND hWnd)
 {
-    DialogBoxParamW(hInst, MAKEINTRESOURCEW(IDD_PREFERENCES), hWnd, PrefShellProc, 0);
+    DlgBox(hWnd, IDD_PREFERENCES, PrefShellProc, 0);
 }
 
 // The strip's height in PARENT client pixels (0 = hidden — the one-tab
@@ -15074,12 +15551,12 @@ static void TabPaintStrip(HDC hdc, const RECT& rcClient)
         FillRect(hdc, &rcTab, bSel ? ThBrushWindow() : ThBrushFace());
         if (bSel)
         {
-            RECT rcLine = { x, iH - 3, x + w, iH };
+            RECT rcLine = { xTab, iH - 3, xTab + w, iH };   // 18.32 FIX: x was already past this tab (TabWalkNext advanced it)
             FillRect(hdc, &rcLine, s_hbrAccent);
         }
         else
         {
-            RECT rcSep = { x + w, 4, x + w + 1, iH - 4 };
+            RECT rcSep = { xTab + w, 4, xTab + w + 1, iH - 4 };   // 18.32 FIX: same — x was the advanced position
             FillRect(hdc, &rcSep, ThBrushLight());
         }
         SetTextColor(hdc, bSel ? GutterColor() : ColorOrDefault(g_clrText, ThText()));
@@ -17195,7 +17672,7 @@ void RunLoadJob(LoadJob* pJob)
                 // it sat between LOADDONE and the first pixel.
                 if (pJob->pBytes != nullptr && pJob->cbFile > 0)
                 {
-                    pJob->iDecFmt = DecDetect(pJob->pBytes, pJob->cbFile, nullptr);
+                    pJob->iDecFmt = DecDetect(pJob->pBytes, pJob->cbFile);
                 }
             }
         }
@@ -18282,6 +18759,19 @@ static int DetectDefaultView(const BYTE* pBytes, DWORD cb, const WCHAR* pszPath,
 // LAST row carries no line break (an empty extra line made End / Ctrl+End
 // park the caret on a blank row with its own gutter label), and the notice
 // — when present — still follows a CRLF.
+// 18.32: the "[Showing bytes a-b of c]" notice, one spelling — it rode
+// BuildHexText and BuildViewText (the callers keep their own lead-in; the
+// hex path rides the row CRLF, the text path adds its own \r\n). Returns
+// the characters appended.
+static int AppendRangeNotice(WCHAR* pDst, ULONGLONG qwBase, ULONGLONG qwEnd, ULONGLONG cbAll)
+{
+    WCHAR szFirst[32], szLast[32], szTotal[32];
+    FormatU64Locale(szFirst, _countof(szFirst), qwBase);
+    FormatU64Locale(szLast, _countof(szLast), qwEnd);
+    FormatU64Locale(szTotal, _countof(szTotal), cbAll);
+    return wsprintfW(pDst, L"[Showing bytes %s-%s of %s]", szFirst, szLast, szTotal);
+}
+
 static WCHAR* BuildHexText(const BYTE* RESTRICT pBytes, DWORD cb, ULONGLONG cbAll, ULONGLONG qwBase, DWORD* pcch)
 {
     if (cbAll < qwBase + (ULONGLONG)cb)
@@ -18423,11 +18913,7 @@ static WCHAR* BuildHexText(const BYTE* RESTRICT pBytes, DWORD cb, ULONGLONG cbAl
         // comfortably (wsprintfW is also capped at 1024 chars); the range is
         // absolute and names the page on screen. (7.03: the notice was lost
         // in the 6.24 rewrite — a capped dump no longer said it was capped.)
-        WCHAR szFirst[32], szLast[32], szTotal[32];
-        FormatU64Locale(szFirst, _countof(szFirst), qwBase);
-        FormatU64Locale(szLast, _countof(szLast), qwBase + (ULONGLONG)cbUse);
-        FormatU64Locale(szTotal, _countof(szTotal), cbAll);
-        p += wsprintfW(p, L"[Showing bytes %s-%s of %s]", szFirst, szLast, szTotal);
+        p += AppendRangeNotice(p, qwBase, qwBase + (ULONGLONG)cbUse, cbAll);
     }
     *p = L'\0';
     if (pcch != nullptr)
@@ -19104,13 +19590,9 @@ static bool BuildViewText(int iViewBuild, const BYTE* pBytes, DWORD cb, ULONGLON
         // Notice as a final paragraph; the +160 slack of the allocation
         // holds it comfortably (wsprintfW is also capped at 1024 chars).
         // The range is absolute: it names the page on screen.
-        WCHAR szFirst[32], szLast[32], szTotal[32];
-        FormatU64Locale(szFirst, _countof(szFirst), qwBase);
-        FormatU64Locale(szLast, _countof(szLast), qwBase + (ULONGLONG)cbShown);
-        FormatU64Locale(szTotal, _countof(szTotal), cbAll);
         pText[cch++] = L'\r';
         pText[cch++] = L'\n';
-        cch += wsprintfW(pText + cch, L"[Showing bytes %s-%s of %s]", szFirst, szLast, szTotal);
+        cch += AppendRangeNotice(pText + cch, qwBase, qwBase + (ULONGLONG)cbShown, cbAll);
     }
     pText[cch] = L'\0';
     *ppText = pText;
@@ -19574,6 +20056,13 @@ static TvVisColMemo s_visMemo0 = { nullptr, -1, false, -1, -1, 0 };
 static TvVisColMemo s_visMemo1 = { nullptr, -1, false, -1, -1, 0 };
 static void TvVisMemoReset(void) { s_visMemo0.pText = nullptr; s_visMemo1.pText = nullptr; }
 
+// 18.32: the tab column advance — advance n columns, then snap to the next
+// tab stop. One spelling; it rode TV_VisCol and TV_CharOfCol's scan loops.
+static FORCEINLINE int TabAdvanceTo(int iCol)
+{
+    return iCol + g_iTabWidth - (iCol % g_iTabWidth);
+}
+
 static int TV_VisCol(int iLS, int iChar)
 {
     const bool bTabs = TV_TabsOn();
@@ -19633,8 +20122,7 @@ static int TV_VisCol(int iLS, int iChar)
                 break;
             }
             const int n = (int)(pTab - (p + i));
-            iCol += n;
-            iCol += g_iTabWidth - (iCol % g_iTabWidth);
+            iCol = TabAdvanceTo(iCol + n);
             i += n + 1;
         }
     }
@@ -19764,8 +20252,7 @@ static int TV_ScanTabsCore(const WCHAR* RESTRICT pText, int cch, const int* REST
                 break;
             }
             const int n = (int)(pTab - (pText + i));
-            iCol += n;
-            iCol += g_iTabWidth - (iCol % g_iTabWidth);
+            iCol = TabAdvanceTo(iCol + n);
             i += n + 1;
         }
         if (iCol > iBest)
@@ -20934,6 +21421,16 @@ static void TV_ScrollRows(HWND hWnd, TextViewState* pState, int iNewFirst)
         for (int i = iFrom; i < iTo && i < pState->cLines; i++)
         {
             cRows += TV_WrapRowsOfLine(i, iMaxChars, cVis);
+            // 18.32: once the crossed rows out-paint the client the blit below
+            // is rejected anyway (|dy| <= rc.bottom) — stop walking lines (End
+            // on a multi-MB wrapped page used to walk millions of them for a
+            // full-invalidate outcome, and cRows*iHexLineH flirted with int
+            // overflow). Saturate past the threshold so the guard still fails.
+            if (cRows * iHexLineH > rcW.bottom)
+            {
+                cRows = (rcW.bottom / iHexLineH) + 2;
+                break;
+            }
         }
         if (cRows <= 0)
         {
@@ -21587,7 +22084,7 @@ static int SynLangFromExt(const WCHAR* pszPath)
     // 17.00: INI and friends (one tokenizer: [section] headers as keywords,
     // key= names as numbers, ; and # line comments).
     if (!lstrcmpW(e, L"ini") || !lstrcmpW(e, L"inf") || !lstrcmpW(e, L"cfg") ||
-        !lstrcmpW(e, L"conf") || !lstrcmpW(e, L"properties") || !lstrcmpW(e, L"props"))
+        !lstrcmpW(e, L"conf") || !lstrcmpW(e, L"properties"))   // 18.32: "props" removed — the HTML branch above already took it (dead test)
         return SYN_LANG_INI;
     if (!lstrcmpW(e, L"java")) return SYN_LANG_JAVA;
     if (!lstrcmpW(e, L"js") || !lstrcmpW(e, L"mjs") || !lstrcmpW(e, L"cjs") ||
@@ -24367,7 +24864,16 @@ static const WCHAR* IniDocPeekKey(LPCWSTR pszSection, LPCWSTR pszKey)
         const WCHAR* pEq = q;
         while (pEq < e && *pEq != L'=')
             pEq++;
-        if (pEq < e && (int)(pEq - q) == cchKey && lstrcmpiW(q, pszKey) == 0)
+        // 18.27 FIX (the 17.19 "the language resets to Auto after every
+        // restart" report's true root cause): the old test compared the
+        // WHOLE "Key=value" line with lstrcmpiW against the bare key —
+        // "Language=es" never equals "Language", so NO key ever matched: a
+        // saved Language and a saved [Session] LastFile NEVER came back
+        // from the INI (IniSplitSection terminates the key at '=' in place;
+        // this walk did not). Compare only the key span, which the
+        // (pEq - q) == cchKey guard already isolated.
+        if (pEq < e && (int)(pEq - q) == cchKey
+            && _wcsnicmp(q, pszKey, (size_t)cchKey) == 0)
         {
             const WCHAR* v = pEq + 1;
             while (v < e && *v == L' ')
@@ -24651,6 +25157,7 @@ static WCHAR* Build4MoreSection(WCHAR* p)
     p += wsprintfW(p, L"Scale=%u", g_uScale) + 1;
     p += wsprintfW(p, L"Theme=%d", g_iTheme) + 1;
     p += wsprintfW(p, L"Language=%s", g_szLangPref) + 1;   // 17.00: "" = auto (OS), "en" = English, "es"/"it"/... = that catalogue
+    p += wsprintfW(p, L"ExplorerPeek=%d", g_bExplorerPeek ? 1 : 0) + 1;   // 18.27: the Peek gesture (default ON)
     p += wsprintfW(p, L"TopMost=%d", g_bTopMost ? 1 : 0) + 1;
     p += wsprintfW(p, L"LineNumbers=%d", g_bLineNums ? 1 : 0) + 1;
     p += wsprintfW(p, L"Ruler=%d", g_bRuler ? 1 : 0) + 1;
@@ -24958,15 +25465,30 @@ static bool LangCatalogLoad(const WCHAR* pszPath)
 // 17.10: enumerate 4More-XX.ini beside the executable (FindFirstFileW) —
 // the combo shows "Auto / English / <each catalogue>"; the code IS the file
 // name, so the combo drives both the INI key and the reload.
+// 18.32: the "directory of a path" idiom, one spelling — it rode the
+// language catalogue lister and both catalogue probe paths. Returns false
+// when the path has no slash (nothing to strip).
+static bool DirOf(LPCWSTR pszPath, WCHAR* pszDir, int cchDir)
+{
+    if (pszDir != pszPath)
+    {
+        lstrcpynW(pszDir, pszPath, cchDir);
+    }
+    LPWSTR pszSlash = (LPWSTR)wcsrchr(pszDir, L'\\');
+    if (pszSlash == nullptr)
+    {
+        return false;
+    }
+    *pszSlash = L'\0';
+    return true;
+}
+
 static void LangListCatalogs(std::vector<std::wstring>& codes)
 {
     codes.clear();
     if (g_szIniPath[0] == L'\0') return;    // no INI directory = nowhere to look
     WCHAR szDir[MAX_PATH] = {};
-    lstrcpynW(szDir, g_szIniPath, MAX_PATH);
-    LPWSTR pszSlash = (LPWSTR)wcsrchr(szDir, L'\\');
-    if (pszSlash == nullptr) return;
-    *pszSlash = L'\0';
+    if (!DirOf(g_szIniPath, szDir, MAX_PATH)) return;
     WCHAR szPat[MAX_PATH];
     wnsprintfW(szPat, (int)_countof(szPat), L"%s\\4More-??.ini", szDir);
     WIN32_FIND_DATAW fd;
@@ -25061,11 +25583,8 @@ static void LangInit(void)
     // 1) directory of 4More.ini
     if (g_szIniPath[0] != L'\0')
     {
-        lstrcpynW(szDir, g_szIniPath, MAX_PATH);
-        LPWSTR pszSlash = (LPWSTR)wcsrchr(szDir, L'\\');
-        if (pszSlash != nullptr)
+        if (DirOf(g_szIniPath, szDir, MAX_PATH))
         {
-            *pszSlash = L'\0';
             wnsprintfW(szFile, (int)_countof(szFile), L"%s\\4More-%s.ini", szDir, szCode);
             if (GetFileAttributesW(szFile) != INVALID_FILE_ATTRIBUTES && LangCatalogLoad(szFile))
                 return;
@@ -25074,16 +25593,11 @@ static void LangInit(void)
     // 2) directory of the running module
     {
         WCHAR szMod[MAX_PATH] = {};
-        if (GetModuleFileNameW(nullptr, szMod, MAX_PATH) > 0)
+        if (GetModuleFileNameW(nullptr, szMod, MAX_PATH) > 0 && DirOf(szMod, szMod, MAX_PATH))
         {
-            LPWSTR pszSlash = (LPWSTR)wcsrchr(szMod, L'\\');
-            if (pszSlash != nullptr)
-            {
-                *pszSlash = L'\0';
-                wnsprintfW(szFile, (int)_countof(szFile), L"%s\\4More-%s.ini", szMod, szCode);
-                if (GetFileAttributesW(szFile) != INVALID_FILE_ATTRIBUTES && LangCatalogLoad(szFile))
-                    return;
-            }
+            wnsprintfW(szFile, (int)_countof(szFile), L"%s\\4More-%s.ini", szMod, szCode);
+            if (GetFileAttributesW(szFile) != INVALID_FILE_ATTRIBUTES && LangCatalogLoad(szFile))
+                return;
         }
     }
     // 3) process current directory
@@ -25972,6 +26486,38 @@ static UINT WheelLinesPerNotch(void)
 static HBITMAP s_hbmPaintBuf = nullptr;
 static int s_cxPaintBuf = 0;
 static int s_cyPaintBuf = 0;
+
+// 18.32: the image pan drag, one spelling — WM_MBUTTONDOWN and WM_LBUTTONDOWN
+// carried byte-identical start blocks (18.10 gave the middle button the same
+// gesture as left-drag).
+static void ImgDragBegin(HWND hWnd, LPARAM lParam)
+{
+    SetCapture(hWnd);
+    g_img.bDrag = true;
+    g_imgInteractive = true;
+    g_img.dragX = GET_X_LPARAM(lParam);
+    g_img.dragY = GET_Y_LPARAM(lParam);
+    g_img.pan0X = g_img.panX;
+    g_img.pan0Y = g_img.panY;
+    static HCURSOR s_hcurSizeAll = LoadCursor(nullptr, IDC_SIZEALL);
+    SetCursor(s_hcurSizeAll);
+    SetFocus(hWnd);
+}
+
+// 18.32: the drag end, one spelling — WM_MBUTTONUP and WM_LBUTTONUP were the
+// same hand-kept pair as the starts.
+static void ImgDragEnd(HWND hWnd)
+{
+    g_img.bDrag = false;
+    ReleaseCapture();
+    ImageSettleHQ(hWnd);            // 13.02: HALFTONE after pan
+    if (iView == VIEW_IMAGE && g_img.active)
+    {
+        static HCURSOR s_hcurHand = LoadCursor(nullptr, IDC_HAND);
+        SetCursor(s_hcurHand);
+    }
+    UpdateStatusBar();
+}
 
 LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
@@ -26905,9 +27451,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         if (iView == VIEW_IMAGE && g_img.active)
         {
             static int s_iImgWheelAcc = 0;
-            s_iImgWheelAcc += GET_WHEEL_DELTA_WPARAM(wParam);
-            const int cNotch = s_iImgWheelAcc / WHEEL_DELTA;
-            s_iImgWheelAcc -= cNotch * WHEEL_DELTA;
+            const int cNotch = WheelTakeNotches(s_iImgWheelAcc, wParam);
             if (cNotch != 0)
             {
                 POINT pt;
@@ -26926,9 +27470,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         // 5.9.14: the remainder accumulates: precision wheels and touchpads send deltas below
         // WHEEL_DELTA (30, 15...) and the plain division gave 0 notches: they never scrolled.
         static int s_iWheelAcc = 0;
-        s_iWheelAcc += GET_WHEEL_DELTA_WPARAM(wParam);
-        int cScroll = s_iWheelAcc / WHEEL_DELTA;
-        s_iWheelAcc -= cScroll * WHEEL_DELTA;
+        int cScroll = WheelTakeNotches(s_iWheelAcc, wParam);
         if (cScroll == 0) return 0;
         if ((GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) || g_present.bOn)
         {
@@ -26972,9 +27514,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         // 6.06: tilt wheels and touchpads (positive delta = right), no-wrap mode only.
         if (pState == nullptr || pState->bWrap) return 0;
         static int s_iHWheelAcc = 0;
-        s_iHWheelAcc += GET_WHEEL_DELTA_WPARAM(wParam);
-        const int cH = s_iHWheelAcc / WHEEL_DELTA;
-        s_iHWheelAcc -= cH * WHEEL_DELTA;
+        const int cH = WheelTakeNotches(s_iHWheelAcc, wParam);
         if (cH != 0)
         {
             TV_ScrollX(hWnd, pState, pState->iScrollX + cH * 3 * iHexCharW);
@@ -27006,16 +27546,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         // 18.10: middle-button pan (same gesture as left-drag on the image)
         if (iView == VIEW_IMAGE && g_img.active)
         {
-            SetCapture(hWnd);
-            g_img.bDrag = true;
-            g_imgInteractive = true;
-            g_img.dragX = GET_X_LPARAM(lParam);
-            g_img.dragY = GET_Y_LPARAM(lParam);
-            g_img.pan0X = g_img.panX;
-            g_img.pan0Y = g_img.panY;
-            static HCURSOR s_hcurSizeAll = LoadCursor(nullptr, IDC_SIZEALL);
-            SetCursor(s_hcurSizeAll);
-            SetFocus(hWnd);
+            ImgDragBegin(hWnd, lParam);
             return 0;
         }
         break;
@@ -27024,16 +27555,7 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
         // 13.02: image pan starts on the control that paints the DIB.
         if (iView == VIEW_IMAGE && g_img.active)
         {
-            SetCapture(hWnd);
-            g_img.bDrag = true;
-            g_imgInteractive = true;
-            g_img.dragX = GET_X_LPARAM(lParam);
-            g_img.dragY = GET_Y_LPARAM(lParam);
-            g_img.pan0X = g_img.panX;
-            g_img.pan0Y = g_img.panY;
-            static HCURSOR s_hcurSizeAll = LoadCursor(nullptr, IDC_SIZEALL);
-            SetCursor(s_hcurSizeAll);
-            SetFocus(hWnd);
+            ImgDragBegin(hWnd, lParam);
             return 0;
         }
         if (pState == nullptr) return 0;
@@ -27096,30 +27618,14 @@ LRESULT CALLBACK TextViewProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPa
     case WM_MBUTTONUP:
         if (g_img.bDrag)
         {
-            g_img.bDrag = false;
-            ReleaseCapture();
-            ImageSettleHQ(hWnd);
-            if (iView == VIEW_IMAGE && g_img.active)
-            {
-                static HCURSOR s_hcurHand = LoadCursor(nullptr, IDC_HAND);
-                SetCursor(s_hcurHand);
-            }
-            UpdateStatusBar();
+            ImgDragEnd(hWnd);
             return 0;
         }
         break;
     case WM_LBUTTONUP:
         if (g_img.bDrag)
         {
-            g_img.bDrag = false;
-            ReleaseCapture();
-            ImageSettleHQ(hWnd);            // 13.02: HALFTONE after pan
-            if (iView == VIEW_IMAGE && g_img.active)
-            {
-                static HCURSOR s_hcurHand = LoadCursor(nullptr, IDC_HAND);
-                SetCursor(s_hcurHand);
-            }
-            UpdateStatusBar();
+            ImgDragEnd(hWnd);
             return 0;
         }
         ReleaseCapture();   // V5: end drag-select
@@ -27578,6 +28084,57 @@ static inline void MenuEnableCmd(HMENU hBar, UINT uCmd, bool bOn)
     EnableMenuItem(hBar, uCmd, MF_BYCOMMAND | (bOn ? MF_ENABLED : MF_GRAYED));
 }
 
+// 18.32: does this menu directly hold uCmd as one of its own items?
+static bool MenuHoldsCmd(HMENU hMenu, UINT uCmd)
+{
+    const int c = GetMenuItemCount(hMenu);
+    for (int j = 0; j < c; j++)
+    {
+        if (GetMenuItemID(hMenu, j) == (UINT)uCmd)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// 18.32: the family holds used to re-walk the WHOLE bar once PER CALL — six
+// full recursive walks per refresh (every click, drag end and load landing).
+// One pass now: every target enables the item that DIRECTLY holds it (same
+// order as the old call list, so the last-wins verdict per popup is
+// unchanged), and only targets no direct holder took recurse deeper.
+struct MenuHold { UINT uCmd; bool bOn; };
+static void MenuHoldFamily(HMENU hMenu, const MenuHold* aHold, int cHold)
+{
+    if (hMenu == nullptr || cHold <= 0)
+    {
+        return;
+    }
+    const int c = GetMenuItemCount(hMenu);
+    MenuHold aNext[8];
+    for (int i = 0; i < c; i++)
+    {
+        HMENU hSub = GetSubMenu(hMenu, i);
+        if (hSub == nullptr)
+        {
+            continue;
+        }
+        int cNext = 0;
+        for (int t = 0; t < cHold; t++)
+        {
+            if (MenuHoldsCmd(hSub, aHold[t].uCmd))
+            {
+                EnableMenuItem(hMenu, (UINT)i, MF_BYPOSITION | (aHold[t].bOn ? MF_ENABLED : MF_GRAYED));
+            }
+            else if (cNext < (int)_countof(aNext))
+            {
+                aNext[cNext++] = aHold[t];
+            }
+        }
+        MenuHoldFamily(hSub, aNext, cNext);
+    }
+}
+
 // 18.21/18.22 (field orders: "Un item de menú debe estar desactivado si
 // todos sus hijos están desactivados" / "El Edit sigue mal. Revisa de nuevo
 // todos los menús"): a popup is EXACTLY as alive as its children — all gray →
@@ -27899,12 +28456,20 @@ void UpdateMenuEnable(void)
     // holds re-state the family's own gate. In every other family the
     // children's own gates compute the same verdict, and the hold is the
     // redundancy it has been since 18.18.
-    MenuEnablePopupHolding(hBar, ID_VIEW_MODE_TEXT, bModeMenu);   // the Mode popup as a unit — dead on the Lister/ZIP list
-    MenuEnablePopupHolding(hBar, ID_CSV_SORT, g_bCsvMode);        // the CSV Columns popup, CSV mode only
-    MenuEnablePopupHolding(hBar, ID_VIEW_ANSI, bBytes && !bHex);  // Encoding: meaningless on the hex dump
-    MenuEnablePopupHolding(hBar, ID_HEX_BPL8, bDocOnScreen && bHex);   // Hex Layout — hex only, the page ON SCREEN
-    MenuEnablePopupHolding(hBar, ID_SYN_NONE, bDocOnScreen && !bHex);  // Syntax — a text-page feature
-    MenuEnablePopupHolding(hBar, ID_VIEW_JSONTREE, s_bTreeHold);  // Structured — UpdateViewMenu's cached verdict
+    // 18.32: the six family holds — ONE walk for the whole set (they were six
+    // full recursive bar walks per refresh, on every click / drag end / load
+    // landing; the order preserves each old call's last-wins verdict).
+    {
+        const MenuHold aHold[] = {
+            { ID_VIEW_MODE_TEXT, bModeMenu },               // the Mode popup as a unit — dead on the Lister/ZIP list
+            { ID_CSV_SORT, g_bCsvMode },                    // the CSV Columns popup, CSV mode only
+            { ID_VIEW_ANSI, bBytes && !bHex },              // Encoding: meaningless on the hex dump
+            { ID_HEX_BPL8, bDocOnScreen && bHex },          // Hex Layout — hex only, the page ON SCREEN
+            { ID_SYN_NONE, bDocOnScreen && !bHex },         // Syntax — a text-page feature
+            { ID_VIEW_JSONTREE, s_bTreeHold },              // Structured — UpdateViewMenu's cached verdict
+        };
+        MenuHoldFamily(hBar, aHold, (int)_countof(aHold));
+    }
     // 18.21: the popup states are visible ON the bar now ("que se visualice"):
     // EnableMenuItem does not repaint a shown menu bar by itself, so the
     // pixels follow the states at the same refresh that computed them.
@@ -28330,24 +28895,31 @@ static void AuxProgressHide(void)
 
 static void OnAuxProgressTimer(void)
 {
-    // 18.13: only refresh the status text; marquee is started once at job launch
+    // 18.13: only refresh the status text; marquee is started once at job launch.
+    // 18.32: send SB_SETTEXT only when the text changed — the ZIP branch used
+    // to re-send the identical static string every 50 ms tick (a repaint
+    // storm for nothing).
+    static WCHAR s_szAuxLast[96] = L"";
+    WCHAR sz[96];
     if (g_hFifThread != nullptr)
     {
         const LONG done = InterlockedCompareExchange(&g_cFifFilesDone, 0, 0);
-        WCHAR sz[96];
         wnsprintfW(sz, 96, Tr(L"Find in Files: %ld files scanned…"), done);   // 18.15: format through Tr like every other status line
-        if (hStatusBar != nullptr)
-            SendMessageW(hStatusBar, SB_SETTEXT, 0, (LPARAM)sz);
     }
     else if (g_pZipJob != nullptr)
     {
-        if (hStatusBar != nullptr)
-            SendMessageW(hStatusBar, SB_SETTEXT, 0, (LPARAM)Tr(L"Extracting archive member…"));
+        lstrcpynW(sz, Tr(L"Extracting archive member…"), 96);
     }
     else
     {
         // Job finished between ticks — stop the poll
         AuxProgressHide();
+        return;
+    }
+    if (hStatusBar != nullptr && lstrcmpW(sz, s_szAuxLast) != 0)
+    {
+        lstrcpynW(s_szAuxLast, sz, 96);
+        SendMessageW(hStatusBar, SB_SETTEXT, 0, (LPARAM)s_szAuxLast);
     }
 }
 
@@ -29157,7 +29729,8 @@ static INT_PTR CALLBACK FindDlgProc(HWND hDlg, UINT message, WPARAM wParam, LPAR
         hDlgFind = nullptr;
         return 0;
     }
-    return DefWindowProcW(hDlg, message, wParam, lParam);
+    return FALSE;   // 18.32 FIX: a dialog proc must hand FALSE back for unhandled
+                    // messages — DefWindowProcW bypassed the dialog manager
 }
 
 
@@ -29326,7 +29899,38 @@ static const WCHAR* FindPatternFrom(const WCHAR* pszText, DWORD dwFrom)
         const WCHAR* pHit = nullptr;                // a match inside the segment that starts at p
         if (fr.Flags & FR_MATCHCASE)
         {
-            pHit = wcsstr(p, szFind);
+            // 18.32: the match-case arm paid scalar wcsstr (a ChrCmpIW-class
+            // per-char walk — the MOST common find mode) while the fold arm
+            // got the SIMD candidate walk in 9.10. FxScanOne jumps from exact
+            // first-char spelling to spelling and memcmp confirms, the shape
+            // FindPlainBefore already uses for bCase. The scan crosses
+            // embedded NULs the same way (the first pattern char is never
+            // NUL), so a covered-but-empty walk means the whole rest of the
+            // page is empty too.
+            const WCHAR* pScan = p;
+            for (;;)
+            {
+                if (pScan >= pEnd)
+                {
+                    break;
+                }
+                const WCHAR* pCand = FxScanOne(pScan, pEnd, wcFirst);
+                if (pCand == nullptr)
+                {
+                    break;
+                }
+                if (pCand + cchPat <= pEnd
+                    && memcmp(pCand + 1, szFind + 1, (size_t)(cchPat - 1) * sizeof(WCHAR)) == 0)
+                {
+                    pHit = pCand;
+                    break;
+                }
+                pScan = pCand + 1;
+            }
+            if (pHit == nullptr)
+            {
+                return nullptr;
+            }
         }
         else if (wcFirst >= 0x80)
         {
@@ -31189,7 +31793,11 @@ static bool DbfParse(const BYTE* data, DWORD cb, LPCWSTR pszPath)
                     memcpy(tmp, cell, n);
                     tmp[n] = 0;
                                         unsigned bn = 0;                        // 13.41: atoi overflow on the 10-digit dBase pointer is UB
-                    for (const char* q = tmp; *q >= '0' && *q <= '9'; q++)
+                    // 18.32 FIX: dBase pads the pointer field with leading spaces
+                    // (right-aligned) — skip them or every memo number reads 0
+                    const char* q = tmp;
+                    while (*q == ' ') q++;
+                    for (; *q >= '0' && *q <= '9'; q++)
                         bn = bn * 10u + (unsigned)(*q - '0');
                     blockNo = bn;
                 }
@@ -31316,15 +31924,10 @@ static void CsvStats(void)
             if (r >= d0 && a < b)
             {
                 any[c] = 1;
-                if (!notNum[c])
-                {
-                    if (a == 0 && b == cell.size())
-                    {
-                        if (!CsvNum(cell, nullptr)) notNum[c] = 1;
-                    }
-                    else if (!CsvNum(cell.substr(a, b - a), nullptr))
-                        notNum[c] = 1;
-                }
+                // 18.32: CsvNum itself skips leading and trailing spaces —
+                // the per-cell substr (a heap allocation) bought nothing
+                if (!notNum[c] && !CsvNum(cell, nullptr))
+                    notNum[c] = 1;
             }
         }
     }
@@ -31830,7 +32433,7 @@ static void CsvFilterCmd(void)                  // F7: filter rows by the column
     TextPromptInfo pi = { title, L"Filter:",
         L"Operators: text / ~text (contains), !text (exclude), =text (exact), >N >=N <N <=N (numeric). Empty = clear.",
         buf, (int)_countof(buf) };
-    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_PROMPT), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
+    if (DlgBox(hWndMain, IDD_PROMPT, TextPromptProc, (LPARAM)&pi) != IDOK)
         return;
     if (buf[0] == L'\0') { g_csvFilCol = -1; g_csvFilPat[0] = L'\0'; }
     else { g_csvFilCol = c; lstrcpynW(g_csvFilPat, buf, (int)_countof(g_csvFilPat)); }
@@ -32156,12 +32759,15 @@ void OpenFileDlg(void)
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = hWndMain;
     // Keep patterns aligned with ZipExt / CsvExt tables; text first (viewer), then archives.
-    ofn.lpstrFilter =
-        L"All files (*.*)\0*.*\0"
-        L"Text / logs (*.txt;*.log;*.csv;*.tsv;*.json;*.xml;*.ini)\0*.txt;*.log;*.csv;*.tsv;*.json;*.jsonl;*.ndjson;*.xml;*.ini;*.md;*.prn\0"
-        L"Archives (*.zip;*.tar;*.gz;*.tgz;*.jar;*.apk)\0*.zip;*.zipx;*.jar;*.apk;*.tar;*.gz;*.tgz;*.tar.gz;*.svgz;*.cbz;*.nupkg;*.whl;*.wsz\0"
-        L"Office / ODF (*.docx;*.dotx;*.xlsx;*.pptx;*.odt)\0*.docx;*.docm;*.dotx;*.dotm;*.xlsx;*.xlsm;*.xltx;*.xltm;*.pptx;*.odt;*.ods;*.odp\0"
-        L"\0";
+    static const DlgFilterPair aFo[] = {
+        { L"All files (*.*)", L"*.*" },
+        { L"Text / logs (*.txt;*.log;*.csv;*.tsv;*.json;*.xml;*.ini)", L"*.txt;*.log;*.csv;*.tsv;*.json;*.jsonl;*.ndjson;*.xml;*.ini;*.md;*.prn" },
+        { L"Archives (*.zip;*.tar;*.gz;*.tgz;*.jar;*.apk)", L"*.zip;*.zipx;*.jar;*.apk;*.tar;*.gz;*.tgz;*.tar.gz;*.svgz;*.cbz;*.nupkg;*.whl;*.wsz" },
+        { L"Office / ODF (*.docx;*.dotx;*.xlsx;*.pptx;*.odt)", L"*.docx;*.docm;*.dotx;*.dotm;*.xlsx;*.xlsm;*.xltx;*.xltm;*.pptx;*.odt;*.ods;*.odp" },
+    };
+    WCHAR szFo[512];
+    DlgBuildFilter(szFo, _countof(szFo), aFo, 4);
+    ofn.lpstrFilter = szFo;
     ofn.lpstrFile = szFile;
     ofn.nMaxFile = _countof(szFile);
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_EXPLORER;
@@ -33252,7 +33858,7 @@ static INT_PTR CALLBACK BookmarksProc(HWND hDlg, UINT message, WPARAM wParam, LP
 
 static void BookmarksDialog(void)
 {
-    DialogBox(hInst, MAKEINTRESOURCE(IDD_BOOKMARKS), hWndMain, BookmarksProc);
+    DlgBox(hWndMain, IDD_BOOKMARKS, BookmarksProc, 0);
 }
 
 
@@ -33425,7 +34031,7 @@ void NextBookmark(bool bForward)
 // WM_APP_LOADDONE path applies the pending goto).
 void GoToDialog(HWND hWnd)
 {
-    DialogBox(hInst, MAKEINTRESOURCE(IDD_GOTO), hWnd, GoToProc);
+    DlgBox(hWnd, IDD_GOTO, GoToProc, 0);
 }
 
 INT_PTR CALLBACK GoToProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
@@ -33843,7 +34449,7 @@ void PositionAtOffset(ULONGLONG qwOff)
 // chunk border is not missed.
 void FindBytesDialog(HWND hWnd)
 {
-    DialogBox(hInst, MAKEINTRESOURCE(IDD_FINDBYTES), hWnd, FindBytesProc);
+    DlgBox(hWnd, IDD_FINDBYTES, FindBytesProc, 0);
 }
 
 INT_PTR CALLBACK FindBytesProc(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
@@ -35490,6 +36096,339 @@ void ToggleContextMenu(void)
         }
     }
     UpdateViewMenu();
+}
+
+/* -------------------------------------------------------------------------------------------- */
+// 18.27: PEEK-STYLE EXPLORER INTEGRATION ("Integrate in Windows Explorer",
+// Preferences > Behavior, default ON). PowerToys Peek opens a preview of the
+// File Explorer selection on a quick press-and-release of Space
+// (learn.microsoft.com/windows/powertoys/peek); 4More is itself the
+// preview, so the same gesture opens the selection HERE. The mechanics
+// mirror PowerToys' FileExplorerHelper (checked against the repo this
+// pass): a WH_KEYBOARD_LL hook while 4More runs — Space arms only when the
+// foreground window is Explorer (CabinetWClass / ExploreWClass) or the
+// desktop (Progman), no modifier is held, and the focus is not on a text
+// control (an Edit/Input class or a blinking caret: the search box and
+// the in-place rename must keep their Space). A quick tap (down+up inside
+// 350 ms) posts WM_APP_PEEK; the hook itself does NO shell work — an LL
+// hook that stalls past LowLevelHooksTimeout is silently dropped by the
+// system, so the IShellWindows walk runs in the message handler instead.
+// That walk: IShellWindows → the foreground window's browser (the
+// desktop's via FindWindowSW(SWC_DESKTOP)) → QueryService(
+// SID_STopLevelBrowser) → IShellBrowser::QueryActiveShellView → the view's
+// SVGIO_SELECTION IDataObject → CF_HDROP. The FIRST selected item opens
+// (PowerToys previews the first too); with nothing selected nothing
+// happens, like Peek. While 4More is not running there is no hook, so
+// Space behaves exactly as it always did. A non-elevated 4More does not
+// see keys aimed at an elevated Explorer (UIPI) — PowerToys has the same
+// contract.
+
+static HHOOK s_hPeekHook = nullptr;      // the WH_KEYBOARD_LL, owned by the UI thread
+static ULONGLONG s_ullPeekDown = 0;     // GetTickCount64 of the armed Space keydown; 0 = not armed
+// 18.27: modifiers are TRACKED FROM THE HOOK'S OWN EVENTS, not read with
+// GetKeyState — inside an LL hook callback GetKeyState reads the OWNING
+// thread's queue, which has not seen the key yet (the runtime test caught
+// exactly that: a Shift+Space tap was swallowed as if Shift were up).
+static DWORD s_dwPeekMods = 0;           // 1=Shift 2=Ctrl 4=Menu held (hook-tracked)
+
+// Is the foreground window one whose Space 4More owns? An Explorer folder
+// window (CabinetWClass), the legacy split Explorer (ExploreWClass) or the
+// desktop (Progman).
+static bool PeekForeIsExplorer(void)
+{
+    const HWND hFore = GetForegroundWindow();
+    if (hFore == nullptr)
+    {
+        return false;
+    }
+    WCHAR szCls[32] = {};
+    if (GetClassNameW(hFore, szCls, _countof(szCls)) == 0)
+    {
+        return false;
+    }
+    return (lstrcmpiW(szCls, L"CabinetWClass") == 0
+        || lstrcmpiW(szCls, L"ExploreWClass") == 0
+        || lstrcmpiW(szCls, L"Progman") == 0);
+}
+
+// PowerToys' typing gate, same shape: the foreground thread's focus on a
+// text class (the search box, an in-place rename) or a blinking caret
+// means the key stays with Explorer. A GetGUIThreadInfo failure is treated
+// as "not typing" (fail open), exactly like Peek.
+static bool PeekFocusIsTyping(void)
+{
+    GUITHREADINFO gti = {};
+    gti.cbSize = sizeof(gti);
+    if (!GetGUIThreadInfo(0, &gti) || gti.hwndFocus == nullptr)
+    {
+        return false;
+    }
+    WCHAR szCls[32] = {};
+    if (GetClassNameW(gti.hwndFocus, szCls, _countof(szCls)) != 0
+        && (StrStrIW(szCls, L"Edit") != nullptr || StrStrIW(szCls, L"Input") != nullptr))
+    {
+        return true;
+    }
+    return (gti.flags & GUI_CARETBLINKING) != 0;
+}
+
+static LRESULT CALLBACK PeekHookProc(int nCode, WPARAM wParam, LPARAM lParam)
+{
+    if (nCode == HC_ACTION && (wParam == WM_KEYDOWN || wParam == WM_KEYUP))
+    {
+        const KBDLLHOOKSTRUCT* pk = (const KBDLLHOOKSTRUCT*)lParam;
+        // 18.27 FIX (caught by the runtime harness): the LL hook delivers the
+        // LEFT/RIGHT variants (VK_LSHIFT 0xA0, VK_RSHIFT 0xA1, ...) — not the
+        // neutral VK_SHIFT/VK_CONTROL/VK_MENU. Checking only the neutral codes
+        // left the tracked state 0 while a modifier was REALLY held, so
+        // Shift+Space / Ctrl+Space / Alt+Space were swallowed like plain taps.
+        if (pk != nullptr && ((pk->vkCode >= VK_SHIFT && pk->vkCode <= VK_MENU)
+            || pk->vkCode == VK_LSHIFT || pk->vkCode == VK_RSHIFT
+            || pk->vkCode == VK_LCONTROL || pk->vkCode == VK_RCONTROL
+            || pk->vkCode == VK_LMENU || pk->vkCode == VK_RMENU))
+        {
+            // track the modifiers from the events themselves (see s_dwPeekMods)
+            DWORD dwBit = 0;
+            if (pk->vkCode == VK_SHIFT || pk->vkCode == VK_LSHIFT || pk->vkCode == VK_RSHIFT) dwBit = 1;
+            else if (pk->vkCode == VK_CONTROL || pk->vkCode == VK_LCONTROL || pk->vkCode == VK_RCONTROL) dwBit = 2;
+            else dwBit = 4;
+            if (wParam == WM_KEYDOWN) s_dwPeekMods |= dwBit;
+            else s_dwPeekMods &= ~dwBit;
+        }
+        else if (pk != nullptr && pk->vkCode == VK_SPACE && s_dwPeekMods == 0)
+        {
+            if (wParam == WM_KEYDOWN)
+            {
+                if (s_ullPeekDown != 0)
+                {
+                    return 1;               // armed: eat the auto-repeat as well
+                }
+                if (PeekForeIsExplorer() && !PeekFocusIsTyping())
+                {
+                    s_ullPeekDown = GetTickCount64();     // armed — Explorer must not toggle the selection
+                    return 1;
+                }
+            }
+            else                            // WM_KEYUP
+            {
+                if (s_ullPeekDown != 0)
+                {
+                    const ULONGLONG ullHold = GetTickCount64() - s_ullPeekDown;
+                    s_ullPeekDown = 0;
+                    if (ullHold <= 350 && hWndMain != nullptr)
+                    {
+                        PostMessageW(hWndMain, WM_APP_PEEK, 0, 0);
+                    }
+                    return 1;              // the down was eaten: the up dies with it
+                }
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, nCode, wParam, lParam);
+}
+
+// Install / remove the hook to match the setting. Idempotent, so the one
+// install site (wWinMain) and the one live-toggle site (the Behavior page's
+// apply) can both call it blind.
+static void PeekHookApply(void)
+{
+    if (g_bExplorerPeek && hWndMain != nullptr)
+    {
+        if (s_hPeekHook == nullptr)
+        {
+            s_hPeekHook = SetWindowsHookExW(WH_KEYBOARD_LL, PeekHookProc, nullptr, 0);
+        }
+    }
+    else if (s_hPeekHook != nullptr)
+    {
+        UnhookWindowsHookEx(s_hPeekHook);
+        s_hPeekHook = nullptr;
+    }
+    s_ullPeekDown = 0;
+    s_dwPeekMods = 0;
+}
+
+static void PeekHookRemove(void)
+{
+    if (s_hPeekHook != nullptr)
+    {
+        UnhookWindowsHookEx(s_hPeekHook);
+        s_hPeekHook = nullptr;
+    }
+    s_ullPeekDown = 0;
+    s_dwPeekMods = 0;
+}
+
+// The view's SVGIO_SELECTION as CF_HDROP — the FIRST selected path. A path
+// longer than the buffer is refused, never truncated (the 14.08 rule: a cut
+// path opens the WRONG file, or a different one).
+static bool PeekSelectionPath(IShellBrowser* psb, WCHAR* pszPath, DWORD cch)
+{
+    *pszPath = L'\0';
+    IShellView* psv = nullptr;
+    if (FAILED(psb->QueryActiveShellView(&psv)) || psv == nullptr)
+    {
+        return false;
+    }
+    bool bGot = false;
+    IDataObject* pdo = nullptr;
+    if (SUCCEEDED(psv->GetItemObject(SVGIO_SELECTION, IID_IDataObject, (void**)&pdo)) && pdo != nullptr)
+    {
+        FORMATETC fe = { (CLIPFORMAT)CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+        STGMEDIUM stg = {};
+        if (SUCCEEDED(pdo->GetData(&fe, &stg)) && stg.hGlobal != nullptr)
+        {
+            if (DragQueryFileW((HDROP)stg.hGlobal, 0xFFFFFFFFu, nullptr, 0) > 0   // a selection exists
+                && DragQueryFileW((HDROP)stg.hGlobal, 0, nullptr, 0) < cch)        // and the first path fits whole
+            {
+                bGot = (DragQueryFileW((HDROP)stg.hGlobal, 0, pszPath, cch) > 0);
+            }
+            ReleaseStgMedium(&stg);
+        }
+        pdo->Release();
+    }
+    psv->Release();
+    return bGot;
+}
+
+// The IShellBrowser of the foreground window: an Explorer window is found
+// by HWND among the shell windows; the desktop (Progman) answers through
+// the documented FindWindowSW(SWC_DESKTOP) browser. Callers Release().
+static IShellBrowser* PeekBrowserFor(HWND hFore, IShellWindows* psw)
+{
+#ifndef SWC_DESKTOP
+#define SWC_DESKTOP 8
+#endif
+#ifndef SWFO_NEEDDISPATCH
+#define SWFO_NEEDDISPATCH 1
+#endif
+    WCHAR szCls[32] = {};
+    const bool bDesktop = (hFore != nullptr
+        && GetClassNameW(hFore, szCls, _countof(szCls)) != 0
+        && lstrcmpiW(szCls, L"Progman") == 0);
+    if (bDesktop)
+    {
+        VARIANT v1 = {};                  // VT_EMPTY twice: the desktop is found by class
+        VARIANT v2 = {};
+        LONG lhwnd = 0;
+        IDispatch* pdisp = nullptr;
+        IShellBrowser* psb = nullptr;
+        if (psw->FindWindowSW(&v1, &v2, SWC_DESKTOP, &lhwnd, SWFO_NEEDDISPATCH, &pdisp) == S_OK
+            && pdisp != nullptr)
+        {
+            IServiceProvider* psp = nullptr;
+            if (SUCCEEDED(pdisp->QueryInterface(IID_IServiceProvider, (void**)&psp)) && psp != nullptr)
+            {
+                psp->QueryService(SID_STopLevelBrowser, IID_IShellBrowser, (void**)&psb);
+                psp->Release();
+            }
+            pdisp->Release();
+        }
+        return psb;
+    }
+    long c = 0;
+    if (hFore == nullptr || FAILED(psw->get_Count(&c)))
+    {
+        return nullptr;
+    }
+    for (long i = 0; i < c; i++)
+    {
+        VARIANT v;                        // VT_I4: the shell windows are enumerated by index
+        V_VT(&v) = VT_I4;
+        V_I4(&v) = i;
+        IDispatch* pdisp = nullptr;
+        if (psw->Item(v, &pdisp) != S_OK || pdisp == nullptr)
+        {
+            continue;
+        }
+        IWebBrowser2* pwb = nullptr;
+        IShellBrowser* psb = nullptr;
+        if (SUCCEEDED(pdisp->QueryInterface(IID_IWebBrowser2, (void**)&pwb)) && pwb != nullptr)
+        {
+            SHANDLE_PTR hwnd = 0;
+            if (pwb->get_HWND(&hwnd) == S_OK && (HWND)hwnd == hFore)
+            {
+                IServiceProvider* psp = nullptr;
+                if (SUCCEEDED(pdisp->QueryInterface(IID_IServiceProvider, (void**)&psp)) && psp != nullptr)
+                {
+                    psp->QueryService(SID_STopLevelBrowser, IID_IShellBrowser, (void**)&psb);
+                    psp->Release();
+                }
+            }
+            pwb->Release();
+        }
+        pdisp->Release();
+        if (psb != nullptr)
+        {
+            return psb;
+        }
+    }
+    return nullptr;
+}
+
+// 18.27: the ONE open-a-path routine — the drop handler and the Peek
+// gesture both land here. (The 15.04 folder contract was the WM_DROPFILES
+// body until this pass; the gesture must obey the same rules.)
+static void OpenPathLikeDrop(const WCHAR* pszPath)
+{
+    if (pszPath == nullptr || pszPath[0] == L'\0')
+    {
+        return;
+    }
+    // 15.04: the opened file's folder becomes the ACTIVE folder, from any
+    // view (Lister and ZIP included). Set AFTER LoadFile, which clears
+    // g_szListerDir; the old Lister listing is discarded so neither Ctrl+L
+    // nor ESC can return to the previous folder.
+    const bool bBusy = g_bInByteSearch || g_pJob != nullptr || g_pZipJob != nullptr;
+    if (!bBusy)
+    {
+        ListerFree();
+    }
+    LoadFile(pszPath);                    // LoadFile refuses work while a load is in flight
+    if (!bBusy)
+    {
+        lstrcpynW(g_szListerDir, pszPath, MAX_PATH);
+        if (!PathIsDirectoryW(pszPath))
+        {
+            PathRemoveFileSpecW(g_szListerDir);
+        }
+    }
+}
+
+// WM_APP_PEEK: the hook decided (fast); the shell walk and the open run
+// here, on the UI thread.
+static void PeekOpenSelection(void)
+{
+    if (hWndMain == nullptr)
+    {
+        return;
+    }
+    IShellWindows* psw = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_ALL,
+            IID_IShellWindows, (void**)&psw)) || psw == nullptr)
+    {
+        return;
+    }
+    WCHAR szPath[MAX_PATH] = {};
+    bool bGot = false;
+    IShellBrowser* psb = PeekBrowserFor(GetForegroundWindow(), psw);
+    if (psb != nullptr)
+    {
+        bGot = PeekSelectionPath(psb, szPath, _countof(szPath));
+        psb->Release();
+    }
+    psw->Release();
+    if (!bGot)
+    {
+        return;                           // no selection (or the walk failed): Peek also does nothing
+    }
+    OpenPathLikeDrop(szPath);
+    // 4More IS the preview: bring it over Explorer, like Peek's window
+    if (IsIconic(hWndMain))
+    {
+        ShowWindow(hWndMain, SW_RESTORE);
+    }
+    SetForegroundWindow(hWndMain);
 }
 
 /* -------------------------------------------------------------------------------------------- */
@@ -37706,7 +38645,7 @@ static void ListerOpRename(void)
     TextPromptInfo pi = { Tr(L"Rename"), Tr(L"New name:"),
         L"Enter the new file or folder name (same directory).",
         newName, (int)_countof(newName) };
-    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_PROMPT), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
+    if (DlgBox(hWndMain, IDD_PROMPT, TextPromptProc, (LPARAM)&pi) != IDOK)
         return;
     // Strip path separators from the name
     for (WCHAR* q = newName; *q; q++)
@@ -37716,7 +38655,13 @@ static void ListerOpRename(void)
         return;
     WCHAR newFull[MAX_PATH];
     lstrcpynW(newFull, g_szListerDir, MAX_PATH);
-    PathAppendW(newFull, newName);
+    // 18.32 FIX: the unchecked append could overflow into a truncated path —
+    // and rename to the WRONG target (the 14.08 rule, now enforced here too)
+    if (PathAppendW(newFull, newName) == FALSE)
+    {
+        AppMsgBox(hWndMain, L"The file path is too long (the limit is 259 characters).", nullptr, MB_OK | MB_ICONWARNING);
+        return;
+    }
     if (MoveFileW(oldFull, newFull))
     {
         ListerRescan();
@@ -37806,7 +38751,7 @@ static void ListerOpNewFolder(void)
     TextPromptInfo pi = { Tr(L"New folder"), Tr(L"Name:"),
         L"Create a folder in the current Lister directory.",
         name, (int)_countof(name) };
-    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_PROMPT), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
+    if (DlgBox(hWndMain, IDD_PROMPT, TextPromptProc, (LPARAM)&pi) != IDOK)
         return;
     for (WCHAR* q = name; *q; q++)
         if (*q == L'\\' || *q == L'/')
@@ -37815,7 +38760,13 @@ static void ListerOpNewFolder(void)
         return;
     WCHAR full[MAX_PATH];
     lstrcpynW(full, g_szListerDir, MAX_PATH);
-    PathAppendW(full, name);
+    // 18.32 FIX: same overflow rule — CreateDirectoryW on a truncated path
+    // creates (or reports) the WRONG folder
+    if (PathAppendW(full, name) == FALSE)
+    {
+        AppMsgBox(hWndMain, L"The file path is too long (the limit is 259 characters).", nullptr, MB_OK | MB_ICONWARNING);
+        return;
+    }
     if (CreateDirectoryW(full, nullptr) || GetLastError() == ERROR_ALREADY_EXISTS)
     {
         ListerRescan();
@@ -37925,12 +38876,21 @@ static void ZipExtractToFolder(void)
         const unsigned idx = (unsigned)aIdx[k];
         if (ZipEntryIsDir(g_pZip, idx))
             continue;
-        char nameA[260] = {};
+        char nameA[512] = {};    // 18.32: was 260 — a long member name truncated at
+                                 // stat time, and two members sharing the 259-char
+                                 // prefix overwrote each other (CREATE_ALWAYS)
         ULONGLONG cb = 0;
         ZipEntryStat(g_pZip, idx, nameA, (unsigned)sizeof(nameA), nullptr, &cb, nullptr);
-        WCHAR nameW[MAX_PATH];
-        ZipUtf8ToWide(nameA, nameW, MAX_PATH);   // 16.00 cleanup: strict UTF-8 + ACP fallback (was loose CP_UTF8)
+        WCHAR nameW[512];
+        ZipUtf8ToWide(nameA, nameW, 512);   // 16.00 cleanup: strict UTF-8 + ACP fallback (was loose CP_UTF8)
         // Flatten nested paths to leaf name for safety, but keep relative subdirs under dest
+        // 18.32: a name that cannot fit the path buffers is REFUSED, not
+        // truncated — a truncated leaf could collide with another member
+        if (lstrlenW(nameW) >= MAX_PATH)
+        {
+            nFail++;
+            continue;
+        }
         WCHAR dest[MAX_PATH];
         lstrcpynW(dest, destDir, MAX_PATH);
         // Replace / with \ and append
@@ -38117,7 +39077,7 @@ static void ListerTagMatching(void)
     lstrcpynW(buf, g_szListerTagPat, (int)_countof(buf));
     TextPromptInfo pi = { Tr(L"Tag files matching regex"), Tr(L"Regex:"),
         L"Regular expression (ECMAScript, case-insensitive) searched in each name, e.g. \\.(c|h)$", buf, (int)_countof(buf) };
-    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_PROMPT), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
+    if (DlgBox(hWndMain, IDD_PROMPT, TextPromptProc, (LPARAM)&pi) != IDOK)
         return;
     lstrcpynW(g_szListerTagPat, buf, (int)_countof(g_szListerTagPat));
     if (g_szListerTagPat[0] == 0)
@@ -38176,7 +39136,7 @@ static void ListerMaskCmd(void)
     TextPromptInfo pi = { Tr(L"Filter files by mask"), Tr(L"Mask:"),
         L"DOS masks separated by ; (e.g. *.cpp;*.h). Plain text matches anywhere in the name. Empty = show all.",
         buf, (int)_countof(buf) };
-    if (DialogBoxParamW(hInst, MAKEINTRESOURCE(IDD_PROMPT), hWndMain, TextPromptProc, (LPARAM)&pi) != IDOK)
+    if (DlgBox(hWndMain, IDD_PROMPT, TextPromptProc, (LPARAM)&pi) != IDOK)
         return;
     WCHAR out[96] = {};
     int n = 0;
@@ -39018,6 +39978,15 @@ static int LvThumbIndex(LPCWSTR pszPath, bool bDir)
     return (idx >= 0) ? idx : 0;
 }
 
+// 18.32: the embedded-icon extension test (.exe/.dll/.ico) — one predicate
+// for the icon probe, the ZIP row gate and the Lister row gate (it was
+// spelled three times and could drift).
+static bool ExtIsEmbeddedIcon(const ExtPack& ep)
+{
+    return ep.n == 3
+        && (ep.pack == 0x657865 /* exe */ || ep.pack == 0x646c6c /* dll */ || ep.pack == 0x69636f /* ico */);
+}
+
 static int LvIconIndex(LPCWSTR pszPath, bool bDir)
 {
     SHFILEINFOW sfi = {};
@@ -39064,8 +40033,7 @@ static int LvIconIndex(LPCWSTR pszPath, bool bDir)
     // The shell caches the extraction internally, so the per-row call after
     // the first paint is a hash lookup, not an icon decode.
     const ExtPack ep = ExtPackAscii(key);
-    const bool bEmbeddedIcon = (ep.n == 3
-        && (ep.pack == 0x657865 /* exe */ || ep.pack == 0x646c6c /* dll */ || ep.pack == 0x69636f /* ico */));
+    const bool bEmbeddedIcon = ExtIsEmbeddedIcon(ep);
     if (!bEmbeddedIcon)
     {
         for (int i = 0; i < s_iconCacheN; i++)
@@ -39469,9 +40437,7 @@ static void LvGetDispInfo(NMLVDISPINFOW* pInfo)
             // .ico needs a REAL path) must not try to open a relative member
             // name as one (it would resolve against the CWD). Members keep
             // the association/generic icon.
-            const ExtPack epM = ExtPackAscii(PathFindExtensionW(nameW));
-            const bool bEmb = (epM.n == 3
-                && (epM.pack == 0x657865 || epM.pack == 0x646c6c || epM.pack == 0x69636f));
+            const bool bEmb = ExtIsEmbeddedIcon(ExtPackAscii(PathFindExtensionW(nameW)));
             if (g_lvViewMode == LVMD_LARGEICON)
                 pInfo->item.iImage = LvThumbIndex(nullptr, rs.isDir != 0); // ZIP has no disk path
             else
@@ -39553,11 +40519,22 @@ static void LvGetDispInfo(NMLVDISPINFOW* pInfo)
         {
             // 17.23: the FULL path — the embedded-icon branch (.exe/.dll/.ico)
             // needs a real file for the shell to lift the PE's own icon out.
-            WCHAR szIconPath[MAX_PATH];
-            if (ListerBuildFullPath(i, szIconPath, MAX_PATH))
-                pInfo->item.iImage = LvIconIndex(szIconPath, false);
+            // 18.32: the extension gate the ZIP branch already used — only the
+            // three embedded-icon extensions pay the ~520-byte dir+append;
+            // every other row hands the NAME (the extension probe is the
+            // only consumer) — the hot path of every Lister repaint/scroll.
+            if (ExtIsEmbeddedIcon(ExtPackAscii(PathFindExtensionW(name))))
+            {
+                WCHAR szIconPath[MAX_PATH];
+                if (ListerBuildFullPath(i, szIconPath, MAX_PATH))
+                    pInfo->item.iImage = LvIconIndex(szIconPath, false);
+                else
+                    pInfo->item.iImage = LvIconIndex(name, false);
+            }
             else
+            {
                 pInfo->item.iImage = LvIconIndex(name, false);
+            }
         }
     }
     if (pInfo->item.mask & LVIF_TEXT)
@@ -40643,7 +41620,7 @@ void WrapWidthDialog(HWND hWnd)
     // 5.9.13: its own template (IDD_WRAPWIDTH). It reused IDD_GOTO since V4,
     // so the user saw the "Go To" caption, the "Go to:" label, the Line/
     // Offset radios (none of which belong here) and the Go To help text.
-    DialogBox(hInst, MAKEINTRESOURCE(IDD_WRAPWIDTH), hWnd, WrapWidthProc);
+    DlgBox(hWnd, IDD_WRAPWIDTH, WrapWidthProc, 0);
 }
 
 
@@ -41016,6 +41993,7 @@ void LoadSettings(void)
     }
     LangInit();                                 // 17.00: load the catalogue (auto/en/catálogo)
     g_bTopMost          = (ProfileLong(L"TopMost", 0) != 0);
+    g_bExplorerPeek     = (ProfileLong(L"ExplorerPeek", 1) != 0);   // 18.27: the Peek gesture (default ON)
     g_bLineNums         = (ProfileLong(L"LineNumbers", 1) != 0);
     g_bRuler            = (ProfileLong(L"Ruler", 1) != 0);
     g_bGreenbar         = (ProfileLong(L"Greenbar", 1) != 0);

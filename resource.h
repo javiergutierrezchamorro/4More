@@ -241,6 +241,7 @@
 #define ID_OPTIONS_NOIFILTER            32967   // Options > Disable IFilter
 #define ID_HELP_CHECKUPD                32968   // 15.11: Help > Check for New Version (manual check + download)
 #define ID_PREF_UPDCHK                  1153    // 15.11: Preferences > Behavior: automatically check for updates
+#define ID_PREF_PEEK                    1154    // 18.27: Preferences > Behavior: Integrate in Windows Explorer (the Peek gesture)
 
 // 17.00: Syntax Highlight grows INI / Markdown / PowerShell / Shell. The menu
 // stays alphabetical AFTER None, so the enum and the keyword tables follow it.

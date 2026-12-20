@@ -431,7 +431,7 @@ static BYTE* ReadWholeFile(HANDLE h, size_t* pLen, size_t maxBytes, const char**
         return NULL;
     }
     const size_t n = (size_t)sz.QuadPart;
-    BYTE* buf = new (std::nothrow) BYTE[n ? n : 1];
+    BYTE* buf = new (std::nothrow) BYTE[n];   // 18.33: n > 0 — the size check above refused an empty file
     if (buf == NULL)
     {
         if (pErr) *pErr = "out of memory";

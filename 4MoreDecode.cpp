@@ -973,10 +973,7 @@ int DecApplyFormat(int fmt, const unsigned char* pCur, size_t nCur,
         s_original.assign(pCur, pCur + nCur);
         bFresh = true;
     }
-    if (s_wrapped)
-    {
-        s_wrapped = false;                       // a menu pick re-arms the chain
-    }
+    s_wrapped = false;                           // a menu pick re-arms the chain
     if (s_shown >= 0 && fp == s_fpOrig)
     {
         s_shown = -1;                            // the host re-adopted the original (DecStep's own re-sync)

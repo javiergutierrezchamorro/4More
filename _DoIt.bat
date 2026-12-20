@@ -1,5 +1,5 @@
 @ECHO OFF
-REM 4More Build 18.32 - local packager, mirrors .github/workflows/build.yml
+REM 4More Build 18.33 - local packager, mirrors .github/workflows/build.yml
 REM (UPX --ultra-brute --no-lzma --overlay=strip + 7z ZIP at max Deflate:
 REM  -mx=9 -mfb=258 -mm=Deflate. -md/-ms are NOT valid for zip: Deflate has a
 REM  fixed 32K window. When 7-Zip is not installed the old KZIP path runs.)

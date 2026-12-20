@@ -26,6 +26,35 @@
    - SIMD: SSE2 (x86/x64) / NEON (ARM64) twins + ACLE CRC32 intact.
    - Version identity: APP_VERSION / rc / manifest → 17.01.
 
+   18.33 — Space in Explorer, re-checked against PowerToys Peek
+   - FIX (field report: "Integrar en el Explorador con espacio no funciona"):
+     the Peek sources (dllmain.cpp + Peek.UI FileExplorerHelper /
+     HWNDExtensions) were compared line by line with the 18.27 gesture and
+     SEVEN differences closed. (1) The LL hook now lives on its OWN thread:
+     a hook whose owner does not answer inside LowLevelHooksTimeout is
+     dropped by the system for good — on the UI thread any long load or
+     stall silently killed the gesture. (2) Windows 11 TABS: every tab is a
+     shell window reporting the frame's HWND; the first one was used, not
+     the tab in front. The visible ShellTabWindowClass child is the active
+     tab, matched against IShellBrowser::GetWindow (Peek's GetActiveTab).
+     (3) The desktop is Progman OR WorkerW holding SHELLDLL_DefView. (4) The
+     selection is IFolderView::Items(SVGIO_SELECTION) — the CF_HDROP walk
+     failed on virtual folders. (5) Fires on key DOWN, not on a release
+     inside 350 ms (a slow press did nothing); the repeats and the up of an
+     eaten press die with it, and a lost up can never eat Space system-wide.
+     (6) Modifiers come from GetAsyncKeyState (the hook-tracked bits stuck
+     after Alt+Tab / Win+L, and Win+Space acted as a plain Space). (7) 4More
+     is brought forward through AttachThreadInput (the foreground lock left
+     it behind Explorer) and leaves the tray when it was parked there; the
+     same ForegroundForce now serves TrayRestore.
+   - CLEANUP: the hook-tracked modifier state, the tap timer, the CF_HDROP
+     walk and the SWC_/SWFO_ macro shims are gone; three shadowed locals
+     renamed (ListerSort, ZIP extract, LoadSettings); two micro-simplifications
+     (4MoreDecode s_wrapped, 4MoreZip ReadWholeFile).
+   - Verification: x64 + x86 builds with -Wall -Wextra -Wnull-dereference
+     -Wlogical-op -Wduplicated-cond clean (all 4 code TUs, -O2); census of
+     static functions and globals: no dead function, no write-only variable.
+
    18.32 — the full cleanup pass: errors, dead code, unification, speed
    (details in AUDIT_18.32.md)
    - THE FIELD CASE IS CLOSED ("Ahora sí funciona"): every diagnostic of
@@ -352,7 +381,7 @@
 #undef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
 #endif
-#define APP_VERSION L"18.32"                // the single version constant (the update UA reads it)
+#define APP_VERSION L"18.33"                // the single version constant (the update UA reads it)
 #include "4More.h"
 #include "4MoreZip.h"
 #include "4MoreUpdate.h"                    // 15.11: check for new version / self-update
@@ -1068,7 +1097,7 @@ static void CopyPathVariants(HWND hOwner, LPCWSTR pszPath, int iWhich);
 // retired with the 15.12 WinMain simplification.
 #define WM_APP_ZIPSNAPDONE (WM_APP + 22)
 #define WM_APP_ZIPSNAPGONE (WM_APP + 23)  // 18.16: the snap worker exited AFTER ZipFree's 200 ms join timed out — the UI completes the deferred ZipFree
-#define WM_APP_PEEK         (WM_APP + 24)  // 18.27: the Explorer Peek gesture fired — open the selection (UI thread; the LL hook only decides)
+#define WM_APP_PEEK         (WM_APP + 24)  // 18.33: Space went to an Explorer window (lParam = its HWND) — open the selection (UI thread; the hook thread only decides)
 // 10.36: the deferred Lister entry. Double-click start with no file argument
 // used to run the WHOLE directory scan (FindFirstFile walk + qsort + the
 // listing render, up to kListerMax entries) inside WM_CREATE — BEFORE the
@@ -4779,12 +4808,12 @@ static FORCEINLINE DWORD Crc32Of(const BYTE* RESTRICT p, DWORD cb);
 static void U64ToHex(WCHAR* d, ULONGLONG v);
 void GoToOffset(ULONGLONG qwOff);
 
-// 18.27: the Explorer Peek gesture (definitions in the 18.27 block, beside
-// ToggleContextMenu — every caller below sits above them): the hook itself,
+// 18.33: the Explorer gesture (definitions in the 18.33 block, beside
+// ToggleContextMenu — every caller below sits above them): the hook thread,
 // the UI-thread selection walk, and the ONE open-a-path routine the drop
 // handler and the gesture share.
 static void OpenPathLikeDrop(const WCHAR* pszPath);
-static void PeekOpenSelection(void);
+static void PeekOpenSelection(HWND hFore);
 static void PeekHookApply(void);
 static void PeekHookRemove(void);
 
@@ -8690,10 +8719,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         break;
     }
     case WM_APP_PEEK:
-        // 18.27: the LL hook only DECIDED (it must answer inside its
-        // LowLevelHooksTimeout or the system silently drops it); the shell
-        // walk and the open run here, on the UI thread.
-        PeekOpenSelection();
+        // 18.33: the hook thread only DECIDED; the shell walk and the open
+        // run here, on the UI thread (lParam = the Explorer window).
+        PeekOpenSelection((HWND)lParam);
         return 0;
     case WM_APP_DLGCHECK:
         // 18.31/18.32: the heal watchdog's check — a SENT message the
@@ -15428,13 +15456,29 @@ static void TrayRemove(void)
     g_bTray = false;
 }
 
+// 18.33: SetForegroundWindow alone is refused while another process owns the
+// foreground (the window only flashes in the taskbar). Sharing the foreground
+// thread's input queue for the call lifts the lock — one spelling for the tray
+// restore and the Explorer gesture.
+static void ForegroundForce(HWND hWnd)
+{
+    const HWND hFore = GetForegroundWindow();
+    const DWORD tidFore = (hFore != nullptr) ? GetWindowThreadProcessId(hFore, nullptr) : 0;
+    const DWORD tidMe = GetCurrentThreadId();
+    const bool bAttach = (tidFore != 0 && tidFore != tidMe && AttachThreadInput(tidMe, tidFore, TRUE));
+    BringWindowToTop(hWnd);
+    SetForegroundWindow(hWnd);
+    if (bAttach)
+        AttachThreadInput(tidMe, tidFore, FALSE);
+}
+
 static void TrayRestore(void)
 {
     if (hWndMain == nullptr)
         return;
     // 12.08: SW_RESTORE drops a previously maximized window to normal size
     ShowWindow(hWndMain, g_bTrayWasMax ? SW_SHOWMAXIMIZED : SW_RESTORE);
-    SetForegroundWindow(hWndMain);
+    ForegroundForce(hWndMain);
     TrayRemove();
 }
 
@@ -36099,62 +36143,64 @@ void ToggleContextMenu(void)
 }
 
 /* -------------------------------------------------------------------------------------------- */
-// 18.27: PEEK-STYLE EXPLORER INTEGRATION ("Integrate in Windows Explorer",
-// Preferences > Behavior, default ON). PowerToys Peek opens a preview of the
-// File Explorer selection on a quick press-and-release of Space
-// (learn.microsoft.com/windows/powertoys/peek); 4More is itself the
-// preview, so the same gesture opens the selection HERE. The mechanics
-// mirror PowerToys' FileExplorerHelper (checked against the repo this
-// pass): a WH_KEYBOARD_LL hook while 4More runs — Space arms only when the
-// foreground window is Explorer (CabinetWClass / ExploreWClass) or the
-// desktop (Progman), no modifier is held, and the focus is not on a text
-// control (an Edit/Input class or a blinking caret: the search box and
-// the in-place rename must keep their Space). A quick tap (down+up inside
-// 350 ms) posts WM_APP_PEEK; the hook itself does NO shell work — an LL
-// hook that stalls past LowLevelHooksTimeout is silently dropped by the
-// system, so the IShellWindows walk runs in the message handler instead.
-// That walk: IShellWindows → the foreground window's browser (the
-// desktop's via FindWindowSW(SWC_DESKTOP)) → QueryService(
-// SID_STopLevelBrowser) → IShellBrowser::QueryActiveShellView → the view's
-// SVGIO_SELECTION IDataObject → CF_HDROP. The FIRST selected item opens
-// (PowerToys previews the first too); with nothing selected nothing
-// happens, like Peek. While 4More is not running there is no hook, so
-// Space behaves exactly as it always did. A non-elevated 4More does not
-// see keys aimed at an elevated Explorer (UIPI) — PowerToys has the same
-// contract.
+// 18.33: EXPLORER INTEGRATION — "Integrate in Windows Explorer" (Preferences >
+// Behavior, default ON). Space, pressed in a File Explorer window or on the
+// desktop, opens the selected item here — PowerToys Peek's Space mode, with
+// 4More as the preview. Re-checked against the Peek sources
+// (src/modules/peek: dllmain.cpp + Peek.UI FileExplorerHelper/HWNDExtensions):
+//   - THE HOOK LIVES ON ITS OWN THREAD. A WH_KEYBOARD_LL hook whose owner
+//     thread does not answer inside LowLevelHooksTimeout is DROPPED by the
+//     system — silently, for good. On the UI thread (<= 18.32) any long
+//     load, find or modal stall killed the hook and Space "did nothing" from
+//     then on. The hook thread only decides (a few class-name lookups) and
+//     posts WM_APP_PEEK; the shell walk runs on the UI thread.
+//   - Fires on the key DOWN (the 18.27 tap-and-release-in-350-ms gate made a
+//     slow press do nothing, and added the key-up latency to every open);
+//     the repeats and the up of an eaten press die with it.
+//   - Modifiers (Shift/Ctrl/Alt/Win) come from GetAsyncKeyState — the
+//     hook-tracked state of 18.27 could stick after Alt+Tab / Win+L, and
+//     Win+Space (the input-language switch) was treated as a plain Space.
+//   - Desktop = Progman OR WorkerW holding SHELLDLL_DefView (Win+D and
+//     wallpaper slideshows move the view under a WorkerW).
+//   - Windows 11 TABS: every tab is its own shell window and all report the
+//     frame's HWND, so 18.27 picked the FIRST tab — usually not the one in
+//     front. The active tab is the visible ShellTabWindowClass child; its
+//     handle is what that tab's IShellBrowser::GetWindow returns.
+//   - The selection comes from IFolderView::Items(SVGIO_SELECTION) as a shell
+//     item (Peek's route; CF_HDROP also failed on virtual folders).
+//   - 4More is brought forward through AttachThreadInput (the foreground
+//     lock otherwise left it behind Explorer, loaded but unseen) and comes
+//     out of the tray when it was parked there.
+// A non-elevated 4More does not see keys aimed at an elevated Explorer
+// (UIPI) — the same contract PowerToys ships.
 
-static HHOOK s_hPeekHook = nullptr;      // the WH_KEYBOARD_LL, owned by the UI thread
-static ULONGLONG s_ullPeekDown = 0;     // GetTickCount64 of the armed Space keydown; 0 = not armed
-// 18.27: modifiers are TRACKED FROM THE HOOK'S OWN EVENTS, not read with
-// GetKeyState — inside an LL hook callback GetKeyState reads the OWNING
-// thread's queue, which has not seen the key yet (the runtime test caught
-// exactly that: a Shift+Space tap was swallowed as if Shift were up).
-static DWORD s_dwPeekMods = 0;           // 1=Shift 2=Ctrl 4=Menu held (hook-tracked)
+static HANDLE s_hPeekThread = nullptr;    // the hook thread (UI thread owns the handle)
+static bool s_bPeekEaten = false;         // hook thread only: a Space down was eaten — its repeats and its up die with it
 
-// Is the foreground window one whose Space 4More owns? An Explorer folder
-// window (CabinetWClass), the legacy split Explorer (ExploreWClass) or the
-// desktop (Progman).
-static bool PeekForeIsExplorer(void)
+static bool PeekIsDesktop(HWND hWnd)
 {
-    const HWND hFore = GetForegroundWindow();
-    if (hFore == nullptr)
-    {
-        return false;
-    }
-    WCHAR szCls[32] = {};
-    if (GetClassNameW(hFore, szCls, _countof(szCls)) == 0)
-    {
-        return false;
-    }
-    return (lstrcmpiW(szCls, L"CabinetWClass") == 0
-        || lstrcmpiW(szCls, L"ExploreWClass") == 0
-        || lstrcmpiW(szCls, L"Progman") == 0);
+    WCHAR szCls[16];
+    return GetClassNameW(hWnd, szCls, _countof(szCls)) != 0
+        && (lstrcmpW(szCls, L"Progman") == 0 || lstrcmpW(szCls, L"WorkerW") == 0)
+        && FindWindowExW(hWnd, nullptr, L"SHELLDLL_DefView", nullptr) != nullptr;
 }
 
-// PowerToys' typing gate, same shape: the foreground thread's focus on a
-// text class (the search box, an in-place rename) or a blinking caret
-// means the key stays with Explorer. A GetGUIThreadInfo failure is treated
-// as "not typing" (fail open), exactly like Peek.
+// An Explorer folder window (CabinetWClass), the legacy split Explorer
+// (ExploreWClass) or the desktop.
+static bool PeekIsExplorer(HWND hWnd)
+{
+    WCHAR szCls[16];
+    if (GetClassNameW(hWnd, szCls, _countof(szCls)) != 0
+        && (lstrcmpW(szCls, L"CabinetWClass") == 0 || lstrcmpW(szCls, L"ExploreWClass") == 0))
+    {
+        return true;
+    }
+    return PeekIsDesktop(hWnd);
+}
+
+// Peek's typing gate: focus on an Edit/Input class (the search box, an
+// in-place rename) or a blinking caret keeps the key with Explorer. A
+// GetGUIThreadInfo failure is "not typing" (fail open), like Peek.
 static bool PeekFocusIsTyping(void)
 {
     GUITHREADINFO gti = {};
@@ -36163,7 +36209,7 @@ static bool PeekFocusIsTyping(void)
     {
         return false;
     }
-    WCHAR szCls[32] = {};
+    WCHAR szCls[32];
     if (GetClassNameW(gti.hwndFocus, szCls, _countof(szCls)) != 0
         && (StrStrIW(szCls, L"Edit") != nullptr || StrStrIW(szCls, L"Input") != nullptr))
     {
@@ -36174,139 +36220,133 @@ static bool PeekFocusIsTyping(void)
 
 static LRESULT CALLBACK PeekHookProc(int nCode, WPARAM wParam, LPARAM lParam)
 {
-    if (nCode == HC_ACTION && (wParam == WM_KEYDOWN || wParam == WM_KEYUP))
+    if (nCode == HC_ACTION && ((const KBDLLHOOKSTRUCT*)lParam)->vkCode == VK_SPACE)
     {
-        const KBDLLHOOKSTRUCT* pk = (const KBDLLHOOKSTRUCT*)lParam;
-        // 18.27 FIX (caught by the runtime harness): the LL hook delivers the
-        // LEFT/RIGHT variants (VK_LSHIFT 0xA0, VK_RSHIFT 0xA1, ...) — not the
-        // neutral VK_SHIFT/VK_CONTROL/VK_MENU. Checking only the neutral codes
-        // left the tracked state 0 while a modifier was REALLY held, so
-        // Shift+Space / Ctrl+Space / Alt+Space were swallowed like plain taps.
-        if (pk != nullptr && ((pk->vkCode >= VK_SHIFT && pk->vkCode <= VK_MENU)
-            || pk->vkCode == VK_LSHIFT || pk->vkCode == VK_RSHIFT
-            || pk->vkCode == VK_LCONTROL || pk->vkCode == VK_RCONTROL
-            || pk->vkCode == VK_LMENU || pk->vkCode == VK_RMENU))
+        if (wParam == WM_KEYUP)
         {
-            // track the modifiers from the events themselves (see s_dwPeekMods)
-            DWORD dwBit = 0;
-            if (pk->vkCode == VK_SHIFT || pk->vkCode == VK_LSHIFT || pk->vkCode == VK_RSHIFT) dwBit = 1;
-            else if (pk->vkCode == VK_CONTROL || pk->vkCode == VK_LCONTROL || pk->vkCode == VK_RCONTROL) dwBit = 2;
-            else dwBit = 4;
-            if (wParam == WM_KEYDOWN) s_dwPeekMods |= dwBit;
-            else s_dwPeekMods &= ~dwBit;
-        }
-        else if (pk != nullptr && pk->vkCode == VK_SPACE && s_dwPeekMods == 0)
-        {
-            if (wParam == WM_KEYDOWN)
+            if (s_bPeekEaten)
             {
-                if (s_ullPeekDown != 0)
+                s_bPeekEaten = false;
+                return 1;                       // the down was eaten: the up dies with it
+            }
+        }
+        else if (wParam == WM_KEYDOWN)
+        {
+            // Inside the hook, GetAsyncKeyState of the key being delivered is
+            // still the state BEFORE this event: down = an auto-repeat of the
+            // eaten press, up = the up was lost (secure desktop, lock) and the
+            // flag is stale — never let a lost up eat Space system-wide.
+            if (s_bPeekEaten)
+            {
+                if ((GetAsyncKeyState(VK_SPACE) & 0x8000) != 0)
                 {
-                    return 1;               // armed: eat the auto-repeat as well
-                }
-                if (PeekForeIsExplorer() && !PeekFocusIsTyping())
-                {
-                    s_ullPeekDown = GetTickCount64();     // armed — Explorer must not toggle the selection
                     return 1;
                 }
+                s_bPeekEaten = false;
             }
-            else                            // WM_KEYUP
+            const HWND hFore = GetForegroundWindow();
+            if (hFore != nullptr && hWndMain != nullptr
+                && ((GetAsyncKeyState(VK_SHIFT) | GetAsyncKeyState(VK_CONTROL) | GetAsyncKeyState(VK_MENU)
+                    | GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) == 0
+                && PeekIsExplorer(hFore) && !PeekFocusIsTyping())
             {
-                if (s_ullPeekDown != 0)
-                {
-                    const ULONGLONG ullHold = GetTickCount64() - s_ullPeekDown;
-                    s_ullPeekDown = 0;
-                    if (ullHold <= 350 && hWndMain != nullptr)
-                    {
-                        PostMessageW(hWndMain, WM_APP_PEEK, 0, 0);
-                    }
-                    return 1;              // the down was eaten: the up dies with it
-                }
+                s_bPeekEaten = true;            // Explorer must not also act on this Space
+                PostMessageW(hWndMain, WM_APP_PEEK, 0, (LPARAM)hFore);
+                return 1;
             }
         }
     }
     return CallNextHookEx(nullptr, nCode, wParam, lParam);
 }
 
-// Install / remove the hook to match the setting. Idempotent, so the one
-// install site (wWinMain) and the one live-toggle site (the Behavior page's
-// apply) can both call it blind.
-static void PeekHookApply(void)
+// The hook thread: install, then pump (an LL hook is called from inside
+// GetMessage) until PeekHookRemove posts WM_QUIT.
+static unsigned __stdcall PeekHookThread(void*)
 {
-    if (g_bExplorerPeek && hWndMain != nullptr)
+    MSG msg;
+    PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);     // create the queue before anyone posts to it
+    const HHOOK hHook = SetWindowsHookExW(WH_KEYBOARD_LL, PeekHookProc, GetModuleHandleW(nullptr), 0);
+    if (hHook != nullptr)
     {
-        if (s_hPeekHook == nullptr)
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0)
         {
-            s_hPeekHook = SetWindowsHookExW(WH_KEYBOARD_LL, PeekHookProc, nullptr, 0);
         }
+        UnhookWindowsHookEx(hHook);
     }
-    else if (s_hPeekHook != nullptr)
-    {
-        UnhookWindowsHookEx(s_hPeekHook);
-        s_hPeekHook = nullptr;
-    }
-    s_ullPeekDown = 0;
-    s_dwPeekMods = 0;
+    return 0;
 }
 
 static void PeekHookRemove(void)
 {
-    if (s_hPeekHook != nullptr)
+    if (s_hPeekThread == nullptr)
     {
-        UnhookWindowsHookEx(s_hPeekHook);
-        s_hPeekHook = nullptr;
+        return;
     }
-    s_ullPeekDown = 0;
-    s_dwPeekMods = 0;
+    // PostThreadMessage fails until the thread has made its queue (microseconds
+    // after launch) or once it is gone (hook refused): the 1 ms wait is the
+    // retry delay AND the exit check.
+    const DWORD tid = GetThreadId(s_hPeekThread);
+    for (int i = 0; i < 100 && !PostThreadMessageW(tid, WM_QUIT, 0, 0)
+        && WaitForSingleObject(s_hPeekThread, 1) == WAIT_TIMEOUT; i++)
+    {
+    }
+    WaitForSingleObject(s_hPeekThread, 1000);
+    CloseHandle(s_hPeekThread);
+    s_hPeekThread = nullptr;
 }
 
-// The view's SVGIO_SELECTION as CF_HDROP — the FIRST selected path. A path
-// longer than the buffer is refused, never truncated (the 14.08 rule: a cut
-// path opens the WRONG file, or a different one).
-static bool PeekSelectionPath(IShellBrowser* psb, WCHAR* pszPath, DWORD cch)
+// Make the thread match the setting. Idempotent: the one install site
+// (wWinMain) and the one live-toggle site (the Behavior page) call it blind.
+static void PeekHookApply(void)
 {
-    *pszPath = L'\0';
-    IShellView* psv = nullptr;
-    if (FAILED(psb->QueryActiveShellView(&psv)) || psv == nullptr)
+    if (!g_bExplorerPeek || hWndMain == nullptr)
     {
-        return false;
+        PeekHookRemove();
     }
-    bool bGot = false;
-    IDataObject* pdo = nullptr;
-    if (SUCCEEDED(psv->GetItemObject(SVGIO_SELECTION, IID_IDataObject, (void**)&pdo)) && pdo != nullptr)
+    else if (s_hPeekThread == nullptr)
     {
-        FORMATETC fe = { (CLIPFORMAT)CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
-        STGMEDIUM stg = {};
-        if (SUCCEEDED(pdo->GetData(&fe, &stg)) && stg.hGlobal != nullptr)
-        {
-            if (DragQueryFileW((HDROP)stg.hGlobal, 0xFFFFFFFFu, nullptr, 0) > 0   // a selection exists
-                && DragQueryFileW((HDROP)stg.hGlobal, 0, nullptr, 0) < cch)        // and the first path fits whole
-            {
-                bGot = (DragQueryFileW((HDROP)stg.hGlobal, 0, pszPath, cch) > 0);
-            }
-            ReleaseStgMedium(&stg);
-        }
-        pdo->Release();
+        s_hPeekThread = (HANDLE)_beginthreadex(nullptr, 0, PeekHookThread, nullptr, 0, nullptr);
     }
-    psv->Release();
-    return bGot;
 }
 
-// The IShellBrowser of the foreground window: an Explorer window is found
-// by HWND among the shell windows; the desktop (Progman) answers through
-// the documented FindWindowSW(SWC_DESKTOP) browser. Callers Release().
+// The visible ShellTabWindowClass (Win11) / TabWindowClass child of the
+// frame: the tab in front (Peek's GetActiveTab, hidden tabs skipped).
+static HWND PeekActiveTab(HWND hFrame)
+{
+    static const WCHAR* const s_apszTab[2] = { L"ShellTabWindowClass", L"TabWindowClass" };
+    for (int i = 0; i < 2; i++)
+    {
+        HWND h = nullptr;
+        while ((h = FindWindowExW(hFrame, h, s_apszTab[i], nullptr)) != nullptr)
+        {
+            if (IsWindowVisible(h))
+            {
+                return h;
+            }
+        }
+    }
+    return nullptr;
+}
+
+// SID_STopLevelBrowser of a shell window's IDispatch. Callers Release().
+static IShellBrowser* PeekBrowserOf(IDispatch* pdisp)
+{
+    IShellBrowser* psb = nullptr;
+    IServiceProvider* psp = nullptr;
+    if (SUCCEEDED(pdisp->QueryInterface(IID_IServiceProvider, (void**)&psp)) && psp != nullptr)
+    {
+        psp->QueryService(SID_STopLevelBrowser, IID_IShellBrowser, (void**)&psb);
+        psp->Release();
+    }
+    return psb;
+}
+
+// The IShellBrowser behind the window Space was pressed in: the desktop
+// answers through FindWindowSW(SWC_DESKTOP); an Explorer frame is matched by
+// HWND among the shell windows and, with tabs, by the active tab.
 static IShellBrowser* PeekBrowserFor(HWND hFore, IShellWindows* psw)
 {
-#ifndef SWC_DESKTOP
-#define SWC_DESKTOP 8
-#endif
-#ifndef SWFO_NEEDDISPATCH
-#define SWFO_NEEDDISPATCH 1
-#endif
-    WCHAR szCls[32] = {};
-    const bool bDesktop = (hFore != nullptr
-        && GetClassNameW(hFore, szCls, _countof(szCls)) != 0
-        && lstrcmpiW(szCls, L"Progman") == 0);
-    if (bDesktop)
+    if (PeekIsDesktop(hFore))
     {
         VARIANT v1 = {};                  // VT_EMPTY twice: the desktop is found by class
         VARIANT v2 = {};
@@ -36316,21 +36356,18 @@ static IShellBrowser* PeekBrowserFor(HWND hFore, IShellWindows* psw)
         if (psw->FindWindowSW(&v1, &v2, SWC_DESKTOP, &lhwnd, SWFO_NEEDDISPATCH, &pdisp) == S_OK
             && pdisp != nullptr)
         {
-            IServiceProvider* psp = nullptr;
-            if (SUCCEEDED(pdisp->QueryInterface(IID_IServiceProvider, (void**)&psp)) && psp != nullptr)
-            {
-                psp->QueryService(SID_STopLevelBrowser, IID_IShellBrowser, (void**)&psb);
-                psp->Release();
-            }
+            psb = PeekBrowserOf(pdisp);
             pdisp->Release();
         }
         return psb;
     }
     long c = 0;
-    if (hFore == nullptr || FAILED(psw->get_Count(&c)))
+    if (FAILED(psw->get_Count(&c)))
     {
         return nullptr;
     }
+    const HWND hTab = PeekActiveTab(hFore);
+    IShellBrowser* psbFirst = nullptr;    // fallback: first browser of the frame (no tab match found)
     for (long i = 0; i < c; i++)
     {
         VARIANT v;                        // VT_I4: the shell windows are enumerated by index
@@ -36341,34 +36378,76 @@ static IShellBrowser* PeekBrowserFor(HWND hFore, IShellWindows* psw)
         {
             continue;
         }
-        IWebBrowser2* pwb = nullptr;
         IShellBrowser* psb = nullptr;
+        IWebBrowser2* pwb = nullptr;
         if (SUCCEEDED(pdisp->QueryInterface(IID_IWebBrowser2, (void**)&pwb)) && pwb != nullptr)
         {
             SHANDLE_PTR hwnd = 0;
             if (pwb->get_HWND(&hwnd) == S_OK && (HWND)hwnd == hFore)
             {
-                IServiceProvider* psp = nullptr;
-                if (SUCCEEDED(pdisp->QueryInterface(IID_IServiceProvider, (void**)&psp)) && psp != nullptr)
-                {
-                    psp->QueryService(SID_STopLevelBrowser, IID_IShellBrowser, (void**)&psb);
-                    psp->Release();
-                }
+                psb = PeekBrowserOf(pdisp);
             }
             pwb->Release();
         }
         pdisp->Release();
-        if (psb != nullptr)
+        if (psb == nullptr)
         {
+            continue;
+        }
+        HWND hBrowser = nullptr;
+        if (hTab == nullptr || (psb->GetWindow(&hBrowser) == S_OK && hBrowser == hTab))
+        {
+            if (psbFirst != nullptr)
+            {
+                psbFirst->Release();
+            }
             return psb;
         }
+        if (psbFirst == nullptr)
+        {
+            psbFirst = psb;
+        }
+        else
+        {
+            psb->Release();
+        }
     }
-    return nullptr;
+    return psbFirst;
 }
 
-// 18.27: the ONE open-a-path routine — the drop handler and the Peek
-// gesture both land here. (The 15.04 folder contract was the WM_DROPFILES
-// body until this pass; the gesture must obey the same rules.)
+// The view's first selected item as a file-system path. A path longer than
+// the buffer is refused, never truncated (the 14.08 rule: a cut path opens
+// the WRONG file).
+static bool PeekSelectionPath(IShellBrowser* psb, WCHAR* pszPath, DWORD cch)
+{
+    bool bGot = false;
+    IShellView* psv = nullptr;
+    if (SUCCEEDED(psb->QueryActiveShellView(&psv)) && psv != nullptr)
+    {
+        IFolderView* pfv = nullptr;
+        IShellItemArray* psia = nullptr;
+        IShellItem* psi = nullptr;
+        PWSTR pszName = nullptr;
+        if (SUCCEEDED(psv->QueryInterface(IID_IFolderView, (void**)&pfv)) && pfv != nullptr
+            && SUCCEEDED(pfv->Items(SVGIO_SELECTION, IID_IShellItemArray, (void**)&psia)) && psia != nullptr
+            && SUCCEEDED(psia->GetItemAt(0, &psi)) && psi != nullptr
+            && SUCCEEDED(psi->GetDisplayName(SIGDN_FILESYSPATH, &pszName)) && pszName != nullptr
+            && (DWORD)lstrlenW(pszName) < cch)
+        {
+            lstrcpynW(pszPath, pszName, (int)cch);
+            bGot = true;
+        }
+        CoTaskMemFree(pszName);
+        if (psi != nullptr) psi->Release();
+        if (psia != nullptr) psia->Release();
+        if (pfv != nullptr) pfv->Release();
+        psv->Release();
+    }
+    return bGot;
+}
+
+// The ONE open-a-path routine — the drop handler and the Explorer gesture
+// both land here. (The 15.04 folder contract was the WM_DROPFILES body.)
 static void OpenPathLikeDrop(const WCHAR* pszPath)
 {
     if (pszPath == nullptr || pszPath[0] == L'\0')
@@ -36395,23 +36474,20 @@ static void OpenPathLikeDrop(const WCHAR* pszPath)
     }
 }
 
-// WM_APP_PEEK: the hook decided (fast); the shell walk and the open run
-// here, on the UI thread.
-static void PeekOpenSelection(void)
+// WM_APP_PEEK (lParam = the Explorer window the Space went to): the hook
+// decided; the shell walk and the open run here, on the UI thread.
+static void PeekOpenSelection(HWND hFore)
 {
-    if (hWndMain == nullptr)
-    {
-        return;
-    }
     IShellWindows* psw = nullptr;
-    if (FAILED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_ALL,
-            IID_IShellWindows, (void**)&psw)) || psw == nullptr)
+    if (hWndMain == nullptr || !IsWindow(hFore)
+        || FAILED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_ALL, IID_IShellWindows, (void**)&psw))
+        || psw == nullptr)
     {
         return;
     }
-    WCHAR szPath[MAX_PATH] = {};
+    WCHAR szPath[MAX_PATH];
     bool bGot = false;
-    IShellBrowser* psb = PeekBrowserFor(GetForegroundWindow(), psw);
+    IShellBrowser* psb = PeekBrowserFor(hFore, psw);
     if (psb != nullptr)
     {
         bGot = PeekSelectionPath(psb, szPath, _countof(szPath));
@@ -36420,15 +36496,22 @@ static void PeekOpenSelection(void)
     psw->Release();
     if (!bGot)
     {
-        return;                           // no selection (or the walk failed): Peek also does nothing
+        return;                           // nothing selected (or no filesystem item): Peek also does nothing
     }
     OpenPathLikeDrop(szPath);
-    // 4More IS the preview: bring it over Explorer, like Peek's window
-    if (IsIconic(hWndMain))
+    // 4More IS the preview: bring it over Explorer (out of the tray if parked there)
+    if (g_bTray)
     {
-        ShowWindow(hWndMain, SW_RESTORE);
+        TrayRestore();
     }
-    SetForegroundWindow(hWndMain);
+    else
+    {
+        if (IsIconic(hWndMain))
+        {
+            ShowWindow(hWndMain, SW_RESTORE);
+        }
+        ForegroundForce(hWndMain);
+    }
 }
 
 /* -------------------------------------------------------------------------------------------- */
@@ -38277,8 +38360,7 @@ static void ListerSort(int iSort)
         // 12.18: std::sort (same comparator as the scan worker) — typically faster
         // than qsort on the entry groups + name ties.
         const WCHAR* const pPool = g_listerPool.data();
-        const int iSort = g_iListerSort;
-        const bool bDesc = g_bListerSortDesc;
+        const bool bDesc = g_bListerSortDesc;       // 18.33: iSort IS g_iListerSort here (both branches above) — the shadowing copy is gone
         std::sort(g_pLister, g_pLister + g_cLister,
             [pPool, iSort, bDesc](const ListerEntry& a, const ListerEntry& b) {
                 return ListerCmpWith(pPool, &a, &b, iSort, bDesc) < 0;
@@ -38896,8 +38978,8 @@ static void ZipExtractToFolder(void)
         // Replace / with \ and append
         WCHAR rel[MAX_PATH];
         lstrcpynW(rel, nameW, MAX_PATH);
-        for (WCHAR* q = rel; *q; q++)
-            if (*q == L'/') *q = L'\\';
+        for (WCHAR* pc = rel; *pc; pc++)
+            if (*pc == L'/') *pc = L'\\';
         // Compat: some ZIP writers emit rooted names — strip the leading backslash(es)
         while (rel[0] == L'\\')
             memmove(rel, rel + 1, (lstrlenW(rel) + 1) * sizeof(WCHAR));
@@ -42060,20 +42142,20 @@ void LoadSettings(void)
         if (g_iSplitRatio > 900) g_iSplitRatio = 900;
         g_bSplitSyncScroll = (ProfileLong(L"SplitSync", 0) != 0);
         {
-            const WCHAR* v = nullptr;
-            if (s_pIniLines != nullptr && IniFind(s_pIniLines, s_cIniLines, L"LvColVis", &v) && v != nullptr)
+            const WCHAR* pv = nullptr;
+            if (s_pIniLines != nullptr && IniFind(s_pIniLines, s_cIniLines, L"LvColVis", &pv) && pv != nullptr)
             {
-                for (int c = 0; c < LV_COL_COUNT && v[c]; c++)
-                    g_lvColVis[c] = (v[c] != L'0');
+                for (int c = 0; c < LV_COL_COUNT && pv[c]; c++)
+                    g_lvColVis[c] = (pv[c] != L'0');
             }
             g_lvColVis[LV_COL_NAME] = true;
-            if (s_pIniLines != nullptr && IniFind(s_pIniLines, s_cIniLines, L"LvColOrder", &v) && v != nullptr)
+            if (s_pIniLines != nullptr && IniFind(s_pIniLines, s_cIniLines, L"LvColOrder", &pv) && pv != nullptr)
             {
-                for (int c = 0; c < LV_COL_COUNT && *v; c++)
+                for (int c = 0; c < LV_COL_COUNT && *pv; c++)
                 {
-                    g_lvColOrder[c] = (int)_wtoi(v);
-                    while (*v && *v != L',') v++;
-                    if (*v == L',') v++;
+                    g_lvColOrder[c] = (int)_wtoi(pv);
+                    while (*pv && *pv != L',') pv++;
+                    if (*pv == L',') pv++;
                 }
             }
             // 18.15 FIX: validate the restored order — comctl documents UB for a
@@ -42095,17 +42177,17 @@ void LoadSettings(void)
                         g_lvColOrder[c] = c;
                 }
             }
-            if (s_pIniLines != nullptr && IniFind(s_pIniLines, s_cIniLines, L"LvColW", &v) && v != nullptr)
+            if (s_pIniLines != nullptr && IniFind(s_pIniLines, s_cIniLines, L"LvColW", &pv) && pv != nullptr)
             {
-                for (int c = 0; c < LV_COL_COUNT && *v; c++)
+                for (int c = 0; c < LV_COL_COUNT && *pv; c++)
                 {
-                    g_lvColW[c] = (int)_wtoi(v);
+                    g_lvColW[c] = (int)_wtoi(pv);
                     // 18.15: clamp widths — a corrupt INI fed negatives (or
                     // absurd values) straight into ListView_SetColumnWidth.
                     if (g_lvColW[c] < 0) g_lvColW[c] = 0;
                     if (g_lvColW[c] > 4096) g_lvColW[c] = 4096;
-                    while (*v && *v != L',') v++;
-                    if (*v == L',') v++;
+                    while (*pv && *pv != L',') pv++;
+                    if (*pv == L',') pv++;
                 }
             }
         }

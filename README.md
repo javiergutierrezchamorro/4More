@@ -1,5 +1,48 @@
 # 4More
 
+## Download
+
+**[⬇ Download 4More.zip](https://raw.githubusercontent.com/javiergutierrezchamorro/4More/refs/heads/main/4More.zip)**
+— the latest packaged build for every architecture, plus `4More.ini` and the language
+catalogues. Unzip anywhere and run the EXE that matches your Windows:
+
+| Your Windows | Run |
+|--------------|-----|
+| 64-bit Intel / AMD | `4More64.exe` |
+| ARM64 (Windows on ARM, e.g. Snapdragon) | `4MoreA64.exe` |
+| 32-bit | `4More32.exe` |
+
+Prefer a single architecture? CI builds `4More-x86.zip`, `4More-x64.zip` and `4More-ARM64.zip` from
+every push to `main`; they are on the
+[continuous release](https://github.com/javiergutierrezchamorro/4More/releases/tag/continuous).
+No installer, no runtime: 4More then keeps itself up to date (see *Built-in updater* below).
+
+
+
+
+## 18.33 — Space in Explorer, re-checked against PowerToys Peek
+
+Space pressed in a File Explorer window (or on the desktop) opens the selected
+item in 4More. It did nothing on some machines; the Peek sources were compared
+with the 18.27 gesture and seven differences closed:
+
+- **The hook runs on its own thread.** Windows drops a low-level keyboard hook
+  whose thread is slow to answer, silently and permanently. On the UI thread, a
+  long load or stall killed the gesture until the next restart.
+- **Windows 11 tabs.** The tab in front is used (the visible
+  `ShellTabWindowClass`), not the first tab of the window.
+- **Desktop** = `Progman` or `WorkerW` holding `SHELLDLL_DefView`.
+- **Selection** read with `IFolderView::Items(SVGIO_SELECTION)` like Peek.
+- **Fires on key down** (no 350 ms tap window), repeats and the key up are
+  eaten with it; a lost key up can never swallow Space system-wide.
+- **Modifiers** read with `GetAsyncKeyState` (Win+Space no longer acts as Space).
+- **4More comes to the front** (`AttachThreadInput`) and leaves the tray if parked.
+
+Also: dead tracking state and the CF_HDROP walk removed, three shadowed locals
+renamed, two micro-simplifications. x64 and x86 build clean with
+`-Wall -Wextra -Wnull-dereference -Wlogical-op -Wduplicated-cond`; the census of
+static functions and globals found no dead function and no write-only variable.
+
 ## 18.32 — the full cleanup pass (errors, dead code, unification, speed)
 
 Full detail in AUDIT_18.32.md. The 18.31 field case is CLOSED (the

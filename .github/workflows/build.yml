@@ -1,12 +1,10 @@
-# 4More 17.17 — CI/CD: builds the three Windows targets with MSVC, with the
-# Visual Studio toolset itself refreshed to the latest release before every
-# build (the documented `update` verb), packs the
-# executables with the LATEST UPX (downloaded straight from the upx/upx GitHub
-# release — no Chocolatey lag) using the exact _DoIt.bat invocation:
+# 4More 18.33+ — CI/CD aligned with 4Tab build.yml where it helps reliability:
+# three Windows targets (x86 / x64 / ARM64), VS toolset refresh, optional PGO
+# via WholeProgramOptimization=PGInstrument/PGOptimize (vcxproj conditions),
+# ARM64 on windows-11-arm (native runner, same as 4Tab).
+# Still packs with the LATEST UPX (upx/upx release) using _DoIt.bat invocation:
 #   upx --ultra-brute --no-lzma --overlay=strip
-# UPX 5.x supports arm64pe, so all three platforms are packed (the step still
-# continues on error for robustness). The result is archived as a ZIP made
-# with 7-Zip at maximum Deflate settings:
+# UPX 5.x supports arm64pe; continue-on-error for robustness. 7-Zip archive:
 #   7z a -tzip -mx=9 -mfb=258 -mm=Deflate
 # (-mx=9 ultra, word size 258 = the Deflate maximum; -md/-ms are NOT valid
 # for zip — Deflate has a fixed 32K window. Verified with 7-Zip 26.06.)
@@ -40,11 +38,14 @@ jobs:
         include:
           - platform: x86               # solution declares "x86" (maps to project's Win32)
             exe: 4More32.exe          # the classic x86 build name
+            runner: windows-latest
           - platform: x64
             exe: 4More64.exe
+            runner: windows-latest
           - platform: ARM64
             exe: 4MoreA64.exe
-    runs-on: windows-latest
+            runner: windows-11-arm   # same as 4Tab: native ARM64 runner
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: write        # 17.17: the miniz-vendoring commit step needs it
     steps:
@@ -191,8 +192,38 @@ jobs:
       - name: Add MSBuild to PATH
         uses: microsoft/setup-msbuild@v2
 
-      - name: Build ${{ matrix.platform }} (Release)
-        run: msbuild 4More.sln /m /p:Configuration=Release /p:Platform=${{ matrix.platform }}
+      - name: Build ${{ matrix.platform }} (Release, PGO attempt like 4Tab)
+        shell: pwsh
+        run: |
+          $plat = '${{ matrix.platform }}'
+          $common = @('4More.sln', '/m', '/p:Configuration=Release', "/p:Platform=$plat")
+          # PGO needs a training run; 4More has no /timing equivalent that exits
+          # quickly without UI. Try instrumented build + brief smoke, then
+          # optimize; on any failure fall back to a plain Rebuild (same as
+          # 4Tab's fail-over path).
+          msbuild @common /p:WholeProgramOptimization=PGInstrument
+          if ($LASTEXITCODE -eq 0) {
+            $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+            $msvc = Get-ChildItem "$vs\VC\Tools\MSVC" | Sort-Object { [version]$_.Name } | Select-Object -Last 1
+            $pg = Get-ChildItem "$($msvc.FullName)\bin" -Recurse -Filter pgort140.dll -ErrorAction SilentlyContinue |
+                  Where-Object { $_.Directory.Name -eq $plat } | Select-Object -First 1
+            if ($pg) { $env:PATH = "$($pg.DirectoryName);$env:PATH" }
+            else { Write-Warning 'pgort140.dll not found — training will fail over' }
+            $dir = if ($plat -eq 'x86') { 'Release' } elseif ($plat -eq 'ARM64') { 'ARM64\Release' } else { 'x64\Release' }
+            # Smoke: start and kill quickly so .pgc is written if the runtime supports it
+            $exePath = Join-Path $dir '4More.exe'
+            if (Test-Path $exePath) {
+              $run = Start-Process -FilePath $exePath -PassThru
+              Start-Sleep -Seconds 3
+              if (-not $run.HasExited) { $run.Kill() }
+              try { $run.WaitForExit(5000) } catch {}
+            }
+            msbuild @common /p:WholeProgramOptimization=PGOptimize
+            if ($LASTEXITCODE -eq 0) { exit 0 }
+          }
+          Write-Warning 'PGO build failed or skipped: building without it'
+          msbuild @common /t:Rebuild
+          exit $LASTEXITCODE
 
       - name: Install the latest UPX (from the upx/upx release)
         id: upx

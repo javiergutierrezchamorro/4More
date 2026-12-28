@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 4More Build 18.33 -->
+<!-- 4More Build 18.33 — aligned with 4Tab codegen policy where applicable.
+     ExceptionHandling=Sync (/EHsc — required: try/catch + std::wregex/vector), explicit Link ASLR/DEP/CFG-off, PGO LinkTime conditions
+     (from 4Tab.vcxproj). LanguageStandard stays stdcpp20 (miniz_build.c is C).
+     _WIN32_WINNT kept at 0x0600 (Vista floor for the viewer). -->
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -226,6 +229,9 @@
       <AdditionalOptions>/utf-8 /Gw /Ob3 /Zc:inline %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
+      <EnableControlFlowGuard>false</EnableControlFlowGuard>
+      <RandomizedBaseAddress>true</RandomizedBaseAddress>
+      <DataExecutionPrevention>true</DataExecutionPrevention>
       <SubSystem>Windows</SubSystem>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
@@ -234,6 +240,9 @@
       <DelayLoadDLLs>comdlg32.dll;bcrypt.dll;ole32.dll;winhttp.dll</DelayLoadDLLs>
       <AdditionalDependencies>delayimp.lib;mfuuid.lib;mpr.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
+      <!-- PGO: msbuild /p:WholeProgramOptimization=PGInstrument, run it, then /p:WholeProgramOptimization=PGOptimize -->
+      <LinkTimeCodeGeneration Condition="'$(WholeProgramOptimization)'=='PGInstrument'">PGInstrument</LinkTimeCodeGeneration>
+      <LinkTimeCodeGeneration Condition="'$(WholeProgramOptimization)'=='PGOptimize'">PGOptimization</LinkTimeCodeGeneration>
       <SetChecksum>true</SetChecksum>
       <AdditionalOptions>/OPT:REF /OPT:ICF=3 /FILEALIGN:512 %(AdditionalOptions)</AdditionalOptions>
     </Link>
@@ -275,6 +284,9 @@
       <AdditionalOptions>/utf-8 /Gw /Ob3 /Zc:inline %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
+      <EnableControlFlowGuard>false</EnableControlFlowGuard>
+      <RandomizedBaseAddress>true</RandomizedBaseAddress>
+      <DataExecutionPrevention>true</DataExecutionPrevention>
       <SubSystem>Windows</SubSystem>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
@@ -283,6 +295,9 @@
       <DelayLoadDLLs>comdlg32.dll;bcrypt.dll;ole32.dll;winhttp.dll</DelayLoadDLLs>
       <AdditionalDependencies>delayimp.lib;mfuuid.lib;mpr.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
+      <!-- PGO: msbuild /p:WholeProgramOptimization=PGInstrument, run it, then /p:WholeProgramOptimization=PGOptimize -->
+      <LinkTimeCodeGeneration Condition="'$(WholeProgramOptimization)'=='PGInstrument'">PGInstrument</LinkTimeCodeGeneration>
+      <LinkTimeCodeGeneration Condition="'$(WholeProgramOptimization)'=='PGOptimize'">PGOptimization</LinkTimeCodeGeneration>
       <SetChecksum>true</SetChecksum>
       <AdditionalOptions>/OPT:REF /OPT:ICF=3 /FILEALIGN:512 %(AdditionalOptions)</AdditionalOptions>
     </Link>
@@ -348,6 +363,9 @@
       <AdditionalOptions>/utf-8 /Gw /Ob3 /Zc:inline %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
+      <EnableControlFlowGuard>false</EnableControlFlowGuard>
+      <RandomizedBaseAddress>true</RandomizedBaseAddress>
+      <DataExecutionPrevention>true</DataExecutionPrevention>
       <SubSystem>Windows</SubSystem>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
@@ -356,6 +374,9 @@
       <DelayLoadDLLs>comdlg32.dll;bcrypt.dll;ole32.dll;winhttp.dll</DelayLoadDLLs>
       <AdditionalDependencies>delayimp.lib;mfuuid.lib;mpr.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <LinkTimeCodeGeneration>UseLinkTimeCodeGeneration</LinkTimeCodeGeneration>
+      <!-- PGO: msbuild /p:WholeProgramOptimization=PGInstrument, run it, then /p:WholeProgramOptimization=PGOptimize -->
+      <LinkTimeCodeGeneration Condition="'$(WholeProgramOptimization)'=='PGInstrument'">PGInstrument</LinkTimeCodeGeneration>
+      <LinkTimeCodeGeneration Condition="'$(WholeProgramOptimization)'=='PGOptimize'">PGOptimization</LinkTimeCodeGeneration>
       <SetChecksum>true</SetChecksum>
       <AdditionalOptions>/OPT:REF /OPT:ICF=3 /FILEALIGN:512 %(AdditionalOptions)</AdditionalOptions>
     </Link>

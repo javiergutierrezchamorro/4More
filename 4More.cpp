@@ -6918,12 +6918,18 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
     // Explorer restarted while we were minimized to the tray: the icon is gone,
     // add it again (or show the window if that fails, so it is never unreachable).
-    if (uTaskbarCreatedMsg != 0 && message == uTaskbarCreatedMsg && g_bTray)
+    if (uTaskbarCreatedMsg != 0 && message == uTaskbarCreatedMsg)
     {
-        TrayRemove();
-        TrayAdd();
-        if (!g_bTray)
-            TrayRestore();
+        if (g_bTray)
+        {
+            TrayRemove();
+            TrayAdd();
+            if (!g_bTray)
+                TrayRestore();
+        }
+        // Explorer (and often the input stack) was rebuilt — re-arm the Space
+        // Peek hook; a prior install may have been dropped with the old session.
+        PeekHookApply();
         return 0;
     }
 
@@ -15480,6 +15486,9 @@ static void TrayRestore(void)
     ShowWindow(hWndMain, g_bTrayWasMax ? SW_SHOWMAXIMIZED : SW_RESTORE);
     ForegroundForce(hWndMain);
     TrayRemove();
+    // Space-in-Explorer: the LL hook can be dropped silently (AV, timeout).
+    // Re-apply on every restore so a dead hook recovers without a full restart.
+    PeekHookApply();
 }
 
 void OpenPreferences(HWND hWnd)
@@ -36175,21 +36184,41 @@ void ToggleContextMenu(void)
 // (UIPI) — the same contract PowerToys ships.
 
 static HANDLE s_hPeekThread = nullptr;    // the hook thread (UI thread owns the handle)
+static volatile LONG s_lPeekHookAlive = 0; // 1 while SetWindowsHookEx succeeded and the pump runs
 static bool s_bPeekEaten = false;         // hook thread only: a Space down was eaten — its repeats and its up die with it
+
+// SHELLDLL_DefView may be a direct child (classic) or nested one level under
+// WorkerW (Win+D / wallpaper hosts). Either counts as the desktop view.
+static bool PeekHasDefView(HWND hWnd)
+{
+    if (FindWindowExW(hWnd, nullptr, L"SHELLDLL_DefView", nullptr) != nullptr)
+    {
+        return true;
+    }
+    HWND hChild = nullptr;
+    while ((hChild = FindWindowExW(hWnd, hChild, nullptr, nullptr)) != nullptr)
+    {
+        if (FindWindowExW(hChild, nullptr, L"SHELLDLL_DefView", nullptr) != nullptr)
+        {
+            return true;
+        }
+    }
+    return false;
+}
 
 static bool PeekIsDesktop(HWND hWnd)
 {
-    WCHAR szCls[16];
+    WCHAR szCls[64];
     return GetClassNameW(hWnd, szCls, _countof(szCls)) != 0
         && (lstrcmpW(szCls, L"Progman") == 0 || lstrcmpW(szCls, L"WorkerW") == 0)
-        && FindWindowExW(hWnd, nullptr, L"SHELLDLL_DefView", nullptr) != nullptr;
+        && PeekHasDefView(hWnd);
 }
 
 // An Explorer folder window (CabinetWClass), the legacy split Explorer
 // (ExploreWClass) or the desktop.
 static bool PeekIsExplorer(HWND hWnd)
 {
-    WCHAR szCls[16];
+    WCHAR szCls[64];
     if (GetClassNameW(hWnd, szCls, _countof(szCls)) != 0
         && (lstrcmpW(szCls, L"CabinetWClass") == 0 || lstrcmpW(szCls, L"ExploreWClass") == 0))
     {
@@ -36261,18 +36290,25 @@ static LRESULT CALLBACK PeekHookProc(int nCode, WPARAM wParam, LPARAM lParam)
 
 // The hook thread: install, then pump (an LL hook is called from inside
 // GetMessage) until PeekHookRemove posts WM_QUIT.
+// If SetWindowsHookEx fails (AV, policy, packer), s_lPeekHookAlive stays 0 and
+// the thread exits; PeekHookApply must be able to retry — so the UI thread
+// must not treat a dead handle as "hook is up".
 static unsigned __stdcall PeekHookThread(void*)
 {
     MSG msg;
     PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);     // create the queue before anyone posts to it
     const HHOOK hHook = SetWindowsHookExW(WH_KEYBOARD_LL, PeekHookProc, GetModuleHandleW(nullptr), 0);
-    if (hHook != nullptr)
+    if (hHook == nullptr)
     {
-        while (GetMessageW(&msg, nullptr, 0, 0) > 0)
-        {
-        }
-        UnhookWindowsHookEx(hHook);
+        InterlockedExchange(&s_lPeekHookAlive, 0);
+        return 1;                       // install refused — caller will clear the handle
     }
+    InterlockedExchange(&s_lPeekHookAlive, 1);
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0)
+    {
+    }
+    UnhookWindowsHookEx(hHook);
+    InterlockedExchange(&s_lPeekHookAlive, 0);
     return 0;
 }
 
@@ -36280,32 +36316,77 @@ static void PeekHookRemove(void)
 {
     if (s_hPeekThread == nullptr)
     {
+        InterlockedExchange(&s_lPeekHookAlive, 0);
         return;
     }
     // PostThreadMessage fails until the thread has made its queue (microseconds
     // after launch) or once it is gone (hook refused): the 1 ms wait is the
     // retry delay AND the exit check.
     const DWORD tid = GetThreadId(s_hPeekThread);
-    for (int i = 0; i < 100 && !PostThreadMessageW(tid, WM_QUIT, 0, 0)
-        && WaitForSingleObject(s_hPeekThread, 1) == WAIT_TIMEOUT; i++)
+    if (tid != 0)
     {
+        for (int i = 0; i < 100 && !PostThreadMessageW(tid, WM_QUIT, 0, 0)
+            && WaitForSingleObject(s_hPeekThread, 1) == WAIT_TIMEOUT; i++)
+        {
+        }
     }
     WaitForSingleObject(s_hPeekThread, 1000);
     CloseHandle(s_hPeekThread);
     s_hPeekThread = nullptr;
+    InterlockedExchange(&s_lPeekHookAlive, 0);
+    s_bPeekEaten = false;               // never leave a stale eat-flag after teardown
 }
 
 // Make the thread match the setting. Idempotent: the one install site
-// (wWinMain) and the one live-toggle site (the Behavior page) call it blind.
+// (wWinMain), the Behavior page, and TrayRestore call it blind.
+// Reclaims a dead thread handle (SetWindowsHookEx refused, or the OS
+// dropped the LL hook after LowLevelHooksTimeout) so Space can recover
+// without restarting the process.
 static void PeekHookApply(void)
 {
     if (!g_bExplorerPeek || hWndMain == nullptr)
     {
         PeekHookRemove();
+        return;
     }
-    else if (s_hPeekThread == nullptr)
+    // Thread already exited (hook install failed, or pump ended alone).
+    if (s_hPeekThread != nullptr
+        && WaitForSingleObject(s_hPeekThread, 0) == WAIT_OBJECT_0)
     {
-        s_hPeekThread = (HANDLE)_beginthreadex(nullptr, 0, PeekHookThread, nullptr, 0, nullptr);
+        CloseHandle(s_hPeekThread);
+        s_hPeekThread = nullptr;
+        InterlockedExchange(&s_lPeekHookAlive, 0);
+    }
+    // Alive pump with a live hook — nothing to do.
+    if (s_hPeekThread != nullptr && InterlockedCompareExchange(&s_lPeekHookAlive, 1, 1) == 1)
+    {
+        return;
+    }
+    // Handle present but hook never came up: kill and retry.
+    if (s_hPeekThread != nullptr)
+    {
+        PeekHookRemove();
+    }
+    s_hPeekThread = (HANDLE)_beginthreadex(nullptr, 0, PeekHookThread, nullptr, 0, nullptr);
+    if (s_hPeekThread == nullptr)
+    {
+        return;
+    }
+    // Wait briefly for SetWindowsHookEx so a refused install is reclaimed now
+    // (and the next Apply / tray restore can try again), not left as a zombie.
+    for (int i = 0; i < 50; i++)
+    {
+        if (InterlockedCompareExchange(&s_lPeekHookAlive, 1, 1) == 1)
+        {
+            return;                     // hook is up
+        }
+        if (WaitForSingleObject(s_hPeekThread, 10) == WAIT_OBJECT_0)
+        {
+            CloseHandle(s_hPeekThread);
+            s_hPeekThread = nullptr;
+            InterlockedExchange(&s_lPeekHookAlive, 0);
+            return;                     // install refused — no silent zombie handle
+        }
     }
 }
 
@@ -36427,17 +36508,39 @@ static bool PeekSelectionPath(IShellBrowser* psb, WCHAR* pszPath, DWORD cch)
         IFolderView* pfv = nullptr;
         IShellItemArray* psia = nullptr;
         IShellItem* psi = nullptr;
-        PWSTR pszName = nullptr;
         if (SUCCEEDED(psv->QueryInterface(IID_IFolderView, (void**)&pfv)) && pfv != nullptr
             && SUCCEEDED(pfv->Items(SVGIO_SELECTION, IID_IShellItemArray, (void**)&psia)) && psia != nullptr
-            && SUCCEEDED(psia->GetItemAt(0, &psi)) && psi != nullptr
-            && SUCCEEDED(psi->GetDisplayName(SIGDN_FILESYSPATH, &pszName)) && pszName != nullptr
-            && (DWORD)lstrlenW(pszName) < cch)
+            && SUCCEEDED(psia->GetItemAt(0, &psi)) && psi != nullptr)
         {
-            lstrcpynW(pszPath, pszName, (int)cch);
-            bGot = true;
+            // Prefer a real filesystem path; fall back to absolute parsing
+            // (helps some library / shell-namespace items that still resolve).
+            static const SIGDN kNames[] = {
+                SIGDN_FILESYSPATH,
+                SIGDN_DESKTOPABSOLUTEPARSING
+            };
+            for (int i = 0; i < (int)_countof(kNames) && !bGot; i++)
+            {
+                PWSTR pszName = nullptr;
+                if (SUCCEEDED(psi->GetDisplayName(kNames[i], &pszName)) && pszName != nullptr)
+                {
+                    if (pszName[0] != L'\0' && (DWORD)lstrlenW(pszName) < cch)
+                    {
+                        // FILESYSPATH: accept as-is (original contract).
+                        // DESKTOPABSOLUTEPARSING: only drive or UNC paths — refuse
+                        // pure shell GUID items (:: {CLSID}\...).
+                        const bool bFs = (kNames[i] == SIGDN_FILESYSPATH);
+                        const bool bPathLike = (pszName[1] == L':' && pszName[2] == L'\\')
+                            || (pszName[0] == L'\\' && pszName[1] == L'\\');
+                        if (bFs || bPathLike)
+                        {
+                            lstrcpynW(pszPath, pszName, (int)cch);
+                            bGot = true;
+                        }
+                    }
+                    CoTaskMemFree(pszName);
+                }
+            }
         }
-        CoTaskMemFree(pszName);
         if (psi != nullptr) psi->Release();
         if (psia != nullptr) psia->Release();
         if (pfv != nullptr) pfv->Release();
